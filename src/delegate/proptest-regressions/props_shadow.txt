@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 31eb839cf10ea87b6a15034873844ca2ee44779d58a03e690e6e3355fa6c2cf6 # shrinks to elevation = 30.0, azimuth = 0.0, r = 0.5, h = 1.6
+cc c791d0df30b1d72b77ff4549e790e96733d1f976cfecd13acf850fc1d825945b # shrinks to elevation = 20.0, azimuth = 0.0, height = 1.5, seed = 281
+cc 9a326c22fe2998cacca9eae24d716b182a03896728e10de44c9d94b6103dfa61 # shrinks to elevation = 24.900911, azimuth = 0.0, height = 1.0
+cc d6376cda5552b79a8adfe2484eb11669dc24b9aad3f0425b07d8ec5f2af94878 # shrinks to elevation = 3.0, azimuth = 237.53172, height = 1.0
+cc 6956d890d6527780929ece3429e26898568d528fcea2277b8f9fab67c10fe3d9 # shrinks to elevation = 41.906147, azimuth = 279.2406, height = 1.5, seed = 274
+cc b3b4a9433a02748ff1f3ff589cd96ede861428443f7d1e8798b3f797e92a8d61 # shrinks to shape = Rect, x = 0.0, z = 0.0, y = 5.5293665, lean = 0.3272596, turn = 126.47158

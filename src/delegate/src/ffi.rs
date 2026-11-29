@@ -74,6 +74,26 @@ pub struct ThMeshView {
     /// prim's, else the pass's; the "unless double-sided" styles by the
     /// prim's doubleSided) to one of these.
     pub cull: u32,
+    /// Nonzero: it casts no shadows (`raster::Mesh::casts_shadows`): Karma's
+    /// render visibility leaves shadow rays out. 0, a zeroed view, casts.
+    pub no_shadow: u32,
+    /// Nonzero: its material says how it shines, by `specular` (the
+    /// reflectance at normal incidence, F0: 0.04 for a dielectric of IOR
+    /// 1.5) and `roughness` (perceptual, 0 to 1), which make its highlight
+    /// ([`crate::composite::Highlight::of_material`]). 0, a zeroed view,
+    /// shines as the rig does ([`crate::composite::Highlight::RIG`]).
+    pub highlight: u32,
+    pub specular: f32,
+    pub roughness: f32,
+}
+
+/// A view's highlight: its material's ([`ThMeshView::highlight`]), else the
+/// rig's.
+pub(crate) fn highlight_of(v: &ThMeshView) -> crate::composite::Highlight {
+    if v.highlight == 0 {
+        return crate::composite::Highlight::RIG;
+    }
+    crate::composite::Highlight::of_material(v.specular, v.roughness)
 }
 
 /// A view's opacity from its transparency, in [0, 1]; NaN opaque. With
@@ -127,6 +147,8 @@ pub struct ThCurvesView {
     /// With motion blur, optional: as [`ThMeshView::transform_keys`].
     pub transform_keys: *const f64,
     pub transform_key_count: u32,
+    /// Nonzero: it casts no shadows, as [`ThMeshView::no_shadow`].
+    pub no_shadow: u32,
 }
 
 /// What a render delegate keeps between frames: its meshes' cusp and
@@ -157,7 +179,8 @@ pub struct ThFrame {
     pub samples: u32,
     /// 0 lit, 1 clay, 2 albedo, 3 occlusion (`composite::Shading`).
     pub shading: u32,
-    /// Nonzero: screen-space ambient occlusion.
+    /// Ambient occlusion: 0 none, 1 screen-space, 2 the GPU's probe gather
+    /// ([`Frame::ao_cascades`]; the CPU path draws screen-space), others as 1.
     pub ao: u32,
     /// Layers to spread over the shutter and the lens (`crate::blur`); 0
     /// or 1, neither blur.
@@ -198,6 +221,17 @@ pub struct ThFrame {
     /// transmission, display opacity) ignored (`th:transparency` "off");
     /// 0: see-through meshes blended over the opaque ones, as before.
     pub opaque: u32,
+    /// Nonzero: the scene's lights cast shadows ([`crate::shadow`]); the
+    /// fixed camera rig never does.
+    pub shadows: u32,
+    /// Linear Rec.709 to the colour space the frame is drawn in (OCIO's
+    /// scene_linear, which Houdini's viewer, husk and Karma take a
+    /// renderer's colour to be), row-major, applied as `M c`. Colours come
+    /// in already in it (display, material and light colours as authored,
+    /// textures converted by the shim); the one the core makes, a light's
+    /// colour temperature ([`crate::lights::blackbody`], Rec.709), goes
+    /// through this. The identity ([`ThFrame::new`]) where they are one.
+    pub rec709_to_scene: [f32; 9],
 }
 
 impl ThFrame {
@@ -226,6 +260,8 @@ impl ThFrame {
             light_count: 0,
             lighting: 0,
             opaque: 0,
+            shadows: 0,
+            rec709_to_scene: crate::lights::REC709,
         }
     }
 }
@@ -257,6 +293,8 @@ pub struct ThLight {
     pub width: f32,
     pub height: f32,
     pub length: f32,
+    /// Nonzero: it casts no shadows (inputs:shadow:enable off). 0 casts.
+    pub no_shadow: u32,
 }
 
 // The layout the header asserts too (64-bit targets only): a field added,
@@ -265,10 +303,10 @@ pub struct ThLight {
 const _: () = {
     use std::mem::{offset_of, size_of};
     assert!(size_of::<ThTextureTile>() == 16 && offset_of!(ThTextureTile, texture) == 8);
-    assert!(size_of::<ThMeshView>() == 152 && offset_of!(ThMeshView, cull) == 144);
-    assert!(size_of::<ThCurvesView>() == 128 && offset_of!(ThCurvesView, transform_key_count) == 120);
-    assert!(size_of::<ThLight>() == 184 && offset_of!(ThLight, length) == 176);
-    assert!(size_of::<ThFrame>() == 848 && offset_of!(ThFrame, opaque) == 840);
+    assert!(size_of::<ThMeshView>() == 168 && offset_of!(ThMeshView, roughness) == 160);
+    assert!(size_of::<ThCurvesView>() == 128 && offset_of!(ThCurvesView, no_shadow) == 124);
+    assert!(size_of::<ThLight>() == 184 && offset_of!(ThLight, no_shadow) == 180);
+    assert!(size_of::<ThFrame>() == 888 && offset_of!(ThFrame, rec709_to_scene) == 848);
 };
 
 /// The frame's scene lights (`crate::lights::SceneLights`): none (so the
@@ -286,7 +324,12 @@ pub(crate) unsafe fn scene_lights(f: &ThFrame) -> SceneLights {
         .iter()
         .filter_map(|l| {
             let shape = LightShape::from_abi(l.kind)?;
-            let tint = if l.temperature > 0.0 { crate::lights::blackbody(l.temperature) } else { [1.0; 3] };
+            // The tint is Rec.709; the authored colour is in the frame's space already.
+            let tint = if l.temperature > 0.0 {
+                crate::lights::in_space(&f.rec709_to_scene, crate::lights::blackbody(l.temperature))
+            } else {
+                [1.0; 3]
+            };
             let radiance = [0, 1, 2].map(|c| l.color[c] * tint[c] * l.intensity);
             Some(SceneLight::placed(
                 shape,
@@ -297,6 +340,7 @@ pub(crate) unsafe fn scene_lights(f: &ThFrame) -> SceneLights {
                 [l.radius, l.width, l.height, l.length],
                 &l.transform,
             ))
+            .map(|s| SceneLight { shadow: l.no_shadow == 0, ..s })
         })
         .collect();
     SceneLights::new(&lights)
@@ -500,6 +544,13 @@ pub unsafe extern "C" fn th_texture_free(texture: *mut Texture) {
     }
 }
 
+/// [`ThFrame::ao`] read: whether the frame has ambient occlusion, and
+/// whether it is the GPU's probe gather (2) rather than screen-space (1, or
+/// any other nonzero value).
+fn occlusion_of(ao: u32) -> (bool, bool) {
+    (ao != 0, ao == 2)
+}
+
 /// Render `meshes` and `curves` into `color` (`width * height` linear RGBA
 /// floats) and `depth` (`width * height` floats, may be null), both row 0
 /// at the top. Curves views are basis curves and points ([`ThCurvesView`],
@@ -701,7 +752,9 @@ unsafe fn render_into(
             view_to_world: f.view_to_world,
             samples: f.samples.max(1) as usize,
             shading: Shading::from_abi(f.shading),
-            ao: f.ao != 0,
+            ao: occlusion_of(f.ao).0,
+            ao_cascades: occlusion_of(f.ao).1,
+            shadows: f.shadows != 0,
             blur: blur_of(f),
             alpha: f.alpha != 0,
             // SAFETY: `f.lights` valid for `f.light_count` (the contract).
@@ -752,10 +805,13 @@ unsafe fn render_into(
                 },
                 opacity: opacity_of(v.transparency, f.opaque != 0),
                 cull: raster::Cull::from_abi(v.cull),
+                casts_shadows: v.no_shadow == 0,
+                highlight: highlight_of(v),
             });
         }
         for s in &strokes {
-            list.push(crate::curves::mesh(&s.made, s.close.as_deref(), s.base_color));
+            let made = crate::curves::mesh(&s.made, s.close.as_deref(), s.base_color);
+            list.push(Mesh { casts_shadows: curve_views[s.view].no_shadow == 0, ..made });
             smooth.push(None);
         }
         // SAFETY: as for `kept` above.
@@ -1022,10 +1078,10 @@ mod tests {
         }
         let layouts = [
             ("ThTextureTile", "texture", size_of::<ThTextureTile>(), offset_of!(ThTextureTile, texture)),
-            ("ThMeshView", "cull", size_of::<ThMeshView>(), offset_of!(ThMeshView, cull)),
-            ("ThCurvesView", "transform_key_count", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, transform_key_count)),
-            ("ThLight", "length", size_of::<ThLight>(), offset_of!(ThLight, length)),
-            ("ThFrame", "opaque", size_of::<ThFrame>(), offset_of!(ThFrame, opaque)),
+            ("ThMeshView", "roughness", size_of::<ThMeshView>(), offset_of!(ThMeshView, roughness)),
+            ("ThCurvesView", "no_shadow", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, no_shadow)),
+            ("ThLight", "no_shadow", size_of::<ThLight>(), offset_of!(ThLight, no_shadow)),
+            ("ThFrame", "rec709_to_scene", size_of::<ThFrame>(), offset_of!(ThFrame, rec709_to_scene)),
         ];
         assert_eq!(header.matches("static_assert(sizeof(Th").count(), layouts.len(), "one layout assert per struct");
         for (name, last, size, offset) in layouts {
@@ -1034,6 +1090,18 @@ mod tests {
             assert_eq!(fields.last().map(|(f, _)| f.as_str()), Some(last), "{name}'s last field");
             assert_eq!(number_after(header, &format!("sizeof({name}) == ")), size, "sizeof({name})");
             assert_eq!(number_after(header, &format!("offsetof({name}, {last}) == ")), offset, "offsetof({name}, {last})");
+        }
+    }
+
+    proptest::proptest! {
+        /// `ThFrame::ao` as the header says: 0 none, 2 the GPU's probe
+        /// gather, any other value screen-space (what every caller before it
+        /// passed, 1).
+        #[test]
+        fn the_occlusion_word_is_read_as_the_header_says(ao: u32) {
+            let (on, cascades) = occlusion_of(ao);
+            proptest::prop_assert_eq!(on, ao != 0);
+            proptest::prop_assert_eq!(cascades, ao == 2);
         }
     }
 

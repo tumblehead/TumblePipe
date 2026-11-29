@@ -479,6 +479,9 @@ worker could take from the same pools.
 | **Lighting**: `scene` (the scene's own lights, else the camera lights) / `headlight` (the camera lights always) | `playblast.lighting` | `scene` |
 | **Culling**: `off` / `back` (every mesh's back faces left out) | `playblast.cull` | `off` |
 | **Transparency**: `on` (see-through surfaces show what is behind them) / `off` (every surface drawn solid) | `playblast.transparency` | `on` |
+| **Occlusion**: Ambient occlusion (creases and contact darkened) | `playblast.ao` | on |
+| **Occlusion method**: `Screen space` / `Radiance cascades (GPU)` (a probe gather reaching further from each surface, so corners and the floor under furniture darken broadly, as in Karma; GPU only: a worker rendering on the CPU, the farm's default, draws screen space, one with `TH_PLAYBLAST_GPU=1` draws the cascades). Enabled while Occlusion is not off; an entity without the property plays screen space | `playblast.ao_method` (`screen` / `cascades`) | `screen` |
+| **Shadows**: the scene's lights cast shadows (the camera lights cast none) | `playblast.shadows` | on |
 | **Blur**: Motion blur, Depth of field, blur samples | `playblast.motion_blur` / `playblast.dof` / `playblast.blur_samples` | off, on, 16 |
 | **Light** | `playblast.light` | `dome` |
 | **Samples** | `playblast.samples` | 32 |
@@ -486,7 +489,7 @@ worker could take from the same pools.
 | **Pool** | `farm.default_pool` | `general` |
 | **Priority** | `farm.priority` | 50 |
 
-Shading, Lighting, Culling, Transparency and Blur apply to TumbleView, Light, Samples and
+Shading, Lighting, Culling, Transparency, Occlusion, Occlusion method, Shadows and Blur apply to TumbleView, Light, Samples and
 Materials to Karma, and only the chosen **Renderer**'s rows show. While
 Renderer is left `⟨per entity⟩` (the shots disagree), both sets show, each
 label naming its renderer (`Shading (viewport)`, `Materials (Karma)`), under
@@ -1026,8 +1029,10 @@ the same dialog **without starting Houdini**. The launcher
 ([`scripts/farm_launcher.py`](../../scripts/farm_launcher.py)) picks the
 newest installed Houdini that satisfies both the project's and TumblePipe's
 Houdini version range (or `$HFS`, when set), builds the environment a Houdini
-session would have for the project from its package files, and opens the
-dialog in that Houdini's bundled Python. Submitting works exactly as above.
+session would have for the project from its package files (keeping, as
+Houdini does, only the values a package sets for this OS, Houdini version and
+Python, such as the USD resolver's plugin path), and opens the dialog in that
+Houdini's bundled Python. Submitting works exactly as above.
 Cinedex's **Farm Submit…** (right-click a shot in its Shots bin or on the
 timeline) opens the same window with those shots already ticked for a
 render (`python -m tumblepipe.farm_app --entity <uri>`, once per shot);

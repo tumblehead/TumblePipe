@@ -6,10 +6,11 @@
 //! The shim syncs the Hydra light sprims (distant, sphere, rect, disk,
 //! cylinder and dome lights) and hands their parameters over as they are
 //! authored ([`SceneLight`], world space); [`Lighting::new`] turns them into
-//! camera space for one frame. A surface is lit without shadows (Houdini GL's
-//! "normal" lighting has none), by Lambert's cosine from each light, plus a
-//! uniform ambient from the dome lights (their textures ignored) and a faint
-//! highlight of the brightest light.
+//! camera space for one frame. A surface is lit by Lambert's cosine from each
+//! light, as much of it as reaches the surface past the frame's shadow maps
+//! ([`crate::shadow`]; `th:shadows`, a light's `shadow:enable`), plus a
+//! uniform ambient from the dome lights (their textures ignored) and a Blinn
+//! highlight from every light.
 //!
 //! Brightness follows Karma's (measured on a 0.5 grey Lambert plane with
 //! Karma CPU in Houdini 22.0.429), so a playblast is as bright as the
@@ -47,11 +48,6 @@ pub const MAX_LIGHTS: usize = 16;
 /// The least squared distance a light is reckoned from (scene units): a
 /// point light on the surface lights it this brightly, not without bound.
 const LEAST_SQUARED_DISTANCE: f32 = 1e-4;
-/// The scene lights' highlight per unit of the light the brightest gives
-/// the surface: the fixed rig's highlight ([`crate::composite::SPECULAR`]) over its
-/// key light's intensity, so a scene light as bright as the key shines as much.
-pub(crate) const SCENE_SPECULAR: f32 = 0.05 / 0.62;
-
 /// A UsdLux light's shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LightShape {
@@ -103,6 +99,9 @@ pub struct SceneLight {
     /// Unit: the light's -Z, along which a distant light shines and
     /// towards which a rect or disk light emits.
     pub facing: Vec3,
+    /// It casts shadows ([`crate::shadow`]): `inputs:shadow:enable`, on
+    /// unless the light turns it off.
+    pub shadow: bool,
 }
 
 impl SceneLight {
@@ -118,6 +117,7 @@ impl SceneLight {
         length: 0.0,
         position: [0.0; 3],
         facing: [0.0, 0.0, -1.0],
+        shadow: true,
     };
 
     /// A light of `shape` placed by `to_world` (light to world, USD
@@ -159,6 +159,7 @@ impl SceneLight {
             length: finite(length.abs() * sx),
             position: row(3).map(finite),
             facing: math::normalize(math::scale(row(2), -1.0)),
+            shadow: true,
         }
     }
 
@@ -309,23 +310,18 @@ pub(crate) struct Lighting {
     pub ground: Vec3,
     pub lamps: [Lamp; MAX_LIGHTS],
     pub count: usize,
-    /// The lamp the highlight is of, and its strength: the rig's a fixed
-    /// white, the scene's the light that lamp gives the surface times this.
-    pub shine: usize,
-    pub specular: f32,
-    pub tinted: bool,
 }
 
 impl Lighting {
     /// The fixed rig: key, fill and rim lights and the sky/ground ambient,
     /// fixed to the camera.
     pub fn rig() -> Lighting {
-        use crate::composite::{GROUND, LIGHTS, SKY, SPECULAR};
+        use crate::composite::{GROUND, LIGHTS, SKY};
         let mut lamps = [Lamp::OFF; MAX_LIGHTS];
         for (lamp, &(l, i)) in lamps.iter_mut().zip(&LIGHTS) {
             *lamp = Lamp { kind: LAMP_DIRECTIONAL, at: math::normalize(l), axis: [0.0, 0.0, -1.0], color: [i; 3], floor: 1.0 };
         }
-        Lighting { sky: [SKY; 3], ground: [GROUND; 3], lamps, count: LIGHTS.len(), shine: 0, specular: SPECULAR, tinted: false }
+        Lighting { sky: [SKY; 3], ground: [GROUND; 3], lamps, count: LIGHTS.len() }
     }
 
     /// The frame's lighting: `lights` seen from the camera `view_to_world`
@@ -341,17 +337,7 @@ impl Lighting {
             let v = math::sub(p, view.eye);
             [math::dot(v, r), math::dot(v, u), math::dot(v, b)]
         };
-        let mut out = Lighting {
-            sky: [0.0; 3],
-            ground: [0.0; 3],
-            lamps: [Lamp::OFF; MAX_LIGHTS],
-            count: 0,
-            shine: 0,
-            specular: SCENE_SPECULAR,
-            tinted: true,
-        };
-        // The highlight's: the lamp brightest from where the camera is.
-        let mut brightest = -1.0f32;
+        let mut out = Lighting { sky: [0.0; 3], ground: [0.0; 3], lamps: [Lamp::OFF; MAX_LIGHTS], count: 0 };
         for l in lights.as_slice() {
             let color = l.strength();
             let lamp = match l.shape {
@@ -371,22 +357,24 @@ impl Lighting {
                     floor: l.floor(),
                 },
             };
-            let seen = match lamp.kind {
-                LAMP_DIRECTIONAL => luminance(color),
-                _ => luminance(color) / math::dot(lamp.at, lamp.at).max(lamp.floor),
-            };
-            if seen > brightest {
-                brightest = seen;
-                out.shine = out.count;
-            }
             out.lamps[out.count] = lamp;
             out.count += 1;
         }
-        if out.count == 0 {
-            out.specular = 0.0;
-        }
         out
     }
+}
+
+/// Linear Rec.709 as the colour space a frame is drawn in: the identity
+/// matrix ([`crate::ffi::ThFrame::rec709_to_scene`]).
+pub const REC709: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+/// `c` taken from linear Rec.709 into a frame's colour space by `m`
+/// (row-major, `m c`). The identity hands `c` back bit for bit.
+pub fn in_space(m: &[f32; 9], c: Vec3) -> Vec3 {
+    if *m == REC709 {
+        return c;
+    }
+    [0, 1, 2].map(|r| m[r * 3] * c[0] + m[r * 3 + 1] * c[1] + m[r * 3 + 2] * c[2])
 }
 
 /// The colour of a blackbody at `kelvin` as linear Rec.709 of luminance 1,

@@ -479,6 +479,8 @@ mod tests {
             transform_keys: &keys,
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
+            casts_shadows: true,
+            highlight: crate::composite::Highlight::RIG,
         };
         for (s, x) in [(0.0f32, 0.0), (0.25, 0.5), (0.5, 1.0), (0.75, 3.0), (1.0, 5.0)] {
             assert!((transform_at(&mesh, 0, s)[12] - x).abs() < 1e-9, "at {s}: {}", transform_at(&mesh, 0, s)[12]);

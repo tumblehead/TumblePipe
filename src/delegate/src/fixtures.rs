@@ -63,5 +63,9 @@ pub(crate) fn mesh_view(points: &[Vec3], triangles: &[[u32; 3]], transforms: &[M
         transform_key_count: 0,
         transparency: 0.0,
         cull: 0,
+        no_shadow: 0,
+        highlight: 0,
+        specular: 0.0,
+        roughness: 0.0,
     }
 }

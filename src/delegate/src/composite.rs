@@ -107,9 +107,78 @@ pub(crate) const LIGHTS: [(Vec3, f32); 3] = [
 /// Ambient from above (camera up) and below.
 pub(crate) const SKY: f32 = 0.24;
 pub(crate) const GROUND: f32 = 0.08;
-/// A faint highlight of the key light.
-pub(crate) const SPECULAR: f32 = 0.05;
+/// The Blinn highlight of a surface no material describes ([`Highlight::RIG`]):
+/// per unit of the light a lamp gives the surface, its peak, and how tight
+/// it is. Every lamp shines, on the side it lights; the rig's key peaks at
+/// 0.62 x SPECULAR.
+pub(crate) const SPECULAR: f32 = 0.5;
 pub(crate) const SHININESS: i32 = 32;
+
+/// A surface's Blinn highlight: per unit of the light a lamp gives it,
+/// `strength x (n.h)^exponent`. [`Highlight::RIG`] for a surface without a
+/// material that says (display colour alone, clay); a material's from its
+/// reflectance and roughness ([`Highlight::of_material`]). Every value is
+/// on the grid [`Highlight::pack`] holds exactly, so a sample's highlight
+/// travels through the render buffer (CPU and GPU) unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Highlight {
+    /// The peak, a multiple of 1 / [`Highlight::STEPS`] in [0, [`Highlight::MAX_STRENGTH`]].
+    pub strength: f32,
+    /// 0 (as broad as the lit side) to [`Highlight::MAX_EXPONENT`].
+    pub exponent: i32,
+}
+
+impl Highlight {
+    /// The fixed look: [`SPECULAR`], [`SHININESS`].
+    pub const RIG: Highlight = Highlight { strength: SPECULAR, exponent: SHININESS };
+    /// No highlight at all (a material that reflects nothing).
+    pub const NONE: Highlight = Highlight { strength: 0.0, exponent: 0 };
+    /// Strength steps a unit.
+    pub const STEPS: f32 = 1024.0;
+    pub const MAX_STRENGTH: f32 = 65535.0 / Highlight::STEPS;
+    /// The tightest highlight: a roughness of about 0.3. A glossier one is
+    /// held there, so a small sun's highlight stays wider than a pixel's
+    /// worth of sparkle on a playblast.
+    pub const MAX_EXPONENT: i32 = 255;
+
+    /// A material's highlight, a normalized Blinn-Phong standing in for its
+    /// microfacet lobe: `f0` its reflectance at normal incidence (0.04 for
+    /// a dielectric of IOR 1.5), `roughness` its perceptual roughness
+    /// (UsdPreviewSurface's, MaterialX's specular_roughness; alpha =
+    /// roughness^2). Exponent `2 / alpha^2 - 2`, peak `f0 (exponent + 2) / 8`:
+    /// as rough as can be (1) is `f0 / 4` everywhere lit, nothing reflected
+    /// (`f0` 0) is no highlight. Anything not finite reads as 0.
+    pub fn of_material(f0: f32, roughness: f32) -> Highlight {
+        let f0 = if f0.is_finite() { f0.clamp(0.0, 1.0) } else { 0.0 };
+        let r = if roughness.is_finite() { roughness.clamp(0.0, 1.0) } else { 0.0 };
+        let alpha = r * r;
+        let exponent = if alpha > 0.0 {
+            (2.0 / (alpha * alpha) - 2.0).clamp(0.0, Highlight::MAX_EXPONENT as f32)
+        } else {
+            Highlight::MAX_EXPONENT as f32
+        };
+        let exponent = exponent.round() as i32;
+        let strength = f0 * (exponent as f32 + 2.0) / 8.0;
+        Highlight { strength: (strength * Highlight::STEPS).round().clamp(0.0, 65535.0) / Highlight::STEPS, exponent }
+    }
+
+    /// The highlight as one f32 holding an integer under 2^24, exact:
+    /// exponent x 65536 + strength x [`Highlight::STEPS`].
+    pub fn pack(self) -> f32 {
+        let steps = (self.strength * Highlight::STEPS).round().clamp(0.0, 65535.0) as u32;
+        ((self.exponent.clamp(0, Highlight::MAX_EXPONENT) as u32) << 16 | steps) as f32
+    }
+
+    /// [`Highlight::pack`] undone; anything else (negative, not finite, too
+    /// large) reads as [`Highlight::RIG`].
+    pub fn unpack(packed: f32) -> Highlight {
+        if !(packed >= 0.0 && packed < (1u32 << 24) as f32) {
+            return Highlight::RIG;
+        }
+        let word = packed as u32;
+        Highlight { strength: (word & 0xffff) as f32 / Highlight::STEPS, exponent: (word >> 16) as i32 }
+    }
+}
 /// The clay material's colour, linear.
 pub const CLAY_ALBEDO: Vec3 = [0.45, 0.45, 0.45];
 
@@ -181,7 +250,8 @@ pub struct Samples {
     pub height: usize,
     /// Per layer, its samples' offset from the pixel centre ([`sample_offsets`]).
     pub offsets: Vec<(f32, f32)>,
-    /// Linear surface colour (texture or display colour); w unused.
+    /// Linear surface colour (texture or display colour); w its highlight
+    /// ([`Highlight::pack`]).
     pub albedo: Vec<[f32; 4]>,
     /// Camera-space unit normal turned towards the camera, and in w the
     /// distance in front of the camera along its axis.
@@ -577,34 +647,85 @@ fn blur_pass(
 
 /// The colour of a surface with `albedo` and camera-space normal `n` at
 /// camera-space point `p`, seen along `v` (towards the camera): the
-/// ambient, each light's colour by Lambert's cosine, and a highlight of one
-/// light ([`Lighting`]). With the fixed rig, per channel exactly the
-/// arithmetic of the grey rig before scene lights existed.
+/// ambient, and each light's colour by Lambert's cosine plus its Blinn
+/// highlight ([`Highlight`], [`blinn_to`]) where it lights the surface
+/// ([`Lighting`]).
+#[cfg(test)]
 pub(crate) fn light(shading: Shading, albedo: Vec3, n: Vec3, v: Vec3, p: Vec3, lighting: &Lighting) -> Vec3 {
-    let albedo = match shading {
+    light_seen(shading, albedo, Highlight::RIG, n, v, p, lighting, |_, _| 1.0)
+}
+
+/// [`light`] with the surface's own `highlight` (the rig's for clay, which
+/// is one material everywhere).
+pub(crate) fn light_shining(shading: Shading, albedo: Vec3, highlight: Highlight, n: Vec3, v: Vec3, p: Vec3, lighting: &Lighting) -> Vec3 {
+    light_seen(shading, albedo, highlight, n, v, p, lighting, |_, _| 1.0)
+}
+
+/// [`light_shining`], each lamp's light scaled by how much of it reaches
+/// the surface: `seen(lamp, l)` (in [0, 1], `l` the unit direction to the
+/// lamp), asked only of the lamps facing it. 1 everywhere is
+/// [`light_shining`] exactly.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn light_seen(
+    shading: Shading,
+    albedo: Vec3,
+    highlight: Highlight,
+    n: Vec3,
+    v: Vec3,
+    p: Vec3,
+    lighting: &Lighting,
+    seen: impl Fn(usize, Vec3) -> f32,
+) -> Vec3 {
+    let (albedo, highlight) = match shading {
         Shading::Albedo => return albedo,
         Shading::Occlusion => return [1.0; 3],
-        Shading::Clay => CLAY_ALBEDO,
-        Shading::Lit => albedo,
+        Shading::Clay => (CLAY_ALBEDO, Highlight::RIG),
+        Shading::Lit => (albedo, highlight),
     };
     let (sky, ground) = (lighting.sky, lighting.ground);
     let up = 0.5 + 0.5 * n[1];
     let mut k = [0, 1, 2].map(|c| ground[c] + (sky[c] - ground[c]) * up);
-    for lamp in &lighting.lamps[..lighting.count] {
+    let mut spec = [0.0f32; 3];
+    for (i, lamp) in lighting.lamps[..lighting.count].iter().enumerate() {
         let (l, e) = lamp.toward(p);
         let cos = math::dot(n, l).max(0.0);
+        if cos <= 0.0 {
+            continue;
+        }
+        let e = math::scale(e, seen(i, l));
+        let s = if highlight.strength > 0.0 { highlight.strength * blinn_to(n, l, v, highlight.exponent) } else { 0.0 };
         for c in 0..3 {
             k[c] += e[c] * cos;
+            spec[c] += e[c] * s;
         }
     }
-    let mut spec = [0.0f32; 3];
-    if lighting.count > 0 && lighting.specular > 0.0 {
-        let (l, e) = lighting.lamps[lighting.shine].toward(p);
-        let h = math::normalize(math::add(l, v));
-        let s = lighting.specular * math::dot(n, h).max(0.0).powi(SHININESS);
-        spec = if lighting.tinted { e.map(|c| s * c) } else { [s; 3] };
-    }
     [albedo[0] * k[0] + spec[0], albedo[1] * k[1] + spec[1], albedo[2] * k[2] + spec[2]]
+}
+
+/// Blinn's highlight term: the cosine between the normal `n` and the
+/// half-way vector of the light `l` and the view `v`, to `exponent`
+/// ([`Highlight::exponent`]).
+pub(crate) fn blinn_to(n: Vec3, l: Vec3, v: Vec3, exponent: i32) -> f32 {
+    let h = math::normalize(math::add(l, v));
+    power(math::dot(n, h).max(0.0), exponent.max(0) as u32)
+}
+
+/// `x` to the power `e` by squaring, in one fixed order: `powi`'s result
+/// depends on whether the exponent is known where it is inlined (a constant
+/// is expanded, a variable calls the runtime), so the same highlight came
+/// out a few ulps apart along two paths. For 32 it is `powi(32)`'s squares.
+fn power(mut x: f32, mut e: u32) -> f32 {
+    let mut r = 1.0f32;
+    while e > 0 {
+        if e & 1 == 1 {
+            r *= x;
+        }
+        e >>= 1;
+        if e > 0 {
+            x *= x;
+        }
+    }
+    r
 }
 
 fn backdrop(y: usize, h: usize) -> f32 {
@@ -615,7 +736,14 @@ fn backdrop(y: usize, h: usize) -> f32 {
 /// The finished `frame` from its render buffer: each pixel the average of
 /// its samples.
 pub fn resolve(frame: &Frame, samples: &Samples) -> Image {
+    resolve_shadowed(frame, samples, None)
+}
+
+/// [`resolve`], the scene's lights shadowed by `shadows` (the frame's maps:
+/// [`crate::shadow`]); none, unshadowed.
+pub(crate) fn resolve_shadowed(frame: &Frame, samples: &Samples, shadows: Option<&crate::shadow::Lookup>) -> Image {
     let (w, h, n) = (samples.width, samples.height, samples.count().max(1));
+    let n_layers = n;
     let plane = w * h;
     let proj = math::mul(&frame.view_to_world, &frame.world_to_clip);
     let unproject = Unproject::new(&proj, w, h);
@@ -653,7 +781,14 @@ pub fn resolve(frame: &Frame, samples: &Samples) -> Image {
                     let p = unproject.at(sx, sy, nd[3]);
                     let v = math::normalize(math::scale(p, -1.0));
                     let a = samples.albedo[at];
-                    let c = light(frame.shading, [a[0], a[1], a[2]], n, v, p, &lighting);
+                    let (a, shine) = ([a[0], a[1], a[2]], Highlight::unpack(a[3]));
+                    let c = match shadows {
+                        None => light_shining(frame.shading, a, shine, n, v, p, &lighting),
+                        Some(s) => {
+                            let rot = crate::shadow::rotation(crate::shadow::turn(x, y, k, n_layers));
+                            light_seen(frame.shading, a, shine, n, v, p, &lighting, |i, l| s.visibility(i, p, n, l, rot))
+                        }
+                    };
                     math::scale(c, ao[at])
                 } else {
                     [g, g, g]

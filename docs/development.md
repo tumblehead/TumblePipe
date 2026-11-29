@@ -1230,7 +1230,9 @@ workspace:
   on one left edge, no words overlapping, nothing scanned on open and
   Scan the one Primary, Scan directly left of Purge on one row before and
   after a scan and when stale at both sizes with nothing drawn under it,
-  a purge's success as a success notice, no project field or scope and the title naming
+  a purge's success as a success notice, any purge's outcome (freed,
+  stopped, or items that could not be purged; a proptest) drawn above the
+  scan that follows it and still there after, no project field or scope and the title naming
   the project, no Scan without a project, a scan covering every category
   and enabling Purge, unticking changing the totals and greying the bars
   without a scan, one colour per category everywhere, the stale notice
@@ -2009,7 +2011,9 @@ The policy under the dialog is pure and has property tests:
 warnings, what a row submits), `tests/test_farm_submission.py` (explicit
 publish departments, the collapse task's config, the worker-thread status
 scan, the plan and progress files) and `tests/test_farm_launcher.py` (version
-ranges, replaying the Houdini package files, picking Houdini's own Python).
+ranges, replaying the Houdini package files including their
+`{"<condition>": value}` entries against an oracle, conditions read and never
+run, picking Houdini's own Python).
 `tests/test_farm_job_manifest.py` pins the job's `hpm.toml` (the project's
 dependencies, runtime and registries, the task's package pinned; where the
 project manifest is found) and the `.hpm/packages` dir the worker's hython
@@ -2990,17 +2994,22 @@ sample with them on both paths (`post.wgsl` and `gpu.wgsl`'s `light`,
 16 lamps in the uniform blocks); the GPU tests hold the two to the same
 picture for any light set (`scene_lights()` in `gpu.rs`).
 
-- **Shading.** Lambert's cosine from each light, no shadows (Houdini GL's
-  "normal" lighting has none). Distant lights are directional; sphere,
+- **Shading.** Lambert's cosine from each light, scaled by how much of it
+  reaches the sample past the shadow maps (see "hdThPlayblast: shadows";
+  off, the picture is the one from before shadows, bit for bit). Distant lights are directional; sphere,
   rect, disk and cylinder lights are points at their centre, the direction
   and the 1/d^2 falloff worked out per sample from its rebuilt position,
   d^2 held above the light's own size; rect and disk lights also take the
   cosine of their emitting side (their -Z). Dome lights add an even ambient
   of colour x intensity (textures ignored) in place of the rig's sky and
-  ground. The highlight (`lights::SCENE_SPECULAR`, the rig's 0.05 over its
-  key's 0.62) is of the light brightest as seen from the camera, tinted by
-  the light it gives the sample. Clay is lit the same; albedo and occlusion
-  are not lit.
+  ground. Every light also adds a highlight where it lights the sample:
+  its strength x the light it gives the sample x (n.h)^exponent, h
+  half-way between the light and the view (see "hdThPlayblast: material
+  highlights" for where the strength and exponent come from: a surface's
+  material, else the fixed rig's `composite::SPECULAR` 0.5 and
+  `SHININESS` 32; the rig's key peaks at 0.31). Clay is lit the same,
+  with the rig's highlight on every surface; albedo and occlusion are not
+  lit.
 - **Brightness is Karma's**, measured with Karma CPU (Houdini 22.0.429) on
   a 0.5 grey Lambert plane two units under each light: the table in
   `src/lights.rs`, held by `lights_are_as_bright_as_in_karma`. In short a
@@ -3013,7 +3022,9 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
   sphere (normalized `L cos / (4 pi d^2)`; treatAsPoint `L cos / (pi d^2)`),
   `L w h cos cos_e / (pi d^2)` for a rect (normalized without `w h`), and
   `L` for a dome. Colour temperature is the Planckian locus at luminance 1
-  (`lights::blackbody`, within 2% of Karma's tint from 3000 K to 9000 K).
+  (`lights::blackbody`, within 2% of Karma's tint from 3000 K to 9000 K),
+  made in linear Rec.709 and taken into the frame's colour space (see
+  "hdThPlayblast: colour spaces").
 - **Fallback.** No visible light of those kinds, or `th:lighting` =
   `headlight` (`TH_PLAYBLAST_LIGHTING`, read as `th:shading` is), is the
   fixed camera rig, bit for bit (`no_scene_lights_is_the_fixed_rig`).
@@ -3036,6 +3047,202 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
   from before it existed reads `scene`.
 - Not done: light linking, shadows, light filters, shaping (spot cones,
   IES), dome textures, mesh/portal/plugin lights, instanced lights.
+
+### hdThPlayblast: material highlights
+
+A surface's highlight (`composite::Highlight`, TP #112) is its material's
+when the shim knows the material's family, else the fixed rig's (0.5,
+exponent 32): a surface with display colour alone, a material of another
+family, and every surface in clay shading keep the rig's.
+
+- **From the material** (`ThMaterial::_ReadHighlight` in
+  `cpp/delegate.cpp`): its reflectance at normal incidence, F0, and its
+  perceptual roughness, read as constants; an input left unauthored (Hydra
+  does not pass it on) or wired to a texture takes the family's default.
+  UsdPreviewSurface: roughness (0.5); in the specular workflow F0 is
+  `specularColor`'s luminance (0), else `((ior - 1) / (ior + 1))^2` (ior
+  1.5: 0.04) blended to `diffuseColor`'s luminance by `metallic` (0).
+  MaterialX standard_surface: `specular_roughness` (0.2); F0 `specular`
+  (1) x `specular_color`'s luminance (1) x F0 of `specular_IOR` (1.5),
+  blended to `base_color` by `metalness` (0). OpenPBR: the same with
+  `specular_weight`, `specular_ior`, `base_metalness` and roughness 0.3.
+  The view carries them as `ThMeshView::highlight` (nonzero: read),
+  `specular` (F0) and `roughness`; a zeroed view is the rig's.
+- **The lobe** (`Highlight::of_material`): normalized Blinn-Phong for the
+  microfacet lobe, alpha = roughness^2, exponent n = 2 / alpha^2 - 2
+  (0 to 255, whole), strength F0 x (n + 2) / 8, so a default
+  UsdPreviewSurface (F0 0.04, roughness 0.5: n 30) peaks at 0.16 over its
+  diffuse, not the rig's 0.5, and a matte one (F0 0) has none. In TP
+  #112's measurement against Karma CPU, a matte surface's head-on hotspot
+  read 0.99 under the rig's highlight where Karma's read 0.50.
+- **Through the render buffer** the highlight is one number,
+  `Highlight::pack` (exponent << 16 | strength in 1/1024ths, exact in an
+  f32): the CPU keeps it in the albedo sample's w, the GPU in the normal
+  target's z, the normal octahedral-encoded in xy (`oct_encode` in
+  `gpu.wgsl`, `oct_decode` in `post.wgsl`), distance in w; wgpu allows no
+  more than 32 bytes a sample across the colour targets, so there is no
+  target of its own. The scene pass takes the mesh's from
+  `MeshParams.mode.w`.
+- **Tests:** `src/props_highlight.rs` (packing, the lobe's range and
+  monotony in roughness, the highlight added over the diffuse the same
+  whatever the albedo, the rig's bit for bit the old light, and through the
+  ABI a matte material taking the rig's highlight away on opaque and
+  see-through surfaces); `gpu.rs` `material_highlights_match_the_cpu` and
+  `the_post_pass_reads_any_normal_and_highlight_as_the_cpu` (any normal,
+  any packed highlight or junk, through `oct_decode` and
+  `unpack_highlight`);
+  `.ci/smoke_delegate.py` `_check_material_highlights` (husk renders of a
+  wall under a head-on sun: a matte UsdPreviewSurface its bare colour, a
+  default one, standard_surface and OpenPBR of roughness 0.5 their colour
+  + 0.16, a matte GeomSubset over a default mesh material bare, on the CPU
+  and the GPU).
+- Not done: a metal's diffuse is kept (its base colour stays the diffuse
+  colour, F0 its luminance, so a metal is lighter than Karma's and its
+  highlight untinted); roughness or specular wired to a texture reads the
+  default; Karma's own material (the `kma` context) and other families,
+  and curves and points, keep the rig's highlight; no Fresnel and no
+  clear coat or sheen lobes.
+
+### hdThPlayblast: colour spaces
+
+Houdini's viewer puts the OCIO display and view over a delegate's colour
+AOV, and husk converts it to an 8-bit file's colour space by the config's
+file rules (PNG and JPG: sRGB), both taking it to be OCIO's scene_linear:
+ACEScg under a project's config (`_config/ocio/`, the template's ACES CG
+config), Linear Rec.709 under Houdini's own. The delegate draws in that
+space, as Karma does:
+
+- **Authored colours** (displayColor, material constants, light colours)
+  are in it already and are used as they are.
+- **Textures** are taken from their file's colour space into scene_linear
+  (`_ReadTexture` in `cpp/delegate.cpp`, through `PXL_OCIO`): the
+  attribute's `colorSpace` metadata when it has one (Hydra hands it over
+  as the node parameter `colorSpace:file`), `sourceColorSpace` `raw` (and
+  a MaterialX image of a non-colour type) as data, untouched, `sRGB` as
+  the config's sRGB space, and `auto` by the config's file rules
+  (`OpenColorIO::Config::getColorSpaceFromFilepath`, Houdini's
+  `OpenColorIO_sidefx`, which `CMakeLists.txt` links on Windows). Where
+  only the Default rule matches, or OCIO has no processor, Hio's sRGB or
+  linear guess is decoded and taken from Rec.709 by the matrix below. The
+  texture cache keys a texture by its file and space.
+- **Colour temperature** is the one colour the core makes
+  (`lights::blackbody`, Rec.709). The shim works out linear Rec.709 to
+  scene_linear once (`_Rec709ToScene`: the three primaries through OCIO;
+  the identity where the two are one or there is no processor) and hands
+  it over as `ThFrame::rec709_to_scene`; `ffi::scene_lights` takes the tint
+  through it (`lights::in_space`), not the authored colour.
+
+Before, textures were decoded to linear Rec.709 and the tint was Rec.709,
+which the viewer and husk then read as ACEScg: under a project's config the
+picture came out redder and more saturated than Karma's, in the viewer and
+in farm and live playblasts alike. Now its colours are within a few percent
+of Karma's; under Houdini's config the picture is as before, bit for bit.
+`src/props_colour.rs` holds the core's half: only the tint goes through
+the frame's space, it keeps its luminance in ACEScg (within 1%), Rec.709
+hands a colour back bit for bit, and through the ABI a space that swaps red
+and blue swaps the picture. `.ci/smoke_delegate.py` `_check_colour_spaces`
+holds the shim's through husk under the template's config and Houdini's:
+sRGB texture patches come back out as themselves, raw ones as displayColor
+of their values, and a 3200 K light is the same warm light.
+
+### hdThPlayblast: shadows
+
+The scene lights cast shadows (TP #109 phase 1; `src/shadow.rs`). Each
+frame (a blurred frame once, its chunks share them) makes a `shadow::Plan`
+of light views and draws the opaque casters into their depth maps, one
+square layer of `map_size` texels (half the frame's longer side, a power
+of two, 256 to 2048) each; `composite::light_seen` scales each lamp's light
+by `shadow::Lookup::visibility`. The GPU draws the same views
+(`shadow.wgsl`, depth only, the instances' object-to-view matrices composed
+in f64 on the CPU) and `post.wgsl` mirrors the lookup line for line, every
+constant, view, cascade boundary, Poisson tap and noise value read from the
+one storage buffer `shadow::gpu_data` lays out (pinned against the WGSL
+structs by `gpu_data_is_laid_out_as_post_wgsl_reads_it`).
+
+- **Distant lights:** 3 orthographic cascades split between the near and far
+  depth of what the camera sees (practical split, lambda 0.7), each a sphere
+  round its slice of the view (so its size does not change as the camera
+  turns) with a guard band for the filter, its centre snapped to whole
+  texels from the world origin so a moving camera does not make the shadows
+  crawl. The last 15% of a cascade fades into the next (smoothstep).
+- **Rect and disk lights:** one perspective map along the light's facing,
+  fitted to the corners of what is seen (80 degrees at most).
+- **Sphere and cylinder lights:** six faces in one layer (a 3 x 2 grid of
+  tiles), for the 4 nearest the camera (`MAX_CUBES`); the rest cast none.
+- **Lookup:** the point pushed along its normal by `NORMAL_OFFSET` texels x
+  1/max(N.L, 0.1), the depth compared on the receiver's plane (exact for
+  perspective maps) less a per-cascade bias and a slope bias (at most a
+  texel); 25 Poisson taps turned per pixel by a 64 x 64 void-and-cluster
+  blue noise; the filter widened by a blocker search (PCSS) on cascade 0 and
+  for local lights. An empty texel is infinitely far: comparing against a
+  plane beyond the map's far end is what speckled grazing surfaces.
+- **Who casts:** a mesh or curve drawn opaque (see-through ones cast
+  nothing) whose Karma render visibility (`primvars:karma:object:rendervisibility`,
+  a category rule: terms joined by space or `|`, `&`, `-`/`^`/`!` for not,
+  `*` all) takes in `shadow` (`ThMeshView::no_shadow`, `ThCurvesView::no_shadow`);
+  a light whose `shadow:enable` is on (`ThLight::no_shadow`). The headlight
+  rig casts none, nor any light under `th:lighting` = `headlight`.
+- **Switch:** `th:shadows` / `TH_PLAYBLAST_SHADOWS` (`_SettingOr`, on by
+  default; `ThFrame::shadows`). The viewer's drafts draw without shadows.
+  Artists set it as **Shadows** in the farm dialog's playblast (the look's
+  `shadows`, `playblast.shadows`) and on the LOP and SOP th::playblast (parm
+  `shadows`); the worker's `look_env` and `tumbleview.husk_env` pass it.
+- **Tests:** `src/props_shadow.rs` (CPU, below), the GPU-against-CPU tests in
+  `gpu.rs` (`shadows_match_the_cpu`, `shadows_of_each_kind_of_light_match_the_cpu`,
+  `instanced_and_see_through_casters_shadow_as_on_the_cpu`), and
+  `.ci/smoke_delegate.py` `_check_shadows` through husk.
+
+### hdThPlayblast: radiance cascade occlusion
+
+The GPU path can draw its ambient occlusion from a multi-resolution probe
+gather instead of the screen-space taps (TP #109 phase 2; `post.wgsl`
+`probes` and `occlude_cascades`): screen-space radiance cascades as
+Soren's azeroth runs them (the reference comment on #109), every cascade
+marching from its probe out to its full reach rather than Sannikov's
+interval split, which azeroth found loses thin occluders.
+
+- **Cascades:** a probe every 2, 4 and 8 pixels, standing on its block's
+  middle pixel, looking in 4, 16 and 64 cosine-weighted directions over the
+  hemisphere about its normal (none within `AO_BIAS` of the tangent plane),
+  turned per probe by the shadows' blue noise, 8, 12 and 16 steps out to
+  `RC_RADII` 0.15, 0.6 and 2.4 scene units (at most `RC_MAX_SCREEN`, 40%
+  of the frame's height, faded in past a pixel as the tiers are). A step
+  hits where the depth holds a surface in front of it (less than the reach
+  behind) whose point lies above the probe's tangent plane: a convex
+  surface's own never does, however steeply one pixel's depth stands for
+  the place the step landed on. A probe's occlusion is the mean over its
+  directions of 1 - t / reach at the first hit; the probes sit in the
+  `across` buffer (free until the blur).
+- **Merge:** `occlude_cascades` takes each cascade's four nearest probes
+  bilinearly, weighted by how well their depth and normal agree with the
+  pixel's (the blur's weights), and the pixel's occlusion is the most any
+  cascade saw: every cascade marched its full reach, so each sees the
+  nearer ones' occluders too and a product would count them twice. The
+  blur and the lighting are the screen-space path's.
+- **Once a frame:** gathered from the first sample only and lighting every
+  sample (`post_pass`): per sample it came out no closer to Karma's at
+  eight times the cost. At 1920 x 1080 with 8 samples on an RTX 3070 the
+  post pass takes 6 ms against 9.5 ms with screen-space occlusion and 3 ms
+  without; on a corner, spheres and stacked boxes its occlusion follows a
+  Karma dome render's (no bounces) with correlation 0.76 over 16-pixel
+  blocks, the screen-space one's 0.33.
+- **Not seen:** what the depth does not hold (the floor under a sphere,
+  behind its silhouette) and what lies past 2.4 units, so it is lighter
+  than true dome occlusion in a closed room.
+- **Switch:** `th:aoMethod` (`"screen"` or `"cascades"`, or the Render
+  tab's toggle, on for cascades) / `TH_PLAYBLAST_AO_METHOD`; the shim sends
+  `ThFrame::ao` = 2 (0 none, 1 screen-space, others as 1, so callers from
+  before draw as before), `Frame::ao_cascades`. The CPU path has no probe
+  gather and draws screen-space occlusion whatever is asked. Artists set it
+  as **Occlusion method** in the farm dialog's playblast (the look's
+  optional `ao_method`) and **Occlusion Method** on the th::playblast nodes.
+- **Tests:** `gpu.rs` `the_probe_gather_leaves_a_convex_box_open` (a lone
+  flat-faced box within 2% of open), `the_probe_gather_darkens_the_floor_at_a_boxs_foot`
+  (adding a box only darkens the floor, by a fifth at its foot),
+  `the_probe_gather_repeats_and_stays_out_of_the_way` (bit-for-bit repeats;
+  nothing changes with the occlusion off or on the CPU); `ffi.rs`
+  `the_occlusion_word_is_read_as_the_header_says`; `.ci/smoke_delegate.py`
+  `_check_ao_method` through husk.
 
 ### hdThPlayblast: see-through surfaces
 
@@ -3404,6 +3611,29 @@ The viewer's render stats (Display Options) come from
 `rendererStage` one line about the last frame put in the buffers (full or
 draft, samples, meshes, triangles, and for subdivision surfaces the refine
 level asked and drawn), with each value under its own key too.
+
+The Display Options' Render tab lists the delegate's
+`GetRenderSettingDescriptors`: Shading (`th:shading`, a word: lit, clay,
+albedo or occlusion), Headlight Only (`th:lighting`), Ambient Occlusion
+(`th:ao`), Shadows (`th:shadows`), See-Through Surfaces
+(`th:transparency`), Cull Back Faces (`th:cull`), Samples per Pixel
+(`th:samples`), Motion Blur, Depth of Field, Blur Samples, Transparent
+Background (`th:alpha`) and Draw on the GPU (`th:gpu`). Lighting,
+transparency and culling are toggles there and words everywhere else
+(`headlight`, `off`, `back`); `_ReadSettings` takes either. Each default is
+what the session draws with the setting unset: the `TH_PLAYBLAST_*`
+variable when set, else the built-in default, so Revert to Renderer
+Defaults never undoes a machine's own choice (`TH_PLAYBLAST_GPU=0` where a
+card misdraws). The delegate does not fill them in itself (no
+`_PopulateDefaultSettings`), so unset, husk and the farm keep reading the
+variables. `th:interactive` (the viewer's) and `th:fps` (the scene's) are
+not listed. `TH_PLAYBLAST_SETTINGS=1` prints the list after what the host
+set (`render tab <key> = <default> (<type>) "<label>"`).
+`.ci/smoke_delegate.py` `_check_render_settings` reads it through husk:
+the twelve settings, their defaults authored on a RenderSettings prim are
+the unset picture to the pixel, and each `TH_PLAYBLAST_*` word moves its
+own default alone and, authored, draws what the word does. Not yet looked
+at in the Houdini GUI.
 
 ### hdThPlayblast: subdivision surfaces
 

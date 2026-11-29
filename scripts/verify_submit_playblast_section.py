@@ -177,6 +177,62 @@ def main() -> int:
             check(f"{label} seeded {value} reads back {value}", field.value() == value,
                   repr(field.value()))
 
+    # 6b. Occlusion (2026-11-27): a TumbleView-only checkbox for the look's
+    # ao, on by default
+    ao = pane._fields['pb_ao']
+    renderer.seed('viewport')
+    pane._scope_playblast_look()
+    texts = [text for _label, _row, text in pane._pb_rows['viewport']]
+    check("Occlusion is a TumbleView row", 'Occlusion' in texts, str(texts))
+    karma_texts = [text for _label, _row, text in pane._pb_rows.get('karma', [])]
+    check("Occlusion is not a Karma row", 'Occlusion' not in karma_texts, str(karma_texts))
+    for value in (True, False):
+        ao.seed(value)
+        check(f"Occlusion seeded {value} reads back {value}", ao.value() is value,
+              repr(ao.value()))
+
+    # 6b2. Occlusion method (TP #109 phase 2): a TumbleView-only menu for
+    # the look's ao_method, Screen space by default, enabled only while
+    # Occlusion is not off
+    from tumblepipe.farm.specs.playblast import PLAYBLAST_AO_METHODS
+    method = pane._fields['pb_ao_method']
+    widget = method.widget
+    offered = [widget.itemData(i) for i in range(widget.count())
+               if widget.itemText(i) != sjd.PER_ENTITY_TEXT]
+    check(f"Occlusion method offers {list(PLAYBLAST_AO_METHODS)}",
+          offered == list(PLAYBLAST_AO_METHODS),
+          str([widget.itemText(i) for i in range(widget.count())]))
+    renderer.seed('viewport')
+    pane._scope_playblast_look()
+    texts = [text for _label, _row, text in pane._pb_rows['viewport']]
+    check("Occlusion method is a TumbleView row", 'Occlusion method' in texts, str(texts))
+    karma_texts = [text for _label, _row, text in pane._pb_rows.get('karma', [])]
+    check("Occlusion method is not a Karma row", 'Occlusion method' not in karma_texts,
+          str(karma_texts))
+    for value in PLAYBLAST_AO_METHODS:
+        method.seed(value)
+        check(f"Occlusion method seeded {value} reads back {value}",
+              method.value() == value, repr(method.value()))
+    for value, shown, enabled in ((True, 'on', True), (False, 'off', False),
+                                  (resolve.MIXED, 'per entity', True)):
+        ao.seed(value)
+        check(f"Occlusion method enabled is {enabled} with Occlusion {shown}",
+              widget.isEnabled() is enabled, repr(widget.isEnabled()))
+
+    # 6c. Shadows (2026-11-27): a TumbleView-only checkbox for the look's
+    # shadows, on by default
+    shadows = pane._fields['pb_shadows']
+    renderer.seed('viewport')
+    pane._scope_playblast_look()
+    texts = [text for _label, _row, text in pane._pb_rows['viewport']]
+    check("Shadows is a TumbleView row", 'Shadows' in texts, str(texts))
+    karma_texts = [text for _label, _row, text in pane._pb_rows.get('karma', [])]
+    check("Shadows is not a Karma row", 'Shadows' not in karma_texts, str(karma_texts))
+    for value in (True, False):
+        shadows.seed(value)
+        check(f"Shadows seeded {value} reads back {value}", shadows.value() is value,
+              repr(shadows.value()))
+
     # 7. The frames (Remy, 2026-11-26): First → Last, Step and Pre / Post
     # roll, spin fields that seed unpinned (each shot's own) and pin on an
     # edit
@@ -238,7 +294,7 @@ def main() -> int:
             pane._scope_playblast_look()
             box.grab().save(shot.replace('.png', f'_{chosen}.png'))
 
-    total = 1 + 3 + 3 + 6 + 1 + 3 * 4 + 4 + 2
+    total = 1 + 3 + 3 + 6 + 1 + 3 * 4 + 4 + 8 + 4 + 4 + 2
     print(f"\n{total - len(FAILED)}/{total} checks passed")
     return 1 if FAILED else 0
 

@@ -146,6 +146,18 @@ elseif(WIN32)
     endif()
     target_link_libraries(hdThPlayblast PRIVATE "${HFS_OSD_CPU}")
 
+    # OpenColorIO (a texture's colour space from the config's file rules,
+    # cpp/delegate.cpp): Houdini's own build, namespace sidefx, which the
+    # Houdini target leaves out. Elsewhere Houdini has it loaded already.
+    find_library(HFS_OCIO
+        NAMES OpenColorIO_sidefx
+        HINTS "${_hfs_usd_libdir}"
+        NO_DEFAULT_PATH)
+    if(NOT HFS_OCIO)
+        message(FATAL_ERROR "Could not find OpenColorIO_sidefx under ${_hfs_usd_libdir}.")
+    endif()
+    target_link_libraries(hdThPlayblast PRIVATE "${HFS_OCIO}")
+
     find_library(HFS_PYTHON
         NAMES python313
         HINTS "${HFS}/python313/libs"

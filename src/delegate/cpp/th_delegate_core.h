@@ -60,6 +60,16 @@ struct ThMeshView {
     // front (counter-clockwise is the front, through each instance's
     // transform; a mirroring one swaps them).
     uint32_t cull;
+    // Nonzero: it casts no shadows (Karma's render visibility leaves shadow
+    // rays out); 0 casts.
+    uint32_t no_shadow;
+    // Nonzero: its material says how it shines, by specular (reflectance at
+    // normal incidence, F0: 0.04 for a dielectric of IOR 1.5) and roughness
+    // (perceptual, 0 to 1). 0 shines as the fixed rig does (display colour
+    // alone, a material we cannot read).
+    uint32_t highlight;
+    float specular;
+    float roughness;
 };
 
 // A basis curves or points prim (src/curves.rs): drawn as camera-facing
@@ -85,6 +95,7 @@ struct ThCurvesView {
     float const* points_close;  // motion blur, optional
     double const* transform_keys;
     uint32_t transform_key_count;
+    uint32_t no_shadow;         // nonzero: casts no shadows, as ThMeshView's
 };
 
 // A UsdLux light as authored (src/lights.rs SceneLight): an enabled,
@@ -102,6 +113,7 @@ struct ThLight {
     float width;
     float height;
     float length;
+    uint32_t no_shadow;         // nonzero: inputs:shadow:enable off; 0 casts
 };
 
 struct ThFrame {
@@ -111,7 +123,9 @@ struct ThFrame {
     double view_to_world[16];
     uint32_t samples;           // per pixel: 1, 2, 4, 8 or 16 (others: the next fewer)
     uint32_t shading;           // 0 lit, 1 clay, 2 albedo, 3 occlusion
-    uint32_t ao;                // nonzero: screen-space ambient occlusion
+    uint32_t ao;                // ambient occlusion: 0 none, 1 screen-space, 2 the
+                                // GPU's probe gather (radiance cascades; the CPU
+                                // path draws screen-space); others as 1
     uint32_t blur_samples;      // layers over shutter and lens; 0/1 = no blur
     uint32_t motion;            // nonzero: motion blur over the shutter
     uint32_t camera_keys;       // 0, or 2..4 camera-to-world keys over the shutter
@@ -137,6 +151,15 @@ struct ThFrame {
                                 // transparency ignored (th:transparency
                                 // "off"); 0: see-through meshes blended
                                 // over the opaque ones, as before
+    uint32_t shadows;           // nonzero: the scene's lights cast shadows
+                                // (src/shadow.rs); the camera rig never does
+    float rec709_to_scene[9];   // linear Rec.709 to the colour space the
+                                // frame is drawn in (OCIO's scene_linear),
+                                // row-major, M c: what a light's colour
+                                // temperature (Rec.709 in src/lights.rs)
+                                // goes through; the identity where they are
+                                // one. Every other colour comes in already
+                                // in it.
 };
 
 // Render `meshes` and `curves` (basis curves and points) into `color`
@@ -188,7 +211,8 @@ void th_texture_free(ThTexture* texture);
 
 // The layout src/ffi.rs asserts (64-bit targets).
 static_assert(sizeof(ThTextureTile) == 16 && offsetof(ThTextureTile, texture) == 8, "ThTextureTile layout");
-static_assert(sizeof(ThMeshView) == 152 && offsetof(ThMeshView, cull) == 144, "ThMeshView layout");
-static_assert(sizeof(ThCurvesView) == 128 && offsetof(ThCurvesView, transform_key_count) == 120, "ThCurvesView layout");
-static_assert(sizeof(ThLight) == 184 && offsetof(ThLight, length) == 176, "ThLight layout");
-static_assert(sizeof(ThFrame) == 848 && offsetof(ThFrame, opaque) == 840, "ThFrame layout");
+static_assert(sizeof(ThMeshView) == 168 && offsetof(ThMeshView, roughness) == 160, "ThMeshView layout");
+static_assert(sizeof(ThCurvesView) == 128 && offsetof(ThCurvesView, no_shadow) == 124, "ThCurvesView layout");
+static_assert(sizeof(ThLight) == 184 && offsetof(ThLight, no_shadow) == 180, "ThLight layout");
+static_assert(sizeof(ThFrame) == 888 && offsetof(ThFrame, rec709_to_scene) == 848, "ThFrame layout");
+

@@ -138,6 +138,35 @@
             }
             parmtag { "script_callback_language" "python" }
         }
+        parm {
+            name    "ambient_occlusion"
+            label   "Ambient Occlusion"
+            type    toggle
+            default { "1" }
+            help    "Darken creases and where surfaces meet, as Houdini's viewport does. Off is flatter and faster."
+            parmtag { "script_callback_language" "python" }
+        }
+        parm {
+            name    "ao_method"
+            label   "Occlusion Method"
+            type    string
+            default { "screen" }
+            help    "Where the ambient occlusion comes from. Screen Space: from the depth and normals the camera sees. Radiance Cascades (GPU): a probe gather on the GPU, which also darkens what is blocked off screen; a CPU render draws screen space."
+            disablewhen "{ ambient_occlusion == 0 }"
+            menu {
+                "screen"    "Screen Space"
+                "cascades"  "Radiance Cascades (GPU)"
+            }
+            parmtag { "script_callback_language" "python" }
+        }
+        parm {
+            name    "shadows"
+            label   "Shadows"
+            type    toggle
+            default { "1" }
+            help    "The scene's lights cast shadows (the camera headlight casts none). A light's Enable Shadows, or a prim not render-visible to shadows, opts out. Off is flatter and faster."
+            parmtag { "script_callback_language" "python" }
+        }
     }
 
     groupsimple {

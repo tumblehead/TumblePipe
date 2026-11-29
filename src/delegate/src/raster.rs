@@ -54,6 +54,12 @@ pub struct Mesh<'a> {
     pub opacity: f32,
     /// Which side of its triangles is not drawn ([`Cull`]).
     pub cull: Cull,
+    /// It casts shadows ([`crate::shadow`]) when drawn opaque; a
+    /// see-through surface never does.
+    pub casts_shadows: bool,
+    /// Its Blinn highlight ([`composite::Highlight`]): the rig's without a
+    /// material that says, else the material's.
+    pub highlight: composite::Highlight,
 }
 
 /// Which side of a mesh's triangles is not drawn: Hydra's cull style as the
@@ -155,8 +161,15 @@ pub struct Frame {
     /// Samples per pixel ([`composite::sample_offsets`]); 1 = no anti-aliasing.
     pub samples: usize,
     pub shading: Shading,
-    /// Screen-space ambient occlusion.
+    /// Ambient occlusion: screen-space, or with [`Frame::ao_cascades`] the
+    /// GPU's probe gather.
     pub ao: bool,
+    /// The occlusion from the GPU's probe gather (TP #109: screen-space
+    /// radiance cascades as azeroth runs them, `post.wgsl` `probes`) in place
+    /// of the screen-space one; the CPU path draws the screen-space one.
+    pub ao_cascades: bool,
+    /// The scene's lights cast shadows ([`crate::shadow`]).
+    pub shadows: bool,
     /// Motion blur and depth of field ([`crate::blur`]); [`Blur::OFF`] for
     /// neither.
     pub blur: Blur,
@@ -552,7 +565,8 @@ impl Raster<'_> {
                             let nd = self.view.buffer_normal(c.normal, c.world);
                             let v = self.view.towards_eye(c.world);
                             let p = self.view.camera_point(c.world);
-                            let lit = composite::light(glass.shading, rgb, [nd[0], nd[1], nd[2]], v, p, &glass.lighting);
+                            let lit =
+                                composite::light_shining(glass.shading, rgb, mesh.highlight, [nd[0], nd[1], nd[2]], v, p, &glass.lighting);
                             let a = mesh.opacity;
                             let s = &mut band.accum[k][at];
                             *s = [s[0] + lit[0] * a, s[1] + lit[1] * a, s[2] + lit[2] * a, s[3] + a];
@@ -571,7 +585,7 @@ impl Raster<'_> {
                             continue;
                         }
                         band.depth[k][at] = z;
-                        band.albedo[k][at] = [rgb[0], rgb[1], rgb[2], 1.0];
+                        band.albedo[k][at] = [rgb[0], rgb[1], rgb[2], mesh.highlight.pack()];
                         band.normal[k][at] = self.view.buffer_normal(c.normal, c.world);
                         if k == 0 {
                             if let Some(ids) = band.ids.as_deref_mut() {
@@ -824,7 +838,7 @@ fn merge(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
 
 /// The least and greatest corner of `points`' bounding box, none for no
 /// points.
-fn bounds_of(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
+pub(crate) fn bounds_of(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
     let first = *points.first()?;
     Some(
         points
@@ -837,7 +851,7 @@ fn bounds_of(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
 /// `world_to_clip` lies wholly beyond one plane of the view (its sides,
 /// near and far): nothing of it can reach a sample, as the near clip and
 /// the depth test ([`Raster::draw`]) keep what is beyond the other two out.
-fn outside((lo, hi): (Vec3, Vec3), xform: &Mat4, world_to_clip: &Mat4) -> bool {
+pub(crate) fn outside((lo, hi): (Vec3, Vec3), xform: &Mat4, world_to_clip: &Mat4) -> bool {
     let to_clip = math::mul(xform, world_to_clip);
     let mut beyond = [true; 6];
     for k in 0..8 {
@@ -860,7 +874,7 @@ fn clip_into(points: &[Vec3], xform: &Mat4, world_to_clip: &Mat4, out: &mut [[f3
     }
 }
 
-fn clip_of(points: &[Vec3], xform: &Mat4, world_to_clip: &Mat4) -> Vec<[f32; 4]> {
+pub(crate) fn clip_of(points: &[Vec3], xform: &Mat4, world_to_clip: &Mat4) -> Vec<[f32; 4]> {
     let mut out = vec![[0.0; 4]; points.len()];
     clip_into(points, xform, world_to_clip, &mut out);
     out
@@ -1010,7 +1024,7 @@ impl Scratch {
 }
 
 /// `f` of every item, in parallel on the pool, in the items' order.
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
     pool::each_thread(&|| loop {
@@ -1090,6 +1104,9 @@ pub fn render(frame: &Frame, meshes: &[Mesh]) -> Image {
 pub(crate) fn render_kept(frame: &Frame, meshes: &[Mesh], smooth: &[Option<&[Vec3]>], scratch: &mut Scratch) -> Image {
     let made = smooth_missing(meshes, smooth);
     let smooth = smooth_of(meshes, smooth, &made);
+    let plan = crate::shadow::Plan::new(frame, meshes);
+    let maps = plan.as_ref().map(|p| crate::shadow::render_maps(p, meshes));
+    let shadows = crate::shadow::lookup(plan.as_ref(), maps.as_ref());
     if !blur::active(frame, meshes) {
         let offsets = composite::sample_offsets(frame.samples);
         let mut samples = scratch.samples(frame.width, frame.height, &offsets);
@@ -1105,11 +1122,11 @@ pub(crate) fn render_kept(frame: &Frame, meshes: &[Mesh], smooth: &[Option<&[Vec
             &mut samples,
             &mut scratch.arena,
         );
-        let image = composite::resolve(frame, &samples);
+        let image = composite::resolve_shadowed(frame, &samples, shadows.as_ref());
         scratch.keep(samples);
         return image;
     }
-    blurred(frame, meshes, &smooth, true, VERTEX_BUDGET, scratch)
+    blurred(frame, meshes, &smooth, true, VERTEX_BUDGET, scratch, shadows.as_ref())
 }
 
 /// A blurred frame ([`crate::blur`]): each chunk of layers drawn layer by
@@ -1125,10 +1142,24 @@ pub(crate) fn render_blurred(frame: &Frame, meshes: &[Mesh]) -> Image {
 #[cfg(test)]
 pub(crate) fn render_blurred_with(frame: &Frame, meshes: &[Mesh], share: bool, budget: usize) -> Image {
     let made = smooth_missing(meshes, &[]);
-    blurred(frame, meshes, &smooth_of(meshes, &[], &made), share, budget, &mut Scratch::default())
+    let plan = crate::shadow::Plan::new(frame, meshes);
+    let maps = plan.as_ref().map(|p| crate::shadow::render_maps(p, meshes));
+    let shadows = crate::shadow::lookup(plan.as_ref(), maps.as_ref());
+    blurred(frame, meshes, &smooth_of(meshes, &[], &made), share, budget, &mut Scratch::default(), shadows.as_ref())
 }
 
-fn blurred(frame: &Frame, meshes: &[Mesh], smooth: &[Option<&[Vec3]>], share: bool, budget: usize, scratch: &mut Scratch) -> Image {
+/// The frame's shadows are drawn once, at the shutter's opening, and every
+/// chunk is lit through them.
+#[allow(clippy::too_many_arguments)]
+fn blurred(
+    frame: &Frame,
+    meshes: &[Mesh],
+    smooth: &[Option<&[Vec3]>],
+    share: bool,
+    budget: usize,
+    scratch: &mut Scratch,
+    shadows: Option<&crate::shadow::Lookup>,
+) -> Image {
     let offsets = composite::sample_offsets(frame.samples);
     let plan = blur::Plan::new(frame, offsets.len());
     let new_shared = || if share { Shared::new(meshes, &plan, budget) } else { Shared::off() };
@@ -1149,7 +1180,8 @@ fn blurred(frame: &Frame, meshes: &[Mesh], smooth: &[Option<&[Vec3]>], share: bo
                 .collect();
             let mut samples = scratch.samples(frame.width, frame.height, &offsets);
             render_passes(frame, meshes, smooth, &offsets, &passes, &mut shared, budget, &mut samples, &mut scratch.arena);
-            let image = composite::resolve(frame, &samples);
+            let image = composite::resolve_shadowed(frame, &samples, shadows);
+
             scratch.keep(samples);
             image
         })
@@ -1586,6 +1618,8 @@ mod tests {
             samples: 1,
             shading: Shading::Lit,
             ao: true,
+            ao_cascades: false,
+            shadows: false,
             blur: Blur::OFF,
             alpha: false,
             lights: SceneLights::NONE,
@@ -1610,12 +1644,15 @@ mod tests {
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
+            casts_shadows: true,
+            highlight: crate::composite::Highlight::RIG,
         };
         let img = render(&frame(64), &[mesh]);
         // Quad half-width 1 at distance 5, 90 degree fov: 1/5 of the half
         // frame either side of the centre.
         let mid = img.color[32 * 64 + 32];
-        assert!(mid[0] > 0.5 && mid[1] < 0.05, "{mid:?}");
+        // Red, under the key light's white highlight.
+        assert!(mid[0] > 0.5 && mid[0] > 4.0 * mid[1] && mid[1] == mid[2], "{mid:?}");
         assert!(img.depth[32 * 64 + 32] < 1.0);
         let corner = img.color[2 * 64 + 2];
         assert!((corner[0] - corner[1]).abs() < 1e-6, "backdrop is grey: {corner:?}");
@@ -1647,6 +1684,8 @@ mod tests {
                 transform_keys: &[],
                 opacity: 1.0,
                 cull: crate::raster::Cull::Nothing,
+                casts_shadows: true,
+                highlight: crate::composite::Highlight::RIG,
             },
             Mesh {
                 points: &points,
@@ -1662,6 +1701,8 @@ mod tests {
                 transform_keys: &[],
                 opacity: 1.0,
                 cull: crate::raster::Cull::Nothing,
+                casts_shadows: true,
+                highlight: crate::composite::Highlight::RIG,
             },
         ];
         let img = render(&frame(64), &meshes);
@@ -1691,6 +1732,8 @@ mod tests {
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
+            casts_shadows: true,
+            highlight: crate::composite::Highlight::RIG,
         };
         let img = render(&frame(64), &[mesh]);
         assert!(img.color[60 * 64 + 32][1] > 0.3, "floor visible below the horizon");
@@ -1735,6 +1778,8 @@ mod tests {
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
+            casts_shadows: true,
+            highlight: crate::composite::Highlight::RIG,
         };
         let mut f = frame(40);
         f.samples = 8;
@@ -1757,6 +1802,8 @@ mod tests {
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
+            casts_shadows: true,
+            highlight: crate::composite::Highlight::RIG,
         }
     }
 

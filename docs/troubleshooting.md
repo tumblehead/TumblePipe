@@ -1094,6 +1094,18 @@ version range. Install one, or set `HFS` to the Houdini to use.
 Desktop's Scripts panel, which is what provides the project's package files.
 See [From TumbleTrove Desktop](asset-browser/submit-jobs.md#from-tumbletrove-desktop).
 
+### Farm Submit from TumbleTrove Desktop fails "Cannot collapse the staged stage", but works in Houdini
+
+Up to 1.134.1, a render submitted from the **Farm Submit** button in
+TumbleTrove Desktop could fail with `Cannot collapse the staged stage for
+<shot> channel 'default': the staged build records a layer that is not on
+disk`, its details saying the layer `resolves to: nothing`, while the same
+submit from inside Houdini went through. The launcher read the USD
+resolver's plugin path from the package files without picking the entry for
+this OS, so the window ran without TumblePipe's resolver and no `entity:`
+layer resolved. Nothing is wrong with the exports. Fixed after 1.134.1:
+update TumblePipe, or submit from Houdini until then.
+
 ### Submitting on macOS fails: "Cannot find Houdini's bundled Python"
 
 Up to 1.89.0, every submit from the Render Manager on a Mac failed with

@@ -19,7 +19,9 @@ package files, nor any Houdini install path. So this launcher:
 1. finds a Houdini install that satisfies both the project's and
    TumblePipe's ``[compat] houdini`` ranges (``$HFS`` wins when set);
 2. replays every package file the way Houdini's package loader would, so the
-   Farm Submit window sees exactly the environment a Houdini session would;
+   Farm Submit window sees exactly the environment a Houdini session would,
+   including the ``{"houdini_os == 'windows'": ...}`` entries hpm writes for
+   the resolver's ``PXR_PLUGINPATH_NAME`` (only those that hold are kept);
 3. starts the window in that Houdini's bundled Python and waits for it, so
    the Desktop's running state and Cancel keep meaning something.
 
@@ -270,26 +272,122 @@ def expand(value: str, env: dict) -> str:
     return _VAR.sub(replace, value)
 
 
-def apply_package(data: dict, env: dict) -> set[str]:
+def houdini_os() -> str:
+    """This machine as a package condition names it."""
+    return {'Windows': 'windows', 'Darwin': 'macos'}.get(platform.system(), 'linux')
+
+
+def conditions_context(env: dict, python: Path | None = None) -> dict:
+    """The variables a package condition may test, for this Houdini:
+    ``houdini_os``, ``houdini_version`` (from ``HOUDINI_VERSION``) and
+    ``houdini_python`` (``python3.13``, from ``python``'s folder name)."""
+    context = {'houdini_os': houdini_os(), 'houdini_version': env.get('HOUDINI_VERSION', '')}
+    if python is not None:
+        digits = re.search(r'python3\.?(\d+)', str(python))
+        if digits:
+            context['houdini_python'] = f'python3.{digits.group(1)}'
+    return context
+
+
+def _condition_compare(op, left: str, right: str) -> bool:
+    """One comparison of a condition. Dotted numbers compare as versions at
+    the shorter one's precision (``22.0.508 >= 22.0``, ``22.0.508 == 22.0``),
+    as ``satisfies`` does; anything else as text."""
+    import ast
+    a, b = parse_version(left), parse_version(right)
+    if a and b and re.fullmatch(r'[\d.]+', left) and re.fullmatch(r'[\d.]+', right):
+        size = min(len(a), len(b))
+        left, right = a[:size], b[:size]
+    return {
+        ast.Eq: lambda: left == right, ast.NotEq: lambda: left != right,
+        ast.Lt: lambda: left < right, ast.LtE: lambda: left <= right,
+        ast.Gt: lambda: left > right, ast.GtE: lambda: left >= right,
+    }[type(op)]()
+
+
+def condition_holds(condition: str, context: dict) -> bool:
+    """Whether a Houdini package condition (``"houdini_os == 'windows'"``,
+    ``"houdini_version >= '22.0' and houdini_python == 'python3.11'"``)
+    holds. Read, never run: only names from ``context``, quoted text,
+    numbers, comparisons, ``and`` / ``or`` / ``not`` and brackets. Anything
+    else, or a name ``context`` lacks, does not hold."""
+    import ast
+
+    def value(node) -> str:
+        if isinstance(node, ast.Name) and node.id in context:
+            return str(context[node.id])
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float)):
+            return str(node.value)
+        raise ValueError(node)
+
+    def holds(node) -> bool:
+        if isinstance(node, ast.BoolOp):
+            results = (holds(v) for v in node.values)
+            return all(results) if isinstance(node.op, ast.And) else any(results)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not holds(node.operand)
+        if isinstance(node, ast.Compare):
+            left = value(node.left)
+            for op, comparator in zip(node.ops, node.comparators):
+                right = value(comparator)
+                if not _condition_compare(op, left, right):
+                    return False
+                left = right
+            return True
+        raise ValueError(node)
+
+    try:
+        return holds(ast.parse(condition, mode='eval').body)
+    except (SyntaxError, ValueError, KeyError, TypeError):
+        return False
+
+
+def conditional_values(value, context: dict) -> list[str]:
+    """A package value as the strings Houdini keeps: a plain string, or a
+    list whose items are strings or ``{"<condition>": value}`` maps, each
+    kept only where its condition holds (the form hpm writes per OS)."""
+    items = value if isinstance(value, list) else [value]
+    kept: list[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            for condition, inner in item.items():
+                if condition_holds(condition, context):
+                    kept += conditional_values(inner, context)
+        elif item is not None:
+            kept.append(str(item))
+    return kept
+
+
+def apply_package(data: dict, env: dict, context: dict | None = None) -> set[str]:
     """Apply one Houdini package file's ``env`` entries to ``env``, in order.
 
     ``{"VAR": "value"}`` sets; ``{"VAR": {"method": "prepend"|"append"|"set",
-    "value": str | [str, ...]}}`` does what it says, path-joined. Returns
-    the names it set.
+    "value": str | [str, ...]}}`` does what it says, path-joined. A value
+    item may be ``{"<condition>": value}`` (``houdini_os == 'windows'``),
+    kept only where the condition holds for ``context``
+    (:func:`conditions_context`); a variable none of whose items hold is
+    left alone. Returns the names it set.
     """
+    if context is None:
+        context = conditions_context(env)
     names: set[str] = set()
     entries = data.get('env') or []
     if isinstance(entries, dict):
         entries = [entries]
     for entry in entries:
         for name, spec in entry.items():
-            if isinstance(spec, dict):
+            if isinstance(spec, dict) and ('value' in spec or 'method' in spec):
                 method = spec.get('method', 'set')
                 value = spec.get('value', '')
             else:
                 method, value = 'set', spec
-            values = value if isinstance(value, list) else [value]
-            text = os.pathsep.join(expand(str(v), env) for v in values)
+            values = conditional_values(value, context)
+            if not values and (value not in ('', [], None) or method in ('prepend', 'append')):
+                # Every item was for another OS or Houdini, or there is
+                # nothing to add: an empty entry would put a blank path in
+                # the search list.
+                continue
+            text = os.pathsep.join(expand(v, env) for v in values)
             existing = env.get(name)
             if method == 'prepend' and existing:
                 env[name] = text + os.pathsep + existing
@@ -340,7 +438,7 @@ def resolve_references(env: dict, passes: int = 8) -> None:
             return
 
 
-def replay_packages(package_dir: Path, env: dict) -> list[str]:
+def replay_packages(package_dir: Path, env: dict, context: dict | None = None) -> list[str]:
     """Apply every ``*.json`` in ``package_dir``, name order (``~`` sorts last,
     which is where hpm puts the project's own overrides), then resolve the
     references between them and blank what nothing set. Returns the file
@@ -352,7 +450,7 @@ def replay_packages(package_dir: Path, env: dict) -> list[str]:
             data = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
-        names |= apply_package(data, env)
+        names |= apply_package(data, env, context)
         applied.append(path.name)
     resolve_references(env)
     blank_unresolved(env, names)
@@ -361,7 +459,8 @@ def replay_packages(package_dir: Path, env: dict) -> list[str]:
 
 # ── main ──────────────────────────────────────────────────
 
-def build_env(base: dict, package_dir: Path, hfs: Path, version: tuple[int, ...]) -> dict:
+def build_env(base: dict, package_dir: Path, hfs: Path, version: tuple[int, ...],
+              python: Path | None = None) -> dict:
     env = dict(base)
     env['HFS'] = str(hfs)
     env['HOUDINI_MAJOR_RELEASE'] = str(version[0]) if version else ''
@@ -372,7 +471,7 @@ def build_env(base: dict, package_dir: Path, hfs: Path, version: tuple[int, ...]
     # TT_USER_NAME to Houdini but not (yet) to scripts.
     if env.get('TT_USER_NAME'):
         env.setdefault('TH_USER', env['TT_USER_NAME'])
-    replay_packages(package_dir, env)
+    replay_packages(package_dir, env, conditions_context(env, python))
     env['PATH'] = str(hfs / 'bin') + os.pathsep + env.get('PATH', '')
     # macOS: plugins built against Houdini (the tumbleResolver USD plugin)
     # link @rpath/Houdini.framework, which Houdini's own executable finds
@@ -414,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     version, hfs = choose_houdini(requirements, os.environ)
     python = houdini_python(hfs)
-    env = build_env(os.environ, Path(package_dir), hfs, version)
+    env = build_env(os.environ, Path(package_dir), hfs, version, python)
     pythonpath = [p for p in env.get('PYTHONPATH', '').split(os.pathsep) if p]
     env['PYTHONPATH'] = os.pathsep.join(
         [str(PACKAGE_ROOT / 'python')] + forced_site_packages(python) + pythonpath

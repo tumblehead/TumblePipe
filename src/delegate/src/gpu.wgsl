@@ -21,9 +21,8 @@ struct Globals {
     jitter: vec4<f32>,
     // What fs_glass lights a see-through surface with, as post.wgsl's light
     // does an opaque one (lights::Lighting, gpu.rs Lights): the sky ambient
-    // and in w the lamp count; the ground ambient and in w the lamp the
-    // highlight is of; the highlight's strength, SHININESS, 1 = tinted by
-    // that lamp's light; CLAY_ALBEDO; x: the shading (0 lit, 1 clay, 2
+    // and in w the lamp count; the ground ambient; the Blinn highlight's
+    // SPECULAR and SHININESS (composite::light); CLAY_ALBEDO; x: the shading (0 lit, 1 clay, 2
     // albedo, 3 occlusion); the lamps.
     sky: vec4<f32>,
     ground: vec4<f32>,
@@ -48,7 +47,8 @@ struct MeshParams {
     // rgb: the base colour; a: the opacity (raster::Mesh::opacity).
     base: vec4<f32>,
     // x: 1 = textured (has uvs and tiles); y: 1 = a plain texture in layer 0;
-    // z: the mesh's index in the frame's meshes (fs_ids).
+    // z: the mesh's index in the frame's meshes (fs_ids); w: its highlight
+    // (composite::Highlight::pack).
     mode: vec4<i32>,
     // Layer of UDIM tile 1001 + i at [i / 4][i % 4], -1 for none.
     layers: array<vec4<i32>, 25>,
@@ -126,6 +126,22 @@ fn safe_normalize(a: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.0, 0.0, 1.0);
 }
 
+// The render buffer's normal in two numbers (octahedral; gpu.rs
+// oct_encode is the same), so its target keeps room for the highlight.
+fn oct_encode(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy * (1.0 / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-20));
+    if (n.z >= 0.0) {
+        return p;
+    }
+    return (vec2<f32>(1.0) - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+}
+
+// composite::Highlight::unpack of the mesh's (m.mode.w): strength, exponent.
+fn mesh_highlight() -> vec2<f32> {
+    let word = u32(m.mode.w);
+    return vec2<f32>(f32(word & 65535u) / 1024.0, f32(word >> 16u));
+}
+
 fn albedo(in: VsOut) -> vec3<f32> {
     if (m.mode.x == 1) {
         var layer = -1;
@@ -165,7 +181,7 @@ fn fs(in: VsOut) -> Buffer {
     let v = safe_normalize(vec3<f32>(dot(n, g.right.xyz), dot(n, g.up.xyz), dot(n, g.back.xyz)));
     var out: Buffer;
     out.albedo = vec4<f32>(albedo(in), in.clip.z);
-    out.normal = vec4<f32>(v, dot(to_eye, g.back.xyz));
+    out.normal = vec4<f32>(oct_encode(v), f32(m.mode.w), dot(to_eye, g.back.xyz));
     return out;
 }
 
@@ -206,8 +222,9 @@ fn toward(i: u32, p: vec3<f32>) -> Toward {
     return t;
 }
 
-// composite::light (post.wgsl's light), with the lighting in `g`.
-fn light(shading: u32, surface: vec3<f32>, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+// composite::light_shining (post.wgsl's light), with the lighting in `g`
+// and the highlight `hl` (strength, exponent).
+fn light(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     if (shading == 2u) {
         return surface;
     }
@@ -215,26 +232,22 @@ fn light(shading: u32, surface: vec3<f32>, n: vec3<f32>, v: vec3<f32>, p: vec3<f
         return vec3<f32>(1.0);
     }
     var base = surface;
+    var hl = hl_in;
     if (shading == 1u) {
         base = g.clay.xyz;
+        hl = g.spec.xy;
     }
     var k = g.ground.xyz + (g.sky.xyz - g.ground.xyz) * (0.5 + 0.5 * n.y);
     let count = u32(g.sky.w);
+    var spec = vec3<f32>(0.0);
     for (var i = 0u; i < count; i = i + 1u) {
         let t = toward(i, p);
-        k = k + t.e * max(dot(n, t.l), 0.0);
-    }
-    var spec = vec3<f32>(0.0);
-    if (count > 0u && g.spec.x > 0.0) {
-        let t = toward(u32(g.ground.w), p);
-        let half_vector = safe_normalize(t.l + v);
-        let nh = max(dot(n, half_vector), 0.0);
-        if (nh > 0.0) {
-            let s = g.spec.x * pow(nh, g.spec.y);
-            if (g.spec.z != 0.0) {
-                spec = t.e * s;
-            } else {
-                spec = vec3<f32>(s);
+        let cos = max(dot(n, t.l), 0.0);
+        k = k + t.e * cos;
+        if (cos > 0.0) {
+            let nh = max(dot(n, safe_normalize(t.l + v)), 0.0);
+            if (nh > 0.0 && hl.x > 0.0) {
+                spec = spec + t.e * (hl.x * pow(nh, hl.y));
             }
         }
     }
@@ -263,7 +276,7 @@ fn fs_glass(in: VsOut) -> Glass {
     let nc = safe_normalize(vec3<f32>(dot(n, g.right.xyz), dot(n, g.up.xyz), dot(n, g.back.xyz)));
     let towards = vec3<f32>(dot(to_eye, g.right.xyz), dot(to_eye, g.up.xyz), dot(to_eye, g.back.xyz));
     let v = safe_normalize(towards);
-    let lit = light(g.shade.x, albedo(in), nc, v, -towards);
+    let lit = light(g.shade.x, albedo(in), mesh_highlight(), nc, v, -towards);
     let a = m.base.w;
     var out: Glass;
     out.accum = vec4<f32>(lit * a, a);

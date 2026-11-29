@@ -12,6 +12,15 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.134.1 — 2026-11-26
+
+### Fixes
+- fix(undo): playbar bookmarks no longer split Set Scene Copies into ~100 undos (`4292ca76`)
+- fix(animate): a key move leaves Animate first, and Set Scene Copies is one undo step (`19e44566`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.134.0 (`60db6bc7`)
+
 ## v1.134.0 — 2026-11-26
 
 ### Features

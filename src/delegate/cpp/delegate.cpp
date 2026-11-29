@@ -80,8 +80,12 @@
 
 #include <opensubdiv/far/primvarRefiner.h>
 #include <opensubdiv/far/topologyRefiner.h>
+#include <OpenColorIO/OpenColorIO.h>
+#include <PXL/PXL_OCIO.h>
+#include <UT/UT_StringHolder.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <atomic>
 #include <chrono>
@@ -117,8 +121,27 @@ TfToken const _tokSamples("th:samples");
 int const _defaultSamples = 8;
 // "lit", "clay", "albedo" or "occlusion"; unset, TH_PLAYBLAST_SHADING, else lit.
 TfToken const _tokShading("th:shading");
-// Screen-space ambient occlusion; unset, TH_PLAYBLAST_AO (0/false/off), else on.
+// Screen-space ambient occlusion; unset, TH_PLAYBLAST_AO when set (1, true or
+// on is on, any other value off), else on. Always on under the occlusion
+// shading, which is the occlusion alone.
 TfToken const _tokAo("th:ao");
+// Where the ambient occlusion comes from: "screen" (screen-space, the
+// default) or "cascades" (TP #109: the GPU's probe gather, radiance cascades
+// as azeroth runs them; the CPU path draws the screen-space one), or from the
+// viewer's Render tab a toggle (on: cascades); unset, TH_PLAYBLAST_AO_METHOD.
+TfToken const _tokAoMethod("th:aoMethod");
+
+// Whether th:aoMethod asks for the GPU's probe gather.
+bool _AoCascades(std::string const& name)
+{
+    return TfStringToLower(TfStringTrim(name)) == "cascades";
+}
+// The scene lights' shadows; unset, TH_PLAYBLAST_SHADOWS when set (1, true or
+// on is on), else on. A light's shadow:enable and a prim's Karma render
+// visibility (karma:object:rendervisibility without "shadow") leave theirs
+// out; the headlight and the viewer's drafts cast none.
+TfToken const _tokShadows("th:shadows");
+TfToken const _tokRenderVisibility("karma:object:rendervisibility");
 
 std::string _SettingString(VtValue const& value)
 {
@@ -212,6 +235,21 @@ TfToken const _tokHoudiniViewport("houdini:viewport");
 // farm node's with no GPU.
 TfToken const _tokGpu("th:gpu");
 
+// A toggle's state, when the setting is one: a bool, or an int as some
+// hosts send a toggle. False (and `on` untouched) for anything else.
+bool _Toggle(VtValue const& value, bool* on)
+{
+    if (value.IsHolding<bool>()) {
+        *on = value.UncheckedGet<bool>();
+        return true;
+    }
+    if (value.IsHolding<int>()) {
+        *on = value.UncheckedGet<int>() != 0;
+        return true;
+    }
+    return false;
+}
+
 // Whether a setting is there and not false, zero or empty.
 bool _Truthy(VtValue const& value)
 {
@@ -246,6 +284,73 @@ bool _SettingOr(VtValue const& value, char const* env, bool fallback)
         return s == "1" || s == "true" || s == "on";
     }
     return fallback;
+}
+
+// A string or token value, or an array's first.
+std::string _PrimvarString(VtValue const& value)
+{
+    if (value.IsHolding<VtArray<std::string>>()) {
+        auto const& a = value.UncheckedGet<VtArray<std::string>>();
+        return a.empty() ? std::string() : a[0];
+    }
+    if (value.IsHolding<VtArray<TfToken>>()) {
+        auto const& a = value.UncheckedGet<VtArray<TfToken>>();
+        return a.empty() ? std::string() : a[0].GetString();
+    }
+    return _SettingString(value);
+}
+
+// Whether a Karma render visibility rule (a category expression, as
+// karma:object:rendervisibility holds: "*", "-shadow", "primary shadow",
+// "* & ^shadow") takes in "shadow": terms read left to right, joined by
+// space or '|' (or), '&' (and), and '-', '^' or '!' (not); a rule that
+// starts with a "not" starts from everything; "*" is every category, an
+// empty rule none.
+bool _CastsShadow(std::string const& rule)
+{
+    std::string text = rule;
+    for (char& c : text) {
+        if (c == '|' || c == ',') c = ' ';
+    }
+    std::vector<std::string> terms;
+    std::string term;
+    auto flush = [&]() {
+        if (!term.empty()) terms.push_back(term);
+        term.clear();
+    };
+    for (char const c : text) {
+        if (c == ' ' || c == '\t') {
+            flush();
+        } else if (c == '&') {
+            flush();
+            terms.emplace_back("&");
+        } else {
+            term += c;
+        }
+    }
+    flush();
+    if (terms.empty()) return false;
+    auto negated = [](std::string const& t) { return !t.empty() && (t[0] == '-' || t[0] == '^' || t[0] == '!'); };
+    bool in = negated(terms[0]);
+    bool both = false;
+    for (std::string const& t : terms) {
+        if (t == "&") {
+            both = true;
+            continue;
+        }
+        bool const no = negated(t);
+        std::string const name = no ? t.substr(1) : t;
+        bool const match = name == "*" || name == "shadow";
+        if (no) {
+            if (match) in = false;
+        } else if (both) {
+            in = in && match;
+        } else {
+            in = in || match;
+        }
+        both = false;
+    }
+    return in;
 }
 
 // A positive number: the render setting, else `env`, else `fallback`.
@@ -496,9 +601,10 @@ private:
                 _spare.request = request;
                 if (final) _lastFinalMs.store(ms, std::memory_order_relaxed);
                 if (std::getenv("TH_PLAYBLAST_TIMING")) {
-                    std::fprintf(stderr, "hdThPlayblast: viewport %s %ux%u, %u samples%s, %zu meshes: %.0f ms (core %.0f)\n",
+                    std::fprintf(stderr, "hdThPlayblast: viewport %s %ux%u, %u samples%s%s, %zu meshes: %.0f ms (core %.0f)\n",
                                  final ? "frame" : "draft", _spare.width, _spare.height, frame.samples,
-                                 frame.ao ? " + AO" : "", job->views.size(), ms, _spare.coreMs);
+                                 frame.ao ? " + AO" : "", frame.shadows ? " + shadows" : "", job->views.size(), ms,
+                                 _spare.coreMs);
                 }
             } else if (status != TH_CANCELLED) {
                 std::fprintf(stderr, "hdThPlayblast: the core failed to render (error %d)\n", status);
@@ -686,7 +792,102 @@ size_t _TransformKeys(std::vector<double>* keys, _XformSamples const& xform, GfM
 }
 
 // -----------------------------------------------------------------------------
-// Textures: decoded once per file through Hio, kept by the core.
+// Colour spaces. The core lights and shades the linear colours it is handed,
+// and Houdini's viewer, husk and Karma take a renderer's colour to be OCIO's
+// scene_linear (ACEScg in a TumblePipe project, Linear Rec.709 in Houdini's
+// own config). Display, material and light colours are scene_linear as
+// authored (Karma converts none of them either). A texture is in its file's
+// colour space and the tint of a light's colour temperature is Rec.709
+// (src/lights.rs), so both are taken to scene_linear: textures here, the
+// tint by the core through ThFrame::rec709_to_scene. Read once a session, as
+// Houdini needs a restart for a changed OCIO config too.
+// -----------------------------------------------------------------------------
+
+std::array<float, 9> const _identity3{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+
+// Linear Rec.709 to scene_linear, row-major (ThFrame::rec709_to_scene): the
+// three primaries through OCIO's transform, the identity without one (no
+// config, or scene_linear is Rec.709).
+std::array<float, 9> const& _Rec709ToScene()
+{
+    static std::array<float, 9> const matrix = [] {
+        PXL_OCIO::PHandle const p = PXL_OCIO::lookupProcessor(
+            PXL_OCIO::getLinearRec709ColorSpace(), PXL_OCIO::getSceneLinearColorSpace(), UT_StringHolder());
+        if (!p.isValid() || p.isNoOp()) return _identity3;
+        float primaries[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+        if (!PXL_OCIO::transform(p, primaries, 3, 3)) return _identity3;
+        std::array<float, 9> m{};
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                m[r * 3 + c] = primaries[c * 3 + r];  // primary c lands in column c
+            }
+        }
+        for (float v : m) {
+            if (!std::isfinite(v)) return _identity3;
+        }
+        return m;
+    }();
+    return matrix;
+}
+
+// The colour space OCIO's file rules give `path`, or "" where only the
+// config's default rule takes it (that names one space for every file the
+// rules miss, ACES2065-1 for a .tx in the ACES configs; Hio's own guess
+// serves such a file better) or there is no config file.
+std::string _FileRuleSpace(std::string const& path)
+{
+    static OCIO_NAMESPACE::ConstConfigRcPtr const config = []() -> OCIO_NAMESPACE::ConstConfigRcPtr {
+        UT_StringRef const& file = PXL_OCIO::configFilePath();
+        if (!file.isstring()) return nullptr;
+        try {
+            return OCIO_NAMESPACE::Config::CreateFromFile(file.c_str());
+        } catch (...) {
+            return nullptr;
+        }
+    }();
+    if (!config) return {};
+    try {
+        size_t rule = 0;
+        char const* space = config->getColorSpaceFromFilepath(path.c_str(), rule);
+        // The default rule is always the last one.
+        if (!space || !*space || rule + 1 >= config->getFileRules()->getNumEntries()) return {};
+        return space;
+    } catch (...) {
+        return {};
+    }
+}
+
+// How a texture's texels become scene_linear (ThMaterial::_TextureSpaceOf
+// decides, _ReadTexture does it).
+struct _TextureSpace
+{
+    enum class Kind {
+        Auto,   // OCIO's file rules for the file, else Hio's guess (8-bit sRGB
+                // decoded, anything else linear) taken from Linear Rec.709
+        Srgb,   // sRGB (UsdUVTexture sourceColorSpace "sRGB"): the config's
+                // sRGB texture space, else decoded here from Rec.709
+        Named,  // `name`, an OCIO colour space (the file input's colorSpace)
+        Data,   // as they are (sourceColorSpace "raw", a MaterialX image of a
+                // vector or float signature)
+    };
+    Kind kind = Kind::Auto;
+    std::string name;
+
+    // The texture cache's key for `file` read this way.
+    std::string Key(std::string const& file) const
+    {
+        switch (kind) {
+        case Kind::Srgb: return file + "\n#srgb";
+        case Kind::Named: return file + "\n" + name;
+        case Kind::Data: return file + "\n#data";
+        default: return file;
+        }
+    }
+};
+
+// -----------------------------------------------------------------------------
+// Textures: decoded once per file and colour space through Hio, kept by the
+// core.
 // -----------------------------------------------------------------------------
 
 float _SrgbToLinear(float v)
@@ -694,9 +895,10 @@ float _SrgbToLinear(float v)
     return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
 }
 
-// The texture at `path`, or null when Hio cannot read it (the mesh then
-// falls back to its base colour).
-ThTexture* _ReadTexture(std::string const& path)
+// The texture at `path` in scene_linear, its texels read as `space` says,
+// or null when Hio cannot read it (the mesh then falls back to its base
+// colour).
+ThTexture* _ReadTexture(std::string const& path, _TextureSpace space)
 {
     HioImageSharedPtr image = HioImage::OpenForReading(path);
     if (!image) {
@@ -721,7 +923,7 @@ ThTexture* _ReadTexture(std::string const& path)
         return nullptr;
     }
     HioType const type = HioGetHioType(spec.format);
-    bool const srgb = image->IsColorSpaceSRGB() || type == HioTypeUnsignedByteSRGB;
+    bool const hioSrgb = image->IsColorSpaceSRGB() || type == HioTypeUnsignedByteSRGB;
     size_t const texels = static_cast<size_t>(spec.width) * spec.height;
     std::vector<float> rgba(texels * 4, 1.0f);
     for (size_t i = 0; i < texels; ++i) {
@@ -745,9 +947,6 @@ ThTexture* _ReadTexture(std::string const& path)
             default:
                 return nullptr;
             }
-            if (srgb && c < 3) {
-                px[c] = _SrgbToLinear(px[c]);
-            }
         }
         if (channels < 3) {  // grey (+ alpha)
             float const a = channels == 2 ? px[1] : 1.0f;
@@ -755,6 +954,49 @@ ThTexture* _ReadTexture(std::string const& path)
             px[3] = a;
         }
         std::copy(px, px + 4, &rgba[i * 4]);
+    }
+
+    // Which colour space the texels are in: a named one OCIO converts, data
+    // left alone, or Hio's guess converted here.
+    bool const askedSrgb = space.kind == _TextureSpace::Kind::Srgb;
+    if (space.kind == _TextureSpace::Kind::Auto) {
+        std::string rule = _FileRuleSpace(path);
+        if (!rule.empty()) space = {_TextureSpace::Kind::Named, std::move(rule)};
+    } else if (askedSrgb) {
+        std::string const srgb = PXL_OCIO::getsRGBColorSpace().toStdString();
+        if (!srgb.empty()) space = {_TextureSpace::Kind::Named, srgb};
+    }
+    if (space.kind == _TextureSpace::Kind::Named) {
+        UT_StringHolder const name(space.name);
+        auto const* named = PXL_OCIO::lookupSpace(name);
+        if (named && PXL_OCIO::isRaw(named)) {
+            space.kind = _TextureSpace::Kind::Data;
+        } else {
+            PXL_OCIO::PHandle const p =
+                PXL_OCIO::lookupProcessor(name, PXL_OCIO::getSceneLinearColorSpace(), UT_StringHolder());
+            if (p.isValid()) {
+                if (!p.isNoOp()) PXL_OCIO::transform(p, rgba.data(), static_cast<int>(texels), 4);
+                return th_texture_create(rgba.data(), spec.width, spec.height);
+            }
+            TF_WARN("hdThPlayblast: OCIO has no colour space \"%s\" for texture %s; reading it by its type",
+                    space.name.c_str(), path.c_str());
+            space.kind = askedSrgb ? _TextureSpace::Kind::Srgb : _TextureSpace::Kind::Auto;
+        }
+    }
+    if (space.kind != _TextureSpace::Kind::Data) {
+        bool const decode = space.kind == _TextureSpace::Kind::Srgb || hioSrgb;
+        std::array<float, 9> const& m = _Rec709ToScene();
+        bool const rec709 = m == _identity3;
+        for (size_t i = 0; i < texels; ++i) {
+            float* px = &rgba[i * 4];
+            if (decode) {
+                for (int c = 0; c < 3; ++c) px[c] = _SrgbToLinear(px[c]);
+            }
+            if (!rec709) {
+                float const r = px[0], g = px[1], b = px[2];
+                for (int c = 0; c < 3; ++c) px[c] = m[c * 3] * r + m[c * 3 + 1] * g + m[c * 3 + 2] * b;
+            }
+        }
     }
     return th_texture_create(rgba.data(), spec.width, spec.height);
 }
@@ -769,14 +1011,14 @@ public:
         }
     }
 
-    // The tiles of `path`: one tile 0 for a plain file, every UDIM tile that
-    // exists for a `<UDIM>` path.
-    std::vector<ThTextureTile> Tiles(std::string const& path)
+    // The tiles of `path` read as `space` says: one tile 0 for a plain file,
+    // every UDIM tile that exists for a `<UDIM>` path.
+    std::vector<ThTextureTile> Tiles(std::string const& path, _TextureSpace const& space)
     {
         std::vector<ThTextureTile> tiles;
         size_t const udim = path.find("<UDIM>");
         if (udim == std::string::npos) {
-            if (ThTexture* t = _Get(path)) {
+            if (ThTexture* t = _Get(path, space)) {
                 tiles.push_back({0, t});
             }
             return tiles;
@@ -788,7 +1030,7 @@ public:
             if (!std::filesystem::exists(file, ec)) {
                 continue;
             }
-            if (ThTexture* t = _Get(file)) {
+            if (ThTexture* t = _Get(file, space)) {
                 tiles.push_back({tile, t});
             }
         }
@@ -796,15 +1038,18 @@ public:
     }
 
 private:
-    ThTexture* _Get(std::string const& file)
+    // One file read one way (the same file can be colour in one material
+    // and data in another).
+    ThTexture* _Get(std::string const& file, _TextureSpace const& space)
     {
+        std::string const key = space.Key(file);
         std::lock_guard<std::mutex> lock(_mutex);
-        auto it = _textures.find(file);
+        auto it = _textures.find(key);
         if (it != _textures.end()) {
             return it->second;
         }
-        ThTexture* t = _ReadTexture(file);
-        _textures[file] = t;  // a failed read is remembered too
+        ThTexture* t = _ReadTexture(file, space);
+        _textures[key] = t;  // a failed read is remembered too
         return t;
     }
 
@@ -1231,6 +1476,9 @@ public:
             _opacityFromDisplay = false;
             _opacity = 1.0f;
             _opacityScale = 1.0f;
+            _hasHighlight = false;
+            _specular = 0.0f;
+            _roughness = 0.0f;
             _tiles.clear();
             _uvName = TfToken("st");
             VtValue const resource = delegate->GetMaterialResource(GetId());
@@ -1259,6 +1507,14 @@ public:
     // through).
     bool OpacityFromDisplay() const { return _opacityFromDisplay; }
     float OpacityScale() const { return _opacityScale; }
+
+    // How it shines, when its surface is a family we know (UsdPreviewSurface,
+    // MaterialX standard_surface, OpenPBR): its reflectance at normal
+    // incidence (F0) and perceptual roughness (ThMeshView::highlight).
+    // False otherwise: the surface keeps the fixed rig's highlight.
+    bool HasHighlight() const { return _hasHighlight; }
+    float Specular() const { return _specular; }
+    float Roughness() const { return _roughness; }
 
 private:
     // A constant float out of a shader parameter: a float, a double, or the
@@ -1329,8 +1585,83 @@ private:
         }
     }
 
+    // A constant colour parameter's luminance (Rec.709 weights), or a float
+    // one; `fallback` when it is missing or wired (a texture we do not
+    // evaluate here).
+    static float _Luminance(HdMaterialNode2 const& node, char const* name, float fallback)
+    {
+        auto param = node.parameters.find(TfToken(name));
+        if (param == node.parameters.end()) return fallback;
+        if (param->second.IsHolding<GfVec3f>()) {
+            GfVec3f const& c = param->second.UncheckedGet<GfVec3f>();
+            return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+        }
+        float v = fallback;
+        return _Scalar(param->second, &v) ? v : fallback;
+    }
+
+    // A constant float parameter, else `fallback` (unauthored inputs do not
+    // reach Hydra: each family's defaults are spelled out below).
+    static float _Float(HdMaterialNode2 const& node, char const* name, float fallback)
+    {
+        auto param = node.parameters.find(TfToken(name));
+        float v = fallback;
+        if (param != node.parameters.end() && param->second.IsHolding<int>()) return static_cast<float>(param->second.UncheckedGet<int>());
+        return param != node.parameters.end() && _Scalar(param->second, &v) ? v : fallback;
+    }
+
+    // Reflectance at normal incidence of a dielectric of `ior`.
+    static float _F0(float ior)
+    {
+        float const r = (ior - 1.0f) / (ior + 1.0f);
+        return std::isfinite(r) ? r * r : 0.04f;
+    }
+
+    // The highlight of the families the delegate knows, by their defaults
+    // where an input is unauthored or wired: UsdPreviewSurface (specular
+    // workflow: specularColor; metallic workflow: ior and metallic over
+    // diffuseColor; roughness 0.5), MaterialX standard_surface (specular x
+    // specular_color x F0(specular_IOR), metalness over base_color,
+    // specular_roughness 0.2) and OpenPBR (specular_weight x specular_color
+    // x F0(specular_ior), base_metalness over base_color, specular_roughness
+    // 0.3). A metal's F0 is its base colour's luminance; its diffuse is
+    // kept (one colour a surface).
+    void _ReadHighlight(HdMaterialNode2 const& node)
+    {
+        std::string const type = node.nodeTypeId.GetString();
+        float f0 = 0.0f;
+        float roughness = 0.0f;
+        if (type == "UsdPreviewSurface") {
+            roughness = _Float(node, "roughness", 0.5f);
+            if (_Float(node, "useSpecularWorkflow", 0.0f) != 0.0f) {
+                f0 = _Luminance(node, "specularColor", 0.0f);
+            } else {
+                float const metal = std::clamp(_Float(node, "metallic", 0.0f), 0.0f, 1.0f);
+                f0 = _F0(_Float(node, "ior", 1.5f)) * (1.0f - metal) + _Luminance(node, "diffuseColor", 0.18f) * metal;
+            }
+        } else if (TfStringStartsWith(type, "ND_standard_surface")) {
+            roughness = _Float(node, "specular_roughness", 0.2f);
+            float const metal = std::clamp(_Float(node, "metalness", 0.0f), 0.0f, 1.0f);
+            float const dielectric = _Float(node, "specular", 1.0f) * _Luminance(node, "specular_color", 1.0f)
+                                     * _F0(_Float(node, "specular_IOR", 1.5f));
+            f0 = dielectric * (1.0f - metal) + _Luminance(node, "base_color", 0.8f) * metal;
+        } else if (TfStringStartsWith(type, "ND_open_pbr_surface")) {
+            roughness = _Float(node, "specular_roughness", 0.3f);
+            float const metal = std::clamp(_Float(node, "base_metalness", 0.0f), 0.0f, 1.0f);
+            float const dielectric = _Float(node, "specular_weight", 1.0f) * _Luminance(node, "specular_color", 1.0f)
+                                     * _F0(_Float(node, "specular_ior", 1.5f));
+            f0 = dielectric * (1.0f - metal) + _Luminance(node, "base_color", 0.8f) * metal;
+        } else {
+            return;
+        }
+        if (!std::isfinite(f0) || !std::isfinite(roughness)) return;
+        _hasHighlight = true;
+        _specular = std::clamp(f0, 0.0f, 1.0f);
+        _roughness = std::clamp(roughness, 0.0f, 1.0f);
+    }
+
     // The base-colour input of the surface shader, whichever family it is,
-    // and its opacity (_ReadOpacity).
+    // its opacity (_ReadOpacity) and its highlight (_ReadHighlight).
     void _Read(HdMaterialNetwork2 const& net)
     {
         auto terminal = net.terminals.find(HdMaterialTerminalTokens->surface);
@@ -1339,6 +1670,7 @@ private:
         if (surface == net.nodes.end()) return;
         HdMaterialNode2 const& node = surface->second;
         _ReadOpacity(net, node);
+        _ReadHighlight(node);
 
         static TfToken const inputs[] = {
             TfToken("diffuseColor"), TfToken("base_color"), TfToken("baseColor"),
@@ -1347,9 +1679,10 @@ private:
             auto conn = node.inputConnections.find(input);
             if (conn != node.inputConnections.end() && !conn->second.empty()) {
                 std::string file;
-                Source const source = _Trace(net, conn->second[0].upstreamNode, 0, &file);
+                _TextureSpace space;
+                Source const source = _Trace(net, conn->second[0].upstreamNode, 0, &file, &space);
                 if (source == Source::Texture) {
-                    _tiles = _textures->Tiles(file);
+                    _tiles = _textures->Tiles(file, space);
                     if (!_tiles.empty()) {
                         _hasColor = true;
                         return;
@@ -1374,13 +1707,47 @@ private:
 
     enum class Source { Unknown, Texture, DisplayColor, DisplayOpacity };
 
+    // How the image node `node` (its file in parameter `key`) says its
+    // texels are read: the file input's colorSpace metadata (which Hydra
+    // hands on as the parameter "colorSpace:<input>"), UsdUVTexture's
+    // sourceColorSpace ("raw" data, "sRGB", "auto" by the file), and a
+    // MaterialX image's signature (only a colour image is colour, as Karma
+    // reads it).
+    static _TextureSpace _TextureSpaceOf(HdMaterialNode2 const& node, char const* key)
+    {
+        _TextureSpace space;
+        std::string const type = node.nodeTypeId.GetString();
+        if (TfStringStartsWith(type, "ND_") && type.find("image") != std::string::npos
+            && type.find("color") == std::string::npos) {
+            space.kind = _TextureSpace::Kind::Data;
+            return space;
+        }
+        auto const named = node.parameters.find(TfToken(std::string("colorSpace:") + key));
+        if (named != node.parameters.end()) {
+            std::string name = TfStringTrim(_SettingString(named->second));
+            if (!name.empty()) {
+                space.kind = _TextureSpace::Kind::Named;
+                space.name = std::move(name);
+                return space;
+            }
+        }
+        auto const source = node.parameters.find(TfToken("sourceColorSpace"));
+        if (source != node.parameters.end()) {
+            std::string const s = TfStringToLower(TfStringTrim(_SettingString(source->second)));
+            if (s == "raw") space.kind = _TextureSpace::Kind::Data;
+            else if (s == "srgb") space.kind = _TextureSpace::Kind::Srgb;
+        }
+        return space;
+    }
+
     // Walk upstream from `path` to what the colour is made of: an image node
-    // (a file parameter; its uv primvar is noted too) or the geometry's
-    // display colour (MaterialX geomcolor, or a primvar reader of
-    // displayColor). The first input of a node is followed first, so
-    // multiply(geomcolor, noise) counts as display colour.
+    // (a file parameter; its uv primvar is noted too, and how its texels are
+    // read into `space`) or the geometry's display colour (MaterialX
+    // geomcolor, or a primvar reader of displayColor). The first input of a
+    // node is followed first, so multiply(geomcolor, noise) counts as
+    // display colour.
     Source _Trace(HdMaterialNetwork2 const& net, SdfPath const& path, int depth,
-                  std::string* file)
+                  std::string* file, _TextureSpace* space = nullptr)
     {
         if (depth > 8) return Source::Unknown;
         auto it = net.nodes.find(path);
@@ -1397,6 +1764,7 @@ private:
                 *file = p->second.UncheckedGet<std::string>();
             }
             if (!file->empty()) {
+                if (space) *space = _TextureSpaceOf(node, key);
                 _FindUvName(net, node, 0);
                 return Source::Texture;
             }
@@ -1416,7 +1784,7 @@ private:
         }
         for (auto const& conn : node.inputConnections) {
             for (HdMaterialConnection2 const& c : conn.second) {
-                Source const s = _Trace(net, c.upstreamNode, depth + 1, file);
+                Source const s = _Trace(net, c.upstreamNode, depth + 1, file, space);
                 if (s != Source::Unknown) return s;
             }
         }
@@ -1455,6 +1823,9 @@ private:
     bool _opacityFromDisplay = false;
     float _opacity = 1.0f;
     float _opacityScale = 1.0f;
+    bool _hasHighlight = false;
+    float _specular = 0.0f;
+    float _roughness = 0.0f;
     GfVec3f _baseColor{0.5f};
     std::vector<ThTextureTile> _tiles;
     TfToken _uvName{"st"};
@@ -1778,6 +2149,13 @@ private:
             opacity = material->Opacity();
         }
         view->transparency = std::isfinite(opacity) ? 1.0f - std::clamp(opacity, 0.0f, 1.0f) : 0.0f;
+        view->no_shadow = _noShadow ? 1u : 0u;
+        // The material's highlight; none known, the rig's (zeroed).
+        if (material && material->HasHighlight()) {
+            view->highlight = 1u;
+            view->specular = material->Specular();
+            view->roughness = material->Roughness();
+        }
     }
 
     // The shutter's motion of this mesh into `view`: its points at the
@@ -2050,6 +2428,7 @@ private:
         _colors.clear();
         _uvs.clear();
         _displayOpacity = 1.0f;
+        _noShadow = false;
         _parts.clear();
         _coreNormals = false;
 
@@ -2097,6 +2476,10 @@ private:
              {HdInterpolationConstant, HdInterpolationUniform, HdInterpolationVarying,
               HdInterpolationVertex, HdInterpolationFaceVarying}) {
             for (HdPrimvarDescriptor const& pv : delegate->GetPrimvarDescriptors(id, interp)) {
+                if (pv.name == _tokRenderVisibility) {
+                    _noShadow = !_CastsShadow(_PrimvarString(delegate->Get(id, pv.name)));
+                    continue;
+                }
                 // The display opacity: one value a mesh, its mean whatever
                 // its interpolation (the core blends a mesh as a whole).
                 if (pv.name == HdTokens->displayOpacity) {
@@ -2260,6 +2643,7 @@ private:
     std::vector<_Part> _parts;
     std::vector<uint64_t> _partKeys;
     bool _coreNormals = false;
+    bool _noShadow = false;  // its Karma render visibility leaves out shadows
     // The points as authored (before refining), the refine level Houdini
     // asks for, the level a pass last picked (see Subdivision), and the
     // refiner of a mesh drawn refined (null otherwise) with each
@@ -2399,6 +2783,7 @@ public:
         view->kind = _kind;
         view->basis = _basis;
         view->wrap = _wrap;
+        view->no_shadow = _noShadow ? 1u : 0u;
         if (!_widths.empty()) {
             view->widths = _widths.data();
             view->width_count = static_cast<uint32_t>(_widths.size());
@@ -2482,6 +2867,7 @@ private:
         _colors.clear();
         _indices = VtIntArray();
         _motion = _PointMotion();
+        _noShadow = false;
 
         _kind = 0;
         if constexpr (_curves) {
@@ -2510,6 +2896,10 @@ private:
         for (HdInterpolation interp :
              {HdInterpolationConstant, HdInterpolationUniform, HdInterpolationVarying, HdInterpolationVertex}) {
             for (HdPrimvarDescriptor const& pv : delegate->GetPrimvarDescriptors(id, interp)) {
+                if (pv.name == _tokRenderVisibility) {
+                    _noShadow = !_CastsShadow(_PrimvarString(delegate->Get(id, pv.name)));
+                    continue;
+                }
                 if (pv.name == HdTokens->widths) {
                     if (standin) continue;
                     VtFloatArray w = _FlatValues<float>(delegate, id, pv.name);
@@ -2557,6 +2947,7 @@ private:
     uint32_t _wrap = 0;
     std::vector<float> _widths;
     uint32_t _widthInterp = 0;
+    bool _noShadow = false;  // its Karma render visibility leaves out shadows
     std::vector<float> _colors;
     uint32_t _colorInterp = 0;
     _PointMotion _motion;  // of `_points`
@@ -2770,7 +3161,8 @@ private:
 
 // -----------------------------------------------------------------------------
 // Lights: the scene's UsdLux lights, as authored, for the core to light the
-// frame with (src/lights.rs). No shadows, filters, shaping or textures.
+// frame with (src/lights.rs), and whether each casts shadows (shadow:enable,
+// src/shadow.rs). No light linking, filters, shaping or textures.
 // -----------------------------------------------------------------------------
 
 // The light sprims synced, and the core's number for each (ThLight::kind).
@@ -2839,6 +3231,7 @@ public:
                 _light.width = _LightFloat(get(HdLightTokens->width), 1.0f);
                 _light.height = _LightFloat(get(HdLightTokens->height), 1.0f);
                 _light.length = _LightFloat(get(HdLightTokens->length), 1.0f);
+                _light.no_shadow = _LightBool(get(HdLightTokens->shadowEnable), true) ? 0u : 1u;
             }
             _synced = true;
         }
@@ -2882,6 +3275,8 @@ struct _PassSettings
     bool cullBack = false;  // th:cull "back": every mesh's back faces culled
     bool opaque = false;    // th:transparency "off": every mesh drawn opaque
     bool ao = true;
+    bool aoCascades = false;  // th:aoMethod "cascades"
+    bool shadows = true;      // th:shadows
     bool alpha = false;
     _BlurSettings blur;
     // Draw on a background thread (a viewport) rather than in Execute (husk).
@@ -2898,7 +3293,7 @@ struct _PassSettings
 
     auto Tie() const
     {
-        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, alpha, blur.motion, blur.dof, blur.samples, blur.fps,
+        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, aoCascades, shadows, alpha, blur.motion, blur.dof, blur.samples, blur.fps,
                                interactive, screenSized, gpu, linearDepth);
     }
     bool operator==(_PassSettings const& o) const { return Tie() == o.Tie(); }
@@ -3081,11 +3476,12 @@ private:
             _requested = _Clock::now();
             std::vector<ThFrame> frames;
             double const last = _thread->LastFinalMs();
-            bool const costly = frame.samples > 1 || frame.ao || frame.blur_samples > 1;
+            bool const costly = frame.samples > 1 || frame.ao || frame.shadows || frame.blur_samples > 1;
             if (costly && (last == 0.0 || last > _draftAboveMs)) {
                 ThFrame draft = frame;
                 draft.samples = 1;
                 draft.ao = 0;
+                draft.shadows = 0;
                 draft.blur_samples = 0;
                 draft.motion = 0;
                 draft.camera_keys = 0;
@@ -3190,7 +3586,11 @@ private:
         frame.shading = settings.shading;
         frame.lighting = settings.lighting;  // the lights come with the job (_Draw)
         frame.opaque = settings.opaque ? 1u : 0u;
-        frame.ao = settings.ao ? 1u : 0u;
+        // 0 off, 1 screen-space, 2 the GPU's probe gather (th_delegate_core.h).
+        frame.ao = settings.ao ? (settings.aoCascades ? 2u : 1u) : 0u;
+        frame.shadows = settings.shadows ? 1u : 0u;
+        std::array<float, 9> const& toScene = _Rec709ToScene();
+        std::copy(toScene.begin(), toScene.end(), frame.rec709_to_scene);
         frame.alpha = settings.alpha ? 1u : 0u;
         frame.gpu = settings.gpu ? 1u : 0u;
         frame.linear_depth = settings.linearDepth ? 1u : 0u;
@@ -3348,11 +3748,11 @@ private:
                                  lit ? "" : " off\n");
                     if (lit) {
                         std::fprintf(stderr, ": intensity %g, colour %g %g %g, %g K, normalize %u, point %u, "
-                                     "angle %g, radius %g, %g x %g, length %g, at %g %g %g\n",
+                                     "angle %g, radius %g, %g x %g, length %g, at %g %g %g%s\n",
                                      light.intensity, light.color[0], light.color[1], light.color[2],
                                      light.temperature, light.normalize, light.point, light.angle, light.radius,
                                      light.width, light.height, light.length, light.transform[12],
-                                     light.transform[13], light.transform[14]);
+                                     light.transform[13], light.transform[14], light.no_shadow ? ", no shadow" : "");
                     }
                 }
             }
@@ -3489,6 +3889,45 @@ public:
         HdRenderDelegate::SetRenderSetting(key, value);
         _UpdateParam();
     }
+
+    // What Houdini's viewer lists on its Display Options' Render tab, and
+    // what its "Revert to Renderer Defaults" goes back to. Each default is
+    // what this session draws with the setting unset (_ReadSettings): the
+    // TH_PLAYBLAST_* variable when set, else the built-in default, so the
+    // tab never undoes a machine's own choice (TH_PLAYBLAST_GPU=0 where the
+    // card misdraws). The settings stay unset until the host sets them
+    // (no _PopulateDefaultSettings), so husk keeps reading the variables.
+    // Not th:interactive (the viewer's own) or th:fps (the scene's).
+    HdRenderSettingDescriptorList GetRenderSettingDescriptors() const override
+    {
+        static char const* const shadings[] = {"lit", "clay", "albedo", "occlusion"};
+        bool const viewer = _Truthy(GetRenderSetting(_tokHoudiniViewport));
+        bool const interactive = _SettingOr(GetRenderSetting(_tokInteractive), "TH_PLAYBLAST_INTERACTIVE", viewer);
+        int samples = _defaultSamples;
+        if (char const* env = std::getenv("TH_PLAYBLAST_SAMPLES")) {
+            if (int const value = std::atoi(env); value > 0) samples = value;
+        }
+        VtValue const unset;
+        return {
+            {"Shading (lit, clay, albedo or occlusion)", _tokShading,
+             VtValue(std::string(shadings[_ShadingNumber(_EnvLower("TH_PLAYBLAST_SHADING"))]))},
+            {"Headlight Only", _tokLighting, VtValue(_LightingNumber(_EnvLower("TH_PLAYBLAST_LIGHTING")) == 1u)},
+            {"Ambient Occlusion", _tokAo, VtValue(_SettingOr(unset, "TH_PLAYBLAST_AO", true))},
+            {"Radiance Cascades Occlusion (GPU)", _tokAoMethod,
+             VtValue(_AoCascades(_EnvLower("TH_PLAYBLAST_AO_METHOD")))},
+            {"Shadows", _tokShadows, VtValue(_SettingOr(unset, "TH_PLAYBLAST_SHADOWS", true))},
+            {"See-Through Surfaces", _tokTransparency,
+             VtValue(!_TransparencyOff(_EnvLower("TH_PLAYBLAST_TRANSPARENCY")))},
+            {"Cull Back Faces", _tokCull, VtValue(_CullBack(_EnvLower("TH_PLAYBLAST_CULL")))},
+            {"Samples per Pixel", _tokSamples, VtValue(samples)},
+            {"Motion Blur", _tokMotionBlur, VtValue(_SettingOn(unset, "TH_PLAYBLAST_MOTION_BLUR"))},
+            {"Depth of Field", _tokDepthOfField, VtValue(_SettingOn(unset, "TH_PLAYBLAST_DOF"))},
+            {"Blur Samples", _tokBlurSamples,
+             VtValue(static_cast<int>(_SettingNumber(unset, "TH_PLAYBLAST_BLUR_SAMPLES", _defaultBlurSamples)))},
+            {"Transparent Background", _tokAlpha, VtValue(_SettingOr(unset, "TH_PLAYBLAST_ALPHA", interactive))},
+            {"Draw on the GPU", _tokGpu, VtValue(_SettingOr(unset, "TH_PLAYBLAST_GPU", interactive))},
+        };
+    }
     ~ThRenderDelegate() override
     {
         _param.workers->Edited();  // no background frame may read the cache
@@ -3548,11 +3987,18 @@ public:
                                            HdRprimCollection const& collection) override
     {
         // TH_PLAYBLAST_SETTINGS=1: what the host set (Houdini's viewer and
-        // husk differ; th:interactive's default comes from it).
+        // husk differ; th:interactive's default comes from it), then what
+        // the viewer's Render tab lists (.ci/smoke_delegate.py reads these
+        // without a GUI).
         if (std::getenv("TH_PLAYBLAST_SETTINGS")) {
             for (auto const& [key, value] : _settingsMap) {
                 std::fprintf(stderr, "hdThPlayblast: setting %s = %s (%s)\n", key.GetText(),
                              TfStringify(value).c_str(), value.GetTypeName().c_str());
+            }
+            for (auto const& d : GetRenderSettingDescriptors()) {
+                std::fprintf(stderr, "hdThPlayblast: render tab %s = %s (%s) \"%s\"\n", d.key.GetText(),
+                             TfStringify(d.defaultValue).c_str(), d.defaultValue.GetTypeName().c_str(),
+                             d.name.c_str());
             }
         }
         return std::make_shared<ThRenderPass>(index, collection, [this] { return _ReadSettings(); },
@@ -3637,24 +4083,45 @@ private:
         std::string shading = _SettingString(GetRenderSetting(_tokShading));
         if (shading.empty()) shading = _EnvLower("TH_PLAYBLAST_SHADING");
         s.shading = _ShadingNumber(shading);
-        std::string lighting = _SettingString(GetRenderSetting(_tokLighting));
-        if (lighting.empty()) lighting = _EnvLower("TH_PLAYBLAST_LIGHTING");
-        s.lighting = _LightingNumber(lighting);
-        std::string cull = _SettingString(GetRenderSetting(_tokCull));
-        if (cull.empty()) cull = _EnvLower("TH_PLAYBLAST_CULL");
-        s.cullBack = _CullBack(cull);
-        std::string transparency = _SettingString(GetRenderSetting(_tokTransparency));
-        if (transparency.empty()) transparency = _EnvLower("TH_PLAYBLAST_TRANSPARENCY");
-        s.opaque = _TransparencyOff(transparency);
-        VtValue const aoSetting = GetRenderSetting(_tokAo);
-        if (aoSetting.IsHolding<bool>()) {
-            s.ao = aoSetting.UncheckedGet<bool>();
-        } else if (aoSetting.IsHolding<int>()) {
-            s.ao = aoSetting.UncheckedGet<int>() != 0;
+        // Lighting, culling and transparency are words ("headlight", "back",
+        // "off") or, from the viewer's Render tab, toggles (on: the
+        // headlight, back faces culled, see-through surfaces).
+        VtValue const lightingSetting = GetRenderSetting(_tokLighting);
+        if (bool headlight = false; _Toggle(lightingSetting, &headlight)) {
+            s.lighting = headlight ? 1u : 0u;
         } else {
-            std::string const env = _EnvLower("TH_PLAYBLAST_AO");
-            s.ao = !(env == "0" || env == "false" || env == "off");
+            std::string lighting = _SettingString(lightingSetting);
+            if (lighting.empty()) lighting = _EnvLower("TH_PLAYBLAST_LIGHTING");
+            s.lighting = _LightingNumber(lighting);
         }
+        VtValue const cullSetting = GetRenderSetting(_tokCull);
+        if (bool back = false; _Toggle(cullSetting, &back)) {
+            s.cullBack = back;
+        } else {
+            std::string cull = _SettingString(cullSetting);
+            if (cull.empty()) cull = _EnvLower("TH_PLAYBLAST_CULL");
+            s.cullBack = _CullBack(cull);
+        }
+        VtValue const transparencySetting = GetRenderSetting(_tokTransparency);
+        if (bool seeThrough = true; _Toggle(transparencySetting, &seeThrough)) {
+            s.opaque = !seeThrough;
+        } else {
+            std::string transparency = _SettingString(transparencySetting);
+            if (transparency.empty()) transparency = _EnvLower("TH_PLAYBLAST_TRANSPARENCY");
+            s.opaque = _TransparencyOff(transparency);
+        }
+        s.ao = _SettingOr(GetRenderSetting(_tokAo), "TH_PLAYBLAST_AO", true);
+        VtValue const aoMethodSetting = GetRenderSetting(_tokAoMethod);
+        if (bool cascades = false; _Toggle(aoMethodSetting, &cascades)) {
+            s.aoCascades = cascades;
+        } else {
+            std::string method = _SettingString(aoMethodSetting);
+            if (method.empty()) method = _EnvLower("TH_PLAYBLAST_AO_METHOD");
+            s.aoCascades = _AoCascades(method);
+        }
+        s.shadows = _SettingOr(GetRenderSetting(_tokShadows), "TH_PLAYBLAST_SHADOWS", true);
+        // The occlusion shading is the occlusion alone: never white.
+        if (s.shading == 3) s.ao = true;
         s.blur.motion = _SettingOn(GetRenderSetting(_tokMotionBlur), "TH_PLAYBLAST_MOTION_BLUR");
         s.blur.dof = _SettingOn(GetRenderSetting(_tokDepthOfField), "TH_PLAYBLAST_DOF");
         s.blur.samples = static_cast<int>(_SettingNumber(GetRenderSetting(_tokBlurSamples),

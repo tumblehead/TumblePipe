@@ -296,6 +296,20 @@ FIELDS: tuple[Field, ...] = (
           default=32, kind='int'),
     Field('pb_materials', 'playblast', 'Materials',
           prop='playblast.materials', default=False, kind='bool'),
+    # The viewport renderer's ambient occlusion: creases and contact
+    # darkened, on by default as before it could be turned off.
+    Field('pb_ao', 'playblast', 'Ambient occlusion', prop='playblast.ao',
+          default=True, kind='bool'),
+    # Where that occlusion comes from (specs.playblast.PLAYBLAST_AO_METHODS):
+    # screen space, as before there was a choice, or radiance cascades on
+    # the GPU (a CPU render, the farm's by default, draws screen space). An entity
+    # without playblast.ao_method plays screen space.
+    Field('pb_ao_method', 'playblast', 'Occlusion method',
+          prop='playblast.ao_method', default='screen', kind='str'),
+    # The viewport renderer's shadows from the scene's lights, on by
+    # default as before they could be turned off.
+    Field('pb_shadows', 'playblast', 'Shadows', prop='playblast.shadows',
+          default=True, kind='bool'),
     # The viewport renderer's blurs, from the shot camera's shutter and lens.
     Field('pb_motion_blur', 'playblast', 'Motion blur',
           prop='playblast.motion_blur', default=False, kind='bool'),
@@ -335,6 +349,7 @@ PLAYBLAST_LOOK_KEYS = {
     'pb_lighting': 'lighting', 'pb_cull': 'cull',
     'pb_transparency': 'transparency', 'pb_light': 'light',
     'pb_samples': 'samples', 'pb_materials': 'materials',
+    'pb_ao': 'ao', 'pb_ao_method': 'ao_method', 'pb_shadows': 'shadows',
     'pb_motion_blur': 'motion_blur', 'pb_dof': 'dof',
     'pb_blur_samples': 'blur_samples',
 }

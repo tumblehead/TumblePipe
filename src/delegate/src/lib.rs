@@ -41,6 +41,7 @@ pub mod math;
 mod normals;
 mod pool;
 pub mod raster;
+mod shadow;
 pub mod texture;
 pub mod triangulate;
 
@@ -49,7 +50,13 @@ mod fixtures;
 #[cfg(test)]
 mod props;
 #[cfg(test)]
+mod props_colour;
+#[cfg(test)]
 mod props_curves;
+#[cfg(test)]
+mod props_highlight;
+#[cfg(test)]
+mod props_shadow;
 
 use std::panic::{self, AssertUnwindSafe};
 

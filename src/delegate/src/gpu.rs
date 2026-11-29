@@ -138,12 +138,24 @@ impl Lights {
         Lights {
             head: [
                 [s[0], s[1], s[2], l.count as f32],
-                [g[0], g[1], g[2], l.shine as f32],
-                [l.specular, composite::SHININESS as f32, l.tinted as u32 as f32, 0.0],
+                [g[0], g[1], g[2], 0.0],
+                [composite::SPECULAR, composite::SHININESS as f32, 0.0, 0.0],
             ],
             lamps,
         }
     }
+}
+
+/// gpu.wgsl's oct_encode: a unit normal in two numbers.
+#[cfg(test)]
+fn oct_encode(n: [f32; 3]) -> [f32; 2] {
+    let s = 1.0 / (n[0].abs() + n[1].abs() + n[2].abs()).max(1e-20);
+    let p = [n[0] * s, n[1] * s];
+    if n[2] >= 0.0 {
+        return p;
+    }
+    let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+    [(1.0 - p[1].abs()) * sign(p[0]), (1.0 - p[0].abs()) * sign(p[1])]
 }
 
 #[repr(C)]
@@ -179,6 +191,14 @@ struct PostGlobals {
 struct PostLayer {
     offset: [f32; 4],
     index: [u32; 4],
+}
+
+/// `shadow.wgsl`'s instance: object to a shadow view's clip space, composed
+/// in f64 as the CPU's shadow maps are (`shadow::render_maps`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShadowInstance {
+    clip: [[f32; 4]; 4],
 }
 
 /// The bytes of `values`, to upload.
@@ -232,6 +252,7 @@ pod_structs! {
         [[f32; 4]; 3], [f32; 4], [f32; 4], [[u32; 4]; 4], [[[f32; 4]; 3]; MAX_LIGHTS],
     }
     PostLayer { [f32; 4], [u32; 4] }
+    ShadowInstance { [[f32; 4]; 4] }
 }
 
 /// Numbers (and arrays of them) every bit pattern is a value of, as the
@@ -372,6 +393,10 @@ impl Stats {
 struct PostPipelines {
     distances: wgpu::ComputePipeline,
     occlude: wgpu::ComputePipeline,
+    /// The occlusion from the probe gather ([`Frame::ao_cascades`]), in
+    /// `occlude`'s place.
+    probes: wgpu::ComputePipeline,
+    occlude_cascades: wgpu::ComputePipeline,
     blur_across: wgpu::ComputePipeline,
     blur_down: wgpu::ComputePipeline,
     accumulate: wgpu::ComputePipeline,
@@ -390,9 +415,45 @@ struct SumPipelines {
 /// and early depth testing stays on.
 type Culled = [wgpu::RenderPipeline; 3];
 
+/// The shadow maps on the card ([`crate::shadow`]): a depth layer per map
+/// layer, kept while the size and the layer count do.
+struct ShadowMaps {
+    key: (usize, usize),
+    /// Each layer's view, to draw into.
+    layer_views: Vec<wgpu::TextureView>,
+    /// All of them, for the post pass.
+    array: wgpu::TextureView,
+    _texture: wgpu::Texture,
+}
+
+/// This frame's shadows: its plan's views (drawn into [`ShadowMaps`]) and
+/// the post pass's bind group for them.
+struct ShadowFrame {
+    views: Vec<crate::shadow::View>,
+    layers: usize,
+    bind: wgpu::BindGroup,
+}
+
+/// What [`Batch::flush`] draws the shadow maps with.
+struct ShadowDraw<'a> {
+    views: &'a [crate::shadow::View],
+    layer_views: &'a [wgpu::TextureView],
+    /// By mesh: its instances through every view (view-major), for the
+    /// meshes that cast.
+    instances: &'a [Option<wgpu::Buffer>],
+}
+
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Casters into a shadow map, depth only (`shadow.wgsl`).
+    shadow_pipeline: wgpu::RenderPipeline,
+    /// The post pass's second bind group: the maps and `shadow::gpu_data`.
+    shadow_layout: wgpu::BindGroupLayout,
+    shadow_maps: Option<ShadowMaps>,
+    shadow_frame: Option<ShadowFrame>,
+    /// A frame without shadows: a texel of map and the data saying off.
+    shadow_none: wgpu::BindGroup,
     scene: Culled,
     /// The same, for a blurred frame's meshes whose points move: a third
     /// vertex buffer holds each corner's closing position.
@@ -465,8 +526,10 @@ pub(crate) fn render_with_stats(frame: &Frame, meshes: &[Mesh], cache: Option<&C
 
 pub(crate) fn render_ids_with_stats(frame: &Frame, meshes: &[Mesh], cache: Option<&Cache>, ids: bool) -> Result<(Image, Stats), String> {
     gpu()?.scoped(frame, |gpu| {
+        let plan = crate::shadow::Plan::new(frame, meshes);
+        gpu.prepare_shadows(plan.as_ref());
         if !blur::active(frame, meshes) {
-            let mut stats = gpu.draw(frame, meshes, cache, None, ids)?;
+            let mut stats = gpu.draw(frame, meshes, cache, None, ids, true)?;
             Ok((gpu.read_back(ids, &mut stats)?, stats))
         } else {
             let plan = blur::Plan::new(frame, composite::sample_offsets(frame.samples).len());
@@ -474,7 +537,7 @@ pub(crate) fn render_ids_with_stats(frame: &Frame, meshes: &[Mesh], cache: Optio
             let mut total = Stats::default();
             for (c, chunk) in plan.chunks.iter().enumerate() {
                 // The ids are the first chunk's first layer's, as on the CPU.
-                let stats = gpu.draw(frame, meshes, cache, Some(chunk), ids && c == 0)?;
+                let stats = gpu.draw(frame, meshes, cache, Some(chunk), ids && c == 0, c == 0)?;
                 gpu.sum_push(&mut sum);
                 total.add(&stats);
             }
@@ -490,6 +553,7 @@ pub(crate) fn render_ids_with_stats(frame: &Frame, meshes: &[Mesh], cache: Optio
 pub(crate) fn resolve(frame: &Frame, samples: &Samples) -> Result<Image, String> {
     gpu()?.scoped(frame, |gpu| {
         let mut stats = Stats::default();
+        gpu.prepare_shadows(None);
         gpu.upload_samples(samples)?;
         gpu.post(frame, &mut stats)
     })
@@ -695,6 +759,8 @@ struct Batch<'a> {
     elapsed: Duration,
     /// Draw the picking ids too ([`Targets::id_pass`]).
     ids: bool,
+    /// Draw the casters into the frame's shadow maps too.
+    shadow: Option<ShadowDraw<'a>>,
     /// The draws are see-through surfaces ([`Targets::glass_pass`]); every
     /// opaque one is drawn (flushed) before the first of them.
     glass: bool,
@@ -712,7 +778,8 @@ impl Batch<'_> {
             while first < run.end {
                 let last = (first + per_run).min(run.end);
                 self.draws.push(Draw { mesh, corners, vertices, instances: first..last, motion, cull: *cull });
-                self.pending_triangles += tris * (last - first) as u64 * self.globals.len() as u64;
+                let views = self.shadow.as_ref().filter(|s| s.instances[mesh].is_some()).map_or(0, |s| s.views.len());
+                self.pending_triangles += tris * (last - first) as u64 * (self.globals.len() + views) as u64;
                 first = last;
                 if self.pending_triangles >= SUBMIT_TRIANGLES {
                     self.flush(cache);
@@ -769,6 +836,43 @@ impl Batch<'_> {
                     p.draw(0..d.vertices, base + d.instances.start..base + d.instances.end);
                 }
             }
+            if let (false, Some(s)) = (self.glass, &self.shadow) {
+                // The casters into each shadow map's view, at the shutter's
+                // opening (their corners' `pos`, the instances' transforms).
+                for (vi, view) in s.views.iter().enumerate() {
+                    if !self.draws.iter().any(|d| s.instances[d.mesh].is_some()) {
+                        break;
+                    }
+                    let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("shadow"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &s.layer_views[view.layer],
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    let [x, y, side] = view.rect;
+                    p.set_viewport(x as f32, y as f32, side as f32, side as f32, 0.0, 1.0);
+                    p.set_scissor_rect(x as u32, y as u32, side as u32, side as u32);
+                    p.set_pipeline(&self.gpu.shadow_pipeline);
+                    for d in &self.draws {
+                        let Some(instances) = &s.instances[d.mesh] else { continue };
+                        let r = self.resources[d.mesh].as_ref().expect("drawn meshes have resources");
+                        let buffer = match d.corners {
+                            Corners::Cached { id, chunk } => &cache.meshes[&id].chunks[chunk].buffer,
+                            Corners::Transient(i) => &self.transient[i].buffer,
+                        };
+                        p.set_vertex_buffer(0, buffer.slice(..));
+                        p.set_vertex_buffer(1, instances.slice(..));
+                        let base = vi as u32 * r.instance_count;
+                        p.draw(0..d.vertices, base + d.instances.start..base + d.instances.end);
+                    }
+                }
+            }
             if self.ids {
                 // The first layer's draws again, naming what they draw.
                 let mut p = self.targets.id_pass(&mut encoder, false);
@@ -803,6 +907,44 @@ impl Batch<'_> {
         self.pending_triangles = 0;
         self.elapsed += started.elapsed();
     }
+}
+
+/// A `size` square depth texture of `layers` layers, to draw shadow maps
+/// into and look them up from.
+fn shadow_texture(device: &wgpu::Device, size: usize, layers: usize) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow maps"),
+        size: wgpu::Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: layers.max(1) as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+/// The post pass's shadow bind group: `maps` and what `plan` looks them up
+/// with (`shadow::gpu_data`; off without a plan).
+fn shadow_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    maps: &wgpu::TextureView,
+    plan: Option<&crate::shadow::Plan>,
+) -> wgpu::BindGroup {
+    let data = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("shadows"),
+        contents: bytes(&crate::shadow::gpu_data(plan)),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadows"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(maps) },
+            wgpu::BindGroupEntry { binding: 1, resource: data.as_entire_binding() },
+        ],
+    })
 }
 
 /// The corners of triangles `start..end` of `mesh` as vertices, skipping
@@ -1060,6 +1202,53 @@ impl Gpu {
         let glass = pipeline("vs", &buffers[..2], "fs_glass", &glass_targets);
         let glass_moving = pipeline("vs_moving", &buffers, "fs_glass", &glass_targets);
 
+        // The shadow maps: corners' positions through each instance's
+        // object-to-view clip matrix, depth only, nothing culled.
+        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shadow.wgsl").into()),
+        });
+        let shadow_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let position_attrs = wgpu::vertex_attr_array![0 => Float32x3];
+        let shadow_attrs = wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &position_attrs,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<ShadowInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &shadow_attrs,
+                    }),
+                ],
+            },
+            primitive: primitive(Cull::Nothing),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+
         // The post pass: one bind group for every entry point (post.wgsl).
         let compute = wgpu::ShaderStages::COMPUTE;
         let texture = |binding| wgpu::BindGroupLayoutEntry {
@@ -1108,13 +1297,30 @@ impl Gpu {
                 texture(11),
             ],
         });
+        // Its second: the shadow maps and what they are looked up with.
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadows"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: compute,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                storage(1, true),
+            ],
+        });
         let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post"),
             source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
         });
         let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("post"),
-            bind_group_layouts: &[Some(&post_layout)],
+            bind_group_layouts: &[Some(&post_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
         let entry = |name| {
@@ -1130,6 +1336,8 @@ impl Gpu {
         let post = PostPipelines {
             distances: entry("distances"),
             occlude: entry("occlude"),
+            probes: entry("probes"),
+            occlude_cascades: entry("occlude_cascades"),
             blur_across: entry("blur_across"),
             blur_down: entry("blur_down"),
             accumulate: entry("accumulate"),
@@ -1171,9 +1379,18 @@ impl Gpu {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
+        let none_maps = shadow_texture(&device, 1, 1);
+        let none_view = none_maps
+            .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let shadow_none = shadow_bind(&device, &shadow_layout, &none_view, None);
         Ok(Gpu {
             device,
             queue,
+            shadow_pipeline,
+            shadow_layout,
+            shadow_maps: None,
+            shadow_frame: None,
+            shadow_none,
             scene,
             scene_moving,
             ids,
@@ -1209,6 +1426,7 @@ impl Gpu {
         let memory = pollster::block_on(memory.pop());
         if let Some(error) = validation.or(memory) {
             self.targets = None; // they may be what failed
+            self.shadow_maps = None;
             return Err(error.to_string());
         }
         result
@@ -1458,7 +1676,7 @@ impl Gpu {
         }
         let params = MeshParams {
             base: [mesh.base_color[0], mesh.base_color[1], mesh.base_color[2], mesh.opacity],
-            mode: [textured as i32, plain as i32, index as i32, 0],
+            mode: [textured as i32, plain as i32, index as i32, mesh.highlight.pack() as i32],
             layers,
         };
         let tiles: &[(i32, &Texture)] = if textured { &mesh.tiles } else { &[] };
@@ -1497,10 +1715,42 @@ impl Gpu {
         }
     }
 
+    /// Ready this frame's shadows ([`Gpu::draw`] draws the maps, the post
+    /// pass looks them up): none without a plan.
+    fn prepare_shadows(&mut self, plan: Option<&crate::shadow::Plan>) {
+        let Some(plan) = plan else {
+            self.shadow_frame = None;
+            return;
+        };
+        let key = (plan.size, plan.layers);
+        if self.shadow_maps.as_ref().map(|m| m.key) != Some(key) {
+            self.shadow_maps = None; // free the old ones first
+            let texture = shadow_texture(&self.device, plan.size, plan.layers);
+            let layer_views = (0..plan.layers)
+                .map(|l| {
+                    texture.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_array_layer: l as u32,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            let array = texture
+                .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+            self.shadow_maps = Some(ShadowMaps { key, layer_views, array, _texture: texture });
+        }
+        let maps = self.shadow_maps.as_ref().expect("made above");
+        let bind = shadow_bind(&self.device, &self.shadow_layout, &maps.array, Some(plan));
+        self.shadow_frame = Some(ShadowFrame { views: plan.views.clone(), layers: plan.layers, bind });
+    }
+
     /// Draw `meshes` into the targets and run the post pass, which leaves
     /// the picture in the targets' colour and depth. `chunk`: a blurred
     /// frame's chunk, each layer through its own camera.
-    /// With `ids`, the picking ids too, of the first layer.
+    /// With `ids`, the picking ids too, of the first layer. With `shadows`,
+    /// the casters into the shadow maps [`Gpu::prepare_shadows`] readied
+    /// too (a blurred frame's first chunk draws them, the rest reuse them).
     fn draw(
         &mut self,
         frame: &Frame,
@@ -1508,6 +1758,7 @@ impl Gpu {
         cache: Option<&Cache>,
         chunk: Option<&[LayerCamera]>,
         ids: bool,
+        shadows: bool,
     ) -> Result<Stats, String> {
         let (w, h) = (frame.width, frame.height);
         let offsets = composite::sample_offsets(frame.samples);
@@ -1569,6 +1820,24 @@ impl Gpu {
         if ids {
             drop(targets.id_pass(&mut encoder, true));
         }
+        // The shadow maps, cleared to nothing (depth 1) when drawn this time.
+        let shadow = gpu.shadow_frame.as_ref().zip(gpu.shadow_maps.as_ref()).filter(|_| shadows);
+        if let Some((_, maps)) = shadow {
+            for view in &maps.layer_views {
+                drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("shadow clear"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                }));
+            }
+        }
         gpu.queue.submit([encoder.finish()]);
 
         // Without a cache, this frame's own, dropped at its end.
@@ -1588,6 +1857,29 @@ impl Gpu {
                     .then(|| gpu.mesh_resources(i, m, &frame.world_to_clip, inner, chunk, motion))
             })
             .collect();
+        // Each casting mesh's instances through every shadow view.
+        let shadow_instances: Vec<Option<wgpu::Buffer>> = match shadow {
+            None => Vec::new(),
+            Some((frame_shadows, _)) => meshes
+                .iter()
+                .enumerate()
+                .map(|(m, mesh)| {
+                    (resources[m].is_some() && crate::shadow::casts(mesh)).then(|| {
+                        let instances: Vec<ShadowInstance> = frame_shadows
+                            .views
+                            .iter()
+                            .flat_map(|v| mesh.transforms.iter().map(|x| ShadowInstance { clip: rows(&math::mul(x, &v.world_to_clip)) }))
+                            .collect();
+                        gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("shadow instances"),
+                            contents: bytes(&instances),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        })
+                    })
+                })
+                .collect(),
+        };
+        debug_assert!(shadow.is_none_or(|(f, m)| f.layers == m.layer_views.len()));
         // The opaque meshes, then the see-through ones over them.
         let order: Vec<usize> = [Surface::Opaque, Surface::Glass]
             .iter()
@@ -1606,6 +1898,7 @@ impl Gpu {
             pending_triangles: 0,
             elapsed: Duration::ZERO,
             ids,
+            shadow: shadow.map(|(f, m)| ShadowDraw { views: &f.views, layer_views: &m.layer_views, instances: &shadow_instances }),
             glass: false,
         };
         for m in order {
@@ -1740,7 +2033,17 @@ impl Gpu {
             let albedo: Vec<[f32; 4]> =
                 samples.albedo[at.clone()].iter().zip(&samples.depth[at.clone()]).map(|(a, &d)| [a[0], a[1], a[2], d]).collect();
             write(&targets.albedo, bytes(&albedo), k);
-            write(&targets.normal, bytes(&samples.normal[at]), k);
+            // As gpu.wgsl's fs writes it: the normal octahedral, the
+            // highlight (the CPU's albedo w) beside it.
+            let normal: Vec<[f32; 4]> = samples.normal[at.clone()]
+                .iter()
+                .zip(&samples.albedo[at])
+                .map(|(n, a)| {
+                    let e = oct_encode([n[0], n[1], n[2]]);
+                    [e[0], e[1], a[3], n[3]]
+                })
+                .collect();
+            write(&targets.normal, bytes(&normal), k);
         }
         Ok(())
     }
@@ -1789,24 +2092,40 @@ impl Gpu {
         self.queue.write_buffer(&targets.globals, 0, bytes(&[globals]));
 
         let groups = ((w as u32).div_ceil(GROUP), (h as u32).div_ceil(GROUP));
+        // The probe gather's finest grid (a probe every 2 pixels), its three
+        // cascades along z.
+        let cascades = frame.ao_cascades;
+        let probe_groups = ((w as u32).div_ceil(2).div_ceil(GROUP), (h as u32).div_ceil(2).div_ceil(GROUP));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("post"), timestamp_writes: None });
-            let mut run = |pipeline: &wgpu::ComputePipeline, layer: usize| {
+            let shadows = self.shadow_frame.as_ref().map_or(&self.shadow_none, |s| &s.bind);
+            let mut dispatch = |pipeline: &wgpu::ComputePipeline, layer: usize, (x, y, z): (u32, u32, u32)| {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &targets.bind, &[(layer * targets.layer_stride) as u32]);
-                pass.dispatch_workgroups(groups.0, groups.1, 1);
+                pass.set_bind_group(1, shadows, &[]);
+                pass.dispatch_workgroups(x, y, z);
             };
+            let full = (groups.0, groups.1, 1);
+            // The probe gather's occlusion is gathered once, from the first
+            // sample, and lights every sample: it is broad enough that the
+            // samples' own came out no closer to Karma's, at eight times the
+            // cost.
             for layer in 0..layers {
-                if frame.ao {
-                    run(&self.post.distances, layer);
-                    run(&self.post.occlude, layer);
-                    run(&self.post.blur_across, layer);
-                    run(&self.post.blur_down, layer);
+                if frame.ao && !(cascades && layer > 0) {
+                    dispatch(&self.post.distances, layer, full);
+                    if cascades {
+                        dispatch(&self.post.probes, layer, (probe_groups.0, probe_groups.1, 3));
+                        dispatch(&self.post.occlude_cascades, layer, full);
+                    } else {
+                        dispatch(&self.post.occlude, layer, full);
+                    }
+                    dispatch(&self.post.blur_across, layer, full);
+                    dispatch(&self.post.blur_down, layer, full);
                 }
-                run(&self.post.accumulate, layer);
+                dispatch(&self.post.accumulate, layer, full);
             }
-            run(&self.post.finish, 0);
+            dispatch(&self.post.finish, 0, full);
         }
         self.queue.submit([encoder.finish()]);
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
@@ -2040,6 +2359,8 @@ mod tests {
             samples,
             shading: composite::Shading::Lit,
             ao: true,
+            ao_cascades: false,
+            shadows: false,
             blur: crate::blur::Blur::OFF,
             alpha: false,
             lights: crate::lights::SceneLights::NONE,
@@ -2087,6 +2408,42 @@ mod tests {
         (color, depth)
     }
 
+    /// [`differences_within`]'s fractions, less the pixels an upright edge
+    /// decided differently: a box turned about y only keeps its sides
+    /// exactly upright on screen, and one landing on a column of samples
+    /// (within the card's sub-pixel snapping) is decided differently by the
+    /// two rasterisers all the way down it (seeds 924a, moving, and c051,
+    /// still: a sample in or out, so the pixel's depth is the box's on one
+    /// and what is behind it on the other). A pixel no more than one
+    /// layer's share (`share`) of the frame's contrast off in every channel
+    /// is such a decision (the contrast the brightest value, at least 1:
+    /// scene lights light past 1, seed 54d9, a red dome of 2.5 moving one
+    /// sample in 16 between faces of 1.8 and 0.2), and two whole columns of
+    /// them (`2 h`) are allowed, in colour and depth alike; anything further
+    /// off still counts. Colours are counted as the comparison counts them:
+    /// over grey when `alpha`.
+    fn differences_but_columns(cpu: &Image, gpu: &Image, alpha: bool, share: f32, h: usize) -> (f32, f32) {
+        let (color, depth) = if alpha { differences_within(cpu, gpu, share - 1e-4) } else { differences(cpu, gpu) };
+        let n = cpu.color.len() as f32;
+        let over = |p: &[f32; 4], c: usize| if alpha { p[c] + (1.0 - p[3]) * 0.5 } else { p[c] };
+        let peak = cpu.color.iter().chain(&gpu.color).flat_map(|p| &p[..3]).fold(1.0f32, |m, &v| if v.is_finite() { m.max(v) } else { m });
+        let close = |a: &[f32; 4], b: &[f32; 4]| (0..3).all(|c| (a[c] - b[c]).abs() <= share * peak) && (a[3] - b[3]).abs() <= share;
+        let decided = cpu
+            .color
+            .iter()
+            .zip(&gpu.color)
+            .filter(|(a, b)| (0..3).any(|c| (encode(over(a, c)) - encode(over(b, c))).abs() > STEPS) && close(a, b))
+            .count();
+        let deep = cpu
+            .color
+            .iter()
+            .zip(&gpu.color)
+            .zip(cpu.depth.iter().zip(&gpu.depth))
+            .filter(|((a, b), (da, db))| ((**da < 1.0) != (**db < 1.0) || (**da - **db).abs() > 1e-3) && close(a, b))
+            .count();
+        (color - decided.min(2 * h) as f32 / n, depth - deep.min(2 * h) as f32 / n)
+    }
+
     fn compare(frame: &Frame, meshes: &[Mesh]) -> (f32, f32) {
         let cpu = raster::render(frame, meshes);
         let gpu = render(frame, meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
@@ -2114,6 +2471,8 @@ mod tests {
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
+            casts_shadows: true,
+            highlight: crate::composite::Highlight::RIG,
         }
     }
 
@@ -2546,6 +2905,425 @@ mod tests {
         }
     }
 
+    /// A drawn sample's normal: one of the axes (either way, so straight
+    /// away from the camera too) or any unit vector, from `r`.
+    fn any_normal(r: &mut u64) -> [f32; 3] {
+        const AXES: [[f32; 3]; 6] =
+            [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+        if next(r).is_multiple_of(4) {
+            return AXES[(next(r) % 6) as usize];
+        }
+        loop {
+            let v = [0, 1, 2].map(|_| (next(r) % 2001) as f32 / 1000.0 - 1.0);
+            let l = math::dot(v, v).sqrt();
+            if l > 0.1 && l <= 1.0 {
+                return math::scale(v, 1.0 / l);
+            }
+        }
+    }
+
+    /// A drawn sample's packed highlight: the rig's, none, a material's, or
+    /// something that is not one (read as the rig's).
+    fn any_highlight(r: &mut u64) -> f32 {
+        const JUNK: [f32; 5] = [f32::NAN, f32::INFINITY, -1.0, 16_777_216.0, 1e30];
+        match next(r) % 8 {
+            0 => crate::composite::Highlight::RIG.pack(),
+            1 => crate::composite::Highlight::NONE.pack(),
+            2 => JUNK[(next(r) % 5) as usize],
+            _ => crate::composite::Highlight::of_material((next(r) % 1001) as f32 / 1000.0, (next(r) % 1001) as f32 / 1000.0).pack(),
+        }
+    }
+
+    /// xorshift64: the sample values above from one drawn seed.
+    fn next(r: &mut u64) -> u64 {
+        *r ^= *r << 13;
+        *r ^= *r >> 7;
+        *r ^= *r << 17;
+        *r
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+
+        /// The GPU post pass reads any normal and highlight the render
+        /// buffer holds as the CPU's does: a normal pointing anywhere (the
+        /// axes, and away from the camera, which the scene pass never
+        /// stores but `oct_encode`'s other half must still round-trip
+        /// through `oct_decode`), and a highlight of the rig, none, any
+        /// material's, or junk (NaN, infinite, negative, too large: the
+        /// rig's on both), sample by sample, in any shading and occlusion
+        /// setting.
+        #[test]
+        fn the_post_pass_reads_any_normal_and_highlight_as_the_cpu(
+            boxes in prop::collection::vec(a_box(), 1..4),
+            samples in prop::sample::select(vec![1usize, 4]),
+            shading in shading(), ao: bool,
+            (w, h) in (8usize..48, 8usize..40),
+            lights in scene_lights(),
+            seed in 1u64..u64::MAX,
+        ) {
+            let built: Vec<_> = boxes.iter().map(|(c, s, yaw, _)| boxed(*c, *s, *yaw)).collect();
+            let one = [IDENTITY];
+            let meshes: Vec<Mesh> = built.iter().zip(&boxes)
+                .map(|((p, t), (_, _, _, color))| Mesh { base_color: *color, ..mesh(p, t, &one) })
+                .collect();
+            let f = Frame { shading, ao, lights, ..frame(w, h, samples) };
+            let mut buffer = raster::render_buffer(&f, &meshes);
+            let mut r = seed;
+            let mut drawn = 0;
+            for (n, a) in buffer.normal.iter_mut().zip(buffer.albedo.iter_mut()) {
+                if n[3] > 0.0 {
+                    let v = any_normal(&mut r);
+                    (n[0], n[1], n[2]) = (v[0], v[1], v[2]);
+                    a[3] = any_highlight(&mut r);
+                    drawn += 1;
+                }
+            }
+            prop_assume!(drawn > 0);
+            let cpu = composite::resolve(&f, &buffer);
+            let gpu = resolve(&f, &buffer).map_err(|e| TestCaseError::fail(format!("GPU post pass failed: {e}")))?;
+            let (color, depth) = differences(&cpu, &gpu);
+            prop_assert!(depth == 0.0, "depth differs on {} of the pixels", depth);
+            let allowed = DIFFERING.max(1.5 / (w * h) as f32);
+            prop_assert!(color <= allowed, "{} of the pixels differ ({}x{}, {} samples, {:?}, ao {})",
+                         color, w, h, samples, shading, ao);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+        /// With the scene lights casting shadows, the GPU draws the CPU's
+        /// picture: each draws the same shadow maps (the same views, its own
+        /// rasteriser) and looks them up as `shadow::Lookup` does.
+        #[test]
+        fn shadows_match_the_cpu(
+            boxes in prop::collection::vec(a_box(), 1..5),
+            samples in prop::sample::select(vec![1usize, 4]),
+            shading in prop::sample::select(vec![Shading::Lit, Shading::Clay]),
+            (w, h) in (24usize..120, 16usize..90),
+            lights in scene_lights(),
+        ) {
+            let built: Vec<_> = boxes.iter().map(|(c, s, yaw, _)| boxed(*c, *s, *yaw)).collect();
+            let floor = vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]];
+            let floor_tris = vec![[0u32, 1, 2], [0, 2, 3]];
+            let one = [IDENTITY];
+            let mut meshes: Vec<Mesh> = built.iter().zip(&boxes)
+                .map(|((p, t), (_, _, _, color))| Mesh { base_color: *color, ..mesh(p, t, &one) })
+                .collect();
+            meshes.push(mesh(&floor, &floor_tris, &one));
+            let f = Frame { shading, ao: false, shadows: true, lights, ..frame(w, h, samples) };
+            let (color, depth) = compare(&f, &meshes);
+            let allowed = DIFFERING.max(1.5 / (w * h) as f32);
+            prop_assert!(depth <= allowed && color <= allowed, "{} of the pixels differ in colour, {} in depth ({}x{}, {} samples)",
+                         color, depth, w, h, samples);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+        /// Each surface's own highlight (the rig's, none, or a material's:
+        /// composite::Highlight) shines on the GPU as on the CPU, opaque
+        /// through the post pass (the normal target's packed highlight) and
+        /// see-through in the scene pass (the mesh's own), lit and clay.
+        #[test]
+        fn material_highlights_match_the_cpu(
+            boxes in prop::collection::vec((a_box(), crate::props_highlight::highlights(), prop::bool::weighted(0.3)), 1..5),
+            samples in prop::sample::select(vec![1usize, 4]),
+            shading in prop::sample::select(vec![Shading::Lit, Shading::Clay]),
+            (w, h) in (24usize..120, 16usize..90),
+            lights in scene_lights(),
+        ) {
+            let built: Vec<_> = boxes.iter().map(|((c, s, yaw, _), _, _)| boxed(*c, *s, *yaw)).collect();
+            let one = [IDENTITY];
+            let meshes: Vec<Mesh> = built.iter().zip(&boxes)
+                .map(|((p, t), ((_, _, _, color), highlight, glass))| Mesh {
+                    base_color: *color,
+                    highlight: *highlight,
+                    opacity: if *glass { 0.5 } else { 1.0 },
+                    ..mesh(p, t, &one)
+                })
+                .collect();
+            let f = Frame { shading, ao: false, lights, ..frame(w, h, samples) };
+            let (color, depth) = compare(&f, &meshes);
+            let allowed = DIFFERING.max(1.5 / (w * h) as f32);
+            prop_assert!(depth <= allowed && color <= allowed, "{} of the pixels differ in colour, {} in depth ({}x{}, {} samples)",
+                         color, depth, w, h, samples);
+        }
+    }
+
+    /// The probe gather's occlusion (`post.wgsl` `probes`) drawn alone: a
+    /// pixel's grey where its four neighbours and it were all drawn (no
+    /// edge mixing in the backdrop), else None.
+    fn gathered(f: &Frame, meshes: &[Mesh]) -> Result<Vec<Option<f32>>, TestCaseError> {
+        let f = Frame { shading: Shading::Occlusion, ao: true, ao_cascades: true, ..*f };
+        let image = render(&f, meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")))?;
+        let (w, h) = (f.width, f.height);
+        let drawn = |x: usize, y: usize| image.depth[y * w + x] < 1.0;
+        Ok((0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let inner = x > 0 && y > 0 && x + 1 < w && y + 1 < h;
+                (inner && drawn(x, y) && drawn(x - 1, y) && drawn(x + 1, y) && drawn(x, y - 1) && drawn(x, y + 1))
+                    .then_some(image.color[i][0])
+            })
+            .collect())
+    }
+
+    /// A floor under the boxes (y = -1, the instanced shadow test's).
+    fn floor() -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        (vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]], vec![[0, 1, 2], [0, 2, 3]])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+        /// A box alone, its faces flat, occludes nothing of itself under the
+        /// probe gather: a convex surface's hemisphere never meets it again,
+        /// so a ray that does met only the depth's quantising or a
+        /// mis-projected step. Every pixel inside it is within 2% of open.
+        /// (Smoothed normals tilt a face's hemisphere over its neighbour, as
+        /// they tilt its shading.)
+        #[test]
+        fn the_probe_gather_leaves_a_convex_box_open(
+            (centre, size, yaw, _) in a_box(),
+            samples in prop::sample::select(vec![1usize, 4]),
+            (w, h) in (32usize..160, 24usize..120),
+        ) {
+            let (p, t) = boxed(centre, size, yaw);
+            let flat: Vec<Vec3> = t.iter()
+                .flat_map(|&[a, b, c]| {
+                    let (a, b, c) = (p[a as usize], p[b as usize], p[c as usize]);
+                    [math::normalize(math::cross(math::sub(b, a), math::sub(c, a))); 3]
+                })
+                .collect();
+            let one = [IDENTITY];
+            let meshes = [Mesh { corner_normals: Some(&flat), ..mesh(&p, &t, &one) }];
+            let grey = gathered(&frame(w, h, samples), &meshes)?;
+            let darkest = grey.iter().flatten().fold(1.0f32, |a, &b| a.min(b));
+            prop_assert!(darkest >= 0.98, "a lone box occludes itself to {} ({}x{}, {} samples)", darkest, w, h, samples);
+        }
+
+        /// A box standing on the floor darkens the floor at its foot: no
+        /// floor pixel it leaves in view comes out lighter than with the
+        /// floor alone (2% for the merge, whose probes the box now stands
+        /// some of), and somewhere the floor is darker by a fifth. Both are
+        /// turned 40 degrees towards the camera, as if looked down on: seen
+        /// from the floor's own grazing angle a small box's foot gets a pixel
+        /// or two.
+        #[test]
+        fn the_probe_gather_darkens_the_floor_at_a_boxs_foot(
+            (x, z) in (-1.5f32..1.5, -2.5f32..1.0),
+            size in [0.3f32..1.0, 0.3f32..1.0, 0.3f32..1.0],
+            yaw in -1.5f32..1.5,
+            samples in prop::sample::select(vec![1usize, 4]),
+        ) {
+            let (w, h) = (160, 120);
+            let (fp, ft) = floor();
+            let (bp, bt) = boxed([x, -1.0 + size[1], z], size, yaw);
+            let (sin, cos) = 40f32.to_radians().sin_cos();
+            let mut tilt = IDENTITY;
+            (tilt[5], tilt[6], tilt[9], tilt[10]) = (cos as f64, sin as f64, -sin as f64, cos as f64);
+            tilt[13] = -1.0;
+            let one = [tilt];
+            let f = frame(w, h, samples);
+            let alone = gathered(&f, &[mesh(&fp, &ft, &one)])?;
+            let with_box = Frame { ..f };
+            let boxed_floor = render(&Frame { shading: Shading::Albedo, ao: false, ..with_box },
+                                     &[Mesh { base_color: [0.5, 0.5, 0.5], ..mesh(&fp, &ft, &one) }, Mesh { base_color: [1.0, 0.0, 0.0], ..mesh(&bp, &bt, &one) }],
+                                     None, false)
+                .map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")))?;
+            let both = gathered(&with_box, &[mesh(&fp, &ft, &one), mesh(&bp, &bt, &one)])?;
+            let mut deepest = 0.0f32;
+            for i in 0..w * h {
+                // The floor where the box leaves it in view (its albedo grey,
+                // not the box's red).
+                let c = boxed_floor.color[i];
+                if let (Some(a), Some(b)) = (alone[i], both[i]) {
+                    if (c[0] - c[1]).abs() < 0.01 {
+                        prop_assert!(b <= a + 0.02, "the box lightened the floor at pixel {} from {} to {}", i, a, b);
+                        deepest = deepest.max(a - b);
+                    }
+                }
+            }
+            prop_assert!(deepest >= 0.2, "the box darkened the floor by at most {}", deepest);
+        }
+
+        /// The probe gather draws the same picture every time (the playblast
+        /// tests and the farm compare frames bit for bit), touches nothing
+        /// with the occlusion off, and the CPU path, which has none, draws
+        /// its screen-space occlusion whatever the frame asks.
+        #[test]
+        fn the_probe_gather_repeats_and_stays_out_of_the_way(
+            boxes in prop::collection::vec(a_box(), 1..4),
+            samples in prop::sample::select(vec![1usize, 4]),
+            shading in shading(),
+            (w, h) in (16usize..64, 12usize..48),
+        ) {
+            let built: Vec<_> = boxes.iter().map(|(c, s, yaw, _)| boxed(*c, *s, *yaw)).collect();
+            let one = [IDENTITY];
+            let meshes: Vec<Mesh> = built.iter().zip(&boxes)
+                .map(|((p, t), (_, _, _, color))| Mesh { base_color: *color, ..mesh(p, t, &one) })
+                .collect();
+            let gpu = |f: &Frame| render(f, &meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")));
+            let on = Frame { shading, ao_cascades: true, ..frame(w, h, samples) };
+            let first = gpu(&on)?;
+            let again = gpu(&on)?;
+            prop_assert!(first.color == again.color && first.depth == again.depth, "the probe gather drew two pictures");
+            let off = gpu(&Frame { ao: false, ..on })?;
+            let off_plain = gpu(&Frame { ao: false, ao_cascades: false, ..on })?;
+            prop_assert!(off.color == off_plain.color, "the probe gather changed a picture without occlusion");
+            let cpu = raster::render(&on, &meshes);
+            let cpu_screen = raster::render(&Frame { ao_cascades: false, ..on }, &meshes);
+            prop_assert!(cpu.color == cpu_screen.color, "the CPU path read ao_cascades");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+        /// Instanced casters shadow as on the CPU: each instance through each
+        /// shadow view (mirrored ones in their own culling runs, culled or
+        /// not), and a see-through mesh casts nothing on either.
+        #[test]
+        fn instanced_and_see_through_casters_shadow_as_on_the_cpu(
+            placing in crate::props::placings(), more in crate::props::placings(),
+            cull in crate::props::cull_style(),
+            opacity in prop::sample::select(vec![1.0f32, 0.4]),
+            lights in scene_lights(),
+        ) {
+            let (bp, bt) = boxed([0.0, 0.0, 0.3], [0.5, 0.5, 0.5], 0.3);
+            let floor = vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]];
+            let floor_tris = vec![[0u32, 1, 2], [0, 2, 3]];
+            let one = [IDENTITY];
+            let at: Vec<Mat4> = placing.iter().map(crate::props::placed).collect();
+            let at_more: Vec<Mat4> = more.iter().map(crate::props::placed).collect();
+            let meshes = [
+                Mesh { cull, ..mesh(&bp, &bt, &at) },
+                Mesh { opacity, base_color: [0.2, 0.5, 0.9], ..mesh(&bp, &bt, &at_more) },
+                mesh(&floor, &floor_tris, &one),
+            ];
+            let f = Frame { ao: false, shadows: true, lights, ..frame(96, 72, 4) };
+            let (color, depth) = compare(&f, &meshes);
+            prop_assert!(color <= DIFFERING && depth <= DIFFERING, "{} of the pixels differ in colour, {} in depth", color, depth);
+        }
+    }
+
+    /// `shadow::gpu_data` writes what `post.wgsl` reads: its `ShadowView` is
+    /// `shadow::GPU_VIEW` vec4s and its `Shadows` holds a lamp for each of
+    /// `MAX_LIGHTS`, the whole Poisson disc and blocker search (two taps a
+    /// vec4, every tap looped over) and the whole noise tile (four values a
+    /// vec4), so the buffer is exactly that long with any plan and without.
+    #[test]
+    fn gpu_data_is_laid_out_as_post_wgsl_reads_it() {
+        use crate::shadow::{self, GPU_VIEW, NOISE, POISSON, SEARCH};
+        let wgsl = include_str!("post.wgsl");
+        let body = |name: &str| {
+            let start = wgsl.find(&format!("struct {name} {{")).unwrap_or_else(|| panic!("no struct {name}"));
+            let end = start + wgsl[start..].find("};").expect("closed");
+            wgsl[start..end].to_string()
+        };
+        let vec4s = |name: &str| body(name).lines().filter(|l| l.trim_end().ends_with("vec4<f32>,")).count();
+        assert_eq!(vec4s("ShadowView"), GPU_VIEW, "post.wgsl's ShadowView");
+        assert_eq!(vec4s("LampShadow"), 2, "post.wgsl's LampShadow");
+        let shadows = body("Shadows");
+        assert_eq!(vec4s("Shadows"), 4, "post.wgsl's Shadows head");
+        for field in [
+            format!("lamps: array<LampShadow, {MAX_LIGHTS}>,"),
+            format!("poisson: array<vec4<f32>, {}>,", POISSON.len() / 2),
+            format!("search: array<vec4<f32>, {}>,", SEARCH.len() / 2),
+            format!("noise: array<vec4<f32>, {}>,", NOISE * NOISE / 4),
+        ] {
+            assert!(shadows.contains(&field), "post.wgsl's Shadows lacks `{field}`");
+        }
+        // The filter visits every tap: the centre and the disc, the search's.
+        assert!(wgsl.contains(&format!("i < {}u; i = i + 1u) {{\n        let pair = sh.poisson", POISSON.len())), "the disc's loop");
+        assert!(wgsl.contains(&format!("i < {}u; i = i + 1u) {{\n            let pair = sh.search", SEARCH.len())), "the search's loop");
+        assert!(wgsl.contains(&format!("lit * (1.0 / {}.0)", POISSON.len() + 1)), "the average over the taps");
+
+        let fixed = 4 + 2 * MAX_LIGHTS + POISSON.len() / 2 + SEARCH.len() / 2 + NOISE * NOISE / 4;
+        assert_eq!(shadow::gpu_data(None).len(), fixed + GPU_VIEW, "without a plan: one empty view");
+        let a = boxed([0.0, 0.0, 0.0], [0.6, 0.6, 0.6], 0.4);
+        let floor = vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]];
+        let floor_tris = vec![[0u32, 1, 2], [0, 2, 3]];
+        let one = [IDENTITY];
+        let meshes = [mesh(&a.0, &a.1, &one), mesh(&floor, &floor_tris, &one)];
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let mut m = IDENTITY;
+        m[12..15].copy_from_slice(&[1.0, 2.0, 1.0]);
+        let lights = SceneLights::new(&[
+            SceneLight::placed(LightShape::Distant, [1.0; 3], true, false, 0.53, [0.3, 1.0, 1.0, 1.0], &IDENTITY),
+            SceneLight::placed(LightShape::Sphere, [9.0; 3], true, false, 0.53, [0.3, 1.0, 1.0, 1.0], &m),
+            SceneLight::placed(LightShape::Rect, [9.0; 3], true, false, 0.53, [0.3, 1.0, 1.0, 1.0], &m),
+        ]);
+        let f = Frame { shadows: true, lights, ..frame(64, 48, 1) };
+        let plan = shadow::Plan::new(&f, &meshes).expect("the lights cast");
+        assert_eq!(plan.views.len(), shadow::CASCADES + 6 + 1, "a distant, a sphere and a rect light's views");
+        assert_eq!(shadow::gpu_data(Some(&plan)).len(), fixed + GPU_VIEW * plan.views.len());
+    }
+
+    /// A fixed scene where the shadows are much of the picture, from each
+    /// kind of light: the GPU's shadows change the picture as the CPU's do
+    /// (so the agreement above is not of two unshadowed pictures), blurred
+    /// or not.
+    #[test]
+    fn shadows_of_each_kind_of_light_match_the_cpu() {
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let a = boxed([-0.6, -0.4, 0.0], [0.6, 0.6, 0.6], 0.4);
+        let b = boxed([0.9, -0.7, -0.6], [0.3, 0.3, 0.3], -0.3);
+        let floor = vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]];
+        let floor_tris = vec![[0u32, 1, 2], [0, 2, 3]];
+        let one = [IDENTITY];
+        let meshes = [mesh(&a.0, &a.1, &one), mesh(&b.0, &b.1, &one), mesh(&floor, &floor_tris, &one)];
+        let light = |shape, at: Vec3, facing: Vec3, gain: f32| {
+            let z = math::normalize(math::scale(facing, -1.0));
+            let up = if z[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+            let x = math::normalize(math::cross(up, z));
+            let y = math::cross(z, x);
+            let mut m = IDENTITY;
+            for (r, axis) in [x, y, z, at].iter().enumerate() {
+                for c in 0..3 {
+                    m[r * 4 + c] = axis[c] as f64;
+                }
+            }
+            SceneLights::new(&[SceneLight::placed(shape, [gain; 3], true, false, 0.53, [0.1, 0.4, 0.4, 1.0], &m)])
+        };
+        let cases = [
+            ("distant", light(LightShape::Distant, [0.0; 3], math::normalize([-1.0, -1.5, -0.5]), 3.0)),
+            ("rect", light(LightShape::Rect, [2.0, 2.5, 1.0], math::normalize([-2.0, -2.5, -1.0]), 30.0)),
+            ("disk", light(LightShape::Disk, [-2.0, 2.0, 1.5], math::normalize([2.0, -2.0, -1.5]), 30.0)),
+            ("sphere", light(LightShape::Sphere, [1.5, 1.5, 1.5], [0.0, 0.0, -1.0], 30.0)),
+        ];
+        for (name, lights) in cases {
+            for blur in [false, true] {
+                let mut f = Frame { ao: false, shadows: true, lights, ..frame(160, 120, 4) };
+                if blur {
+                    let (_, view_to_world) = camera();
+                    let mut moved = view_to_world;
+                    moved[12] += 0.05;
+                    f.blur = crate::blur::Blur {
+                        samples: 4,
+                        motion: true,
+                        cameras: [view_to_world, moved, IDENTITY, IDENTITY],
+                        camera_keys: 2,
+                        lens: None,
+                    };
+                }
+                let unshadowed = raster::render(&Frame { shadows: false, ..f }, &meshes);
+                let cpu = raster::render(&f, &meshes);
+                let gpu = render(&f, &meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
+                let (shadowed, _) = differences(&cpu, &unshadowed);
+                let (color, depth) = differences(&cpu, &gpu);
+                eprintln!(
+                    "{name} blur {blur}: shadows change {shadowed:.3} of the picture; cpu vs gpu {color:.4} colour, {depth:.4} depth"
+                );
+                assert!(shadowed > 0.005, "{name}: the shadows change only {shadowed} of the picture");
+                assert!(color <= DIFFERING && depth <= DIFFERING, "{name} blur {blur}: colour {color}, depth {depth}");
+            }
+        }
+    }
+
     /// The largest colour difference, in 8-bit steps, on a scene where every
     /// part of the post pass is busy: it is a tolerance for rounding, not
     /// for a different picture.
@@ -2798,26 +3576,11 @@ mod tests {
             // CPU's first layer but along edges.
             let off = id_disagreements(&cpu, &gpu, &meshes);
             prop_assert!(off <= (w * h) / 50 + 2, "{} of {} pixels name something else", off, w * h);
-            let (color, depth) = if alpha {
-                differences_within(&cpu, &gpu, 1.0 / crate::blur::layers(&f, &meshes) as f32)
-            } else {
-                differences(&cpu, &gpu)
-            };
-            // The boxes turn about y only, so their sides stay exactly
-            // upright on screen: when a side lands on a sample at one moment
-            // of the shutter, the two may decide it differently all the way
-            // down a column (seed 924a: 14 pixels, each one layer off). So a
-            // pixel no more than one layer's share off in every channel is
-            // such a decision, and two whole columns of them are allowed;
-            // anything further off is held to [`DIFFERING`].
+            // Upright box sides decided differently down a column are
+            // allowed two columns' worth (differences_but_columns); anything
+            // further off is held to [`DIFFERING`].
             let share = 1.0 / crate::blur::layers(&f, &meshes) as f32 + 1e-4;
-            // (Counted as the comparison counts them: over grey when transparent.)
-            let over = |p: &[f32; 4], c: usize| if alpha { p[c] + (1.0 - p[3]) * 0.5 } else { p[c] };
-            let decided = cpu.color.iter().zip(&gpu.color)
-                .filter(|(a, b)| (0..3).any(|c| (encode(over(a, c)) - encode(over(b, c))).abs() > STEPS)
-                                 && (0..4).all(|c| (a[c] - b[c]).abs() <= share))
-                .count();
-            let color = color - decided.min(2 * h) as f32 / (w * h) as f32;
+            let (color, depth) = differences_but_columns(&cpu, &gpu, alpha, share, h);
             prop_assert!(color <= DIFFERING && depth <= DIFFERING, "color {color}, depth {depth}");
             if cached {
                 // Drawn again from the card: the same picture.
@@ -2874,18 +3637,10 @@ mod tests {
                 .map_err(|e| TestCaseError::fail(format!("GPU failed: {e}")))?;
             let off = id_disagreements(&cpu, &gpu, &meshes);
             prop_assert!(off <= (w * h) / 50 + 2, "{} of {} pixels name something else", off, w * h);
-            let layers = crate::blur::layers(&f, &meshes);
-            let (color, depth) = if alpha { differences_within(&cpu, &gpu, 1.0 / layers as f32) } else { differences(&cpu, &gpu) };
             // As the_gpu_blurs_as_the_cpu_does: upright box sides decided
-            // differently down a column, a layer's share off, are allowed
-            // two columns' worth.
-            let share = 1.0 / layers as f32 + 1e-4;
-            let over = |p: &[f32; 4], c: usize| if alpha { p[c] + (1.0 - p[3]) * 0.5 } else { p[c] };
-            let decided = cpu.color.iter().zip(&gpu.color)
-                .filter(|(a, b)| (0..3).any(|c| (encode(over(a, c)) - encode(over(b, c))).abs() > STEPS)
-                                 && (0..4).all(|c| (a[c] - b[c]).abs() <= share))
-                .count();
-            let color = color - decided.min(2 * h) as f32 / (w * h) as f32;
+            // differently down a column are allowed two columns' worth.
+            let share = 1.0 / crate::blur::layers(&f, &meshes) as f32 + 1e-4;
+            let (color, depth) = differences_but_columns(&cpu, &gpu, alpha, share, h);
             prop_assert!(color <= DIFFERING && depth <= DIFFERING, "color {color}, depth {depth}");
         }
     }

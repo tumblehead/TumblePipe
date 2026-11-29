@@ -5,6 +5,70 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.135.0
+
+### Playblast look: a required `ao` key
+
+A playblast look (`specs.playblast.valid_look`) now carries `ao`, a bool:
+TumbleView's ambient occlusion, on in `DEFAULT_LOOK` and in Farm Submit
+(**Occlusion**, entity property `playblast.ao`). A look built by hand
+without it is refused, as one missing any other key is; add `'ao': True`
+for the picture it drew before. `apps.viewport_renderer.viewport_env`
+takes `ao=` (default on) and sets `TH_PLAYBLAST_AO` to `1` or `0`; the
+delegate now reads that variable as the other switches are (`1`, `true`
+or `on` is on, another value off, unset on), where any value but `0`,
+`false` or `off` used to be on.
+
+### Playblast look: a required `shadows` key
+
+A playblast look now also carries `shadows`, a bool: whether the scene's
+lights cast shadows in TumbleView, on in `DEFAULT_LOOK` and in Farm
+Submit (**Shadows**, entity property `playblast.shadows`). A look built
+by hand without it is refused; add `'shadows': True`.
+`apps.viewport_renderer.viewport_env` takes `shadows=` (default on) and
+sets `TH_PLAYBLAST_SHADOWS` to `1` or `0`, which the delegate reads as
+it reads `TH_PLAYBLAST_AO` (with `th:shadows` on the render settings
+first).
+
+### TumbleView: a Blinn highlight from every light
+
+Every light now adds a highlight where it lights the surface
+(`composite::SPECULAR` 0.5, `SHININESS` 32), in its own colour; before,
+one light gave a faint one (0.05). Lit and clay frames are brighter where
+a surface faces between a light and the camera, so a comparison against
+an older playblast differs there. `lights::SCENE_SPECULAR` and the
+`Lighting` fields `shine`, `specular` and `tinted` are gone.
+
+### TumbleView: a material's own highlight
+
+A surface whose material is a UsdPreviewSurface, MaterialX
+standard_surface or OpenPBR now shines by that material's reflectance and
+roughness instead of the fixed highlight: a default UsdPreviewSurface's
+peaks at 0.16 over its colour, not 0.5, and a matte one has none, so lit
+playblasts of such surfaces are darker in the highlights than those of
+the release before (and closer to Karma's). Display colour alone, other
+materials and clay shading keep the fixed highlight. In the delegate
+core's C ABI, `ThMeshView` gains `highlight`, `specular` and `roughness`
+(168 bytes, was 152); a caller of `th_render_scene` that builds views
+zeroed (`ThMeshView{}`, or Rust's `..` from a zeroed one) draws as
+before.
+
+### TumbleView: occlusion from radiance cascades
+
+A playblast look has an optional `ao_method`: `screen` (screen-space
+ambient occlusion, the default) or `cascades` (a GPU probe gather,
+radiance cascades). Looks, entity settings and jobs from before it have
+none and play as `screen`, so nothing needs migrating. Farm Submit's
+playblast has an **Occlusion method** setting (`playblast.ao_method`), and
+the LOP and SOP th::playblast nodes an **Occlusion Method** menu (parm
+`ao_method`, after Ambient Occlusion, disabled while it is off). The
+delegate reads it as `th:aoMethod` / `TH_PLAYBLAST_AO_METHOD`. Radiance
+cascades are drawn on the GPU only: CPU renders (the farm's, unless a
+worker has `TH_PLAYBLAST_GPU=1`, and the LOP's own husk render) draw
+screen-space occlusion instead, so in a session only the Live playblast
+shows them. In the delegate core's C ABI, `ThFrame::ao` = 2 asks for them
+(0 none, 1 screen-space as before; size unchanged).
+
 ## v1.132.0
 
 ### Playblast delegate: one C entry draws a frame

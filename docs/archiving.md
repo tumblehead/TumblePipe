@@ -202,9 +202,12 @@ shows, per category, what would go and what stays, each with its reason,
 and a coloured bar of each category's share of the space freed. Untick a
 category to leave it out. Nothing is deleted until you press **Purge** and
 confirm; changing a rule after a scan asks for a new scan first. A running
-purge can be paused, resumed or stopped: it stops between items, what went
-stays gone, and the window scans again to show what is left. Everything
-removed is written to `export/other/logs/cleanup-<date>.log`.
+purge can be paused, resumed or stopped: it stops between items and what
+went stays gone. When a purge ends, finished or stopped, the window says what
+it did at the top (how much it freed, or which items could not be purged)
+and scans again underneath to show what is left; that notice stays until you
+dismiss it or press Scan. Everything removed is written to
+`export/other/logs/cleanup-<date>.log`.
 
 Everything the cleanup removes is made by a workfile: an export, render or
 cache is exported, rendered or cached again from it, a farm job folder is

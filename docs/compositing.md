@@ -628,6 +628,13 @@ licence for it as for Karma (a worker that has none fails "No licenses could
 be found"), and HideAndReek/010's 6.8 million triangles draw in about 0.34 s a frame
 at 1280 × 720 with eight samples a pixel, the post pass below included. It
 ignores Light, Samples and Materials.
+Colours follow the project's OCIO config as Karma's do: they are drawn in
+its scene_linear space (ACEScg in a TumblePipe project), a texture is read
+from the colour space the config's file rules give its file (or its own
+colour space, or `raw`), and a light's colour temperature tints it in that
+space too. Earlier releases read an sRGB texture as plain Rec.709, so under
+a project's config playblasts and the viewer came out redder and more
+saturated than a Karma render.
 It draws meshes, basis curves (camera-facing ribbons of their width, at
 least a pixel across, so curves with no width show as lines) and points
 (dots at least two pixels across); volumes are left out, and husk does
@@ -644,9 +651,18 @@ corneas and a window's glass are clear. One opacity per mesh: a varying
 `displayOpacity` is drawn at its mean, and an opacity wired to a texture
 is not read (the surface stays opaque). Details in [Development →
 hdThPlayblast: see-through surfaces](development.md#hdthplayblast-see-through-surfaces).
+Lit, a surface shines as its material says: a UsdPreviewSurface, MaterialX
+standard surface or OpenPBR material's specular and roughness (or their
+defaults, a soft 4% reflection for a plain UsdPreviewSurface) make its
+highlight, so a matte material has none and a rough one a broad, faint
+one, as in Karma. A surface with only a display colour, another kind of
+material, and clay shading keep TumbleView's fixed highlight, brighter
+than most materials'; a metal keeps its base colour as its diffuse colour,
+so it reads lighter than in Karma. Details in [Development →
+hdThPlayblast: material highlights](development.md#hdthplayblast-material-highlights).
 Materials bound to some of a mesh's faces (GeomSubsets: a character's eyes,
 teeth and skin in one mesh) show as in the viewport, each face its own
-material's colour, texture and opacity, the rest the mesh's material, with
+material's colour, texture, opacity and highlight, the rest the mesh's material, with
 no seam in the shading where they meet; see [Development → hdThPlayblast:
 materials on faces](development.md#hdthplayblast-materials-on-faces-geomsubsets).
 
@@ -676,7 +692,16 @@ units, assuming metres. The occlusion is worked out for every sample, not
 once per pixel, so it is anti-aliased with the rest of the picture: a chair
 leg's contact shadow does not spill onto the wall behind it, and creases
 and frame edges do not crawl as the camera moves. A tier fades in as it
-grows past a pixel on screen. Then it shades as the dialog's **Shading** says:
+grows past a pixel on screen. On the GPU the occlusion can instead come
+from radiance cascades (**Occlusion method**: Radiance cascades): probes a
+few pixels apart look out over their hemisphere up to 2.4 m, so a corner, a
+floor under furniture and the gap between stacked boxes darken broadly, as
+in a Karma render, where the screen-space tiers darken creases and edges.
+It costs less than the screen-space occlusion. The CPU, which the farm and
+husk use unless told otherwise (`TH_PLAYBLAST_GPU=1`, below), draws the
+screen-space occlusion whatever the setting. Details in [Development → hdThPlayblast: radiance cascade
+occlusion](development.md#hdthplayblast-radiance-cascade-occlusion).
+Then it shades as the dialog's **Shading** says:
 
 | Shading | Look |
 |---|---|
@@ -685,14 +710,18 @@ grows past a pixel on screen. Then it shades as the dialog's **Shading** says:
 | `albedo` | the scene's colours, unlit |
 | `occlusion` | white, darkened only by the ambient occlusion |
 
-Every option has the occlusion. The scene's lights light it as Houdini's
+Every option has the occlusion while `th:ao` is on (the default; the
+`occlusion` shading always does). The scene's lights light it as Houdini's
 GL viewport does with scene lighting: distant, sphere, rect, disk and
 cylinder lights by their intensity, exposure, colour, colour temperature
 and normalize (sphere, rect, disk and cylinder lights as points at their
 centre, falling off with the square of the distance; rect and disk lights
 only on the side they face), dome lights as an even ambient (their
-textures ignored), and as bright as Karma renders them. There are no
-shadows, light linking, light filters or shaping. Houdini's own default
+textures ignored), and as bright as Karma renders them. The scene's lights
+cast shadows (`th:shadows`, below); a light whose `shadow:enable` is off,
+or a prim whose `karma:object:rendervisibility` leaves out `shadow`, casts
+none, and neither do the camera lights. There is no light linking, light
+filters or shaping. Houdini's own default
 headlight (the one husk adds to a scene without lights) does not count.
 Outside the farm (husk by hand), the stage's RenderSettings can
 set `th:shading` (`lit`, `clay`, `albedo`, `occlusion`), `th:lighting`
@@ -703,15 +732,23 @@ faces left out, whatever Hydra asks or the mesh's `doubleSided`),
 `th:transparency` (`on`, the default: a see-through material or
 `displayOpacity` blends over what is behind it; or `off`: every mesh drawn
 opaque, whatever its opacity), `th:ao`
-(bool) and
+(bool, on by default; the `occlusion` shading always draws it),
+`th:aoMethod` (`screen`, the default, or `cascades`: where the occlusion
+comes from, cascades on the GPU only), `th:shadows` (bool, on by default:
+the scene lights' shadows) and
 `th:samples` (samples a pixel: 1, 2, 4, 8 or 16, 1 for no anti-aliasing);
 unset, the delegate reads `TH_PLAYBLAST_SHADING`, `TH_PLAYBLAST_LIGHTING`,
 `TH_PLAYBLAST_CULL`, `TH_PLAYBLAST_TRANSPARENCY`, `TH_PLAYBLAST_AO`
-(`0`/`off` turns the occlusion off) and `TH_PLAYBLAST_SAMPLES`; the farm
-worker passes the dialog's shading, lighting, culling and transparency
-that way (the playblast's **Shading**, **Lighting**, **Culling** and
-**Transparency**, and the th::playblast nodes' **Shading**, **Lighting**,
-**Backface Culling** and **Transparency**)
+(`1`/`on` draws the occlusion, any other value turns it off),
+`TH_PLAYBLAST_AO_METHOD` (`screen` or `cascades`),
+`TH_PLAYBLAST_SHADOWS` (the same: `1`/`on` casts them) and
+`TH_PLAYBLAST_SAMPLES`; the farm worker passes the dialog's shading,
+lighting, culling, transparency, occlusion, occlusion method and shadows
+that way (the playblast's **Shading**, **Lighting**, **Culling**,
+**Transparency**, **Occlusion**, **Occlusion method** and **Shadows**, and
+the th::playblast nodes' **Shading**, **Lighting**, **Backface Culling**,
+**Transparency**, **Ambient Occlusion**, **Occlusion Method** and
+**Shadows**)
 and leaves the samples at the default, eight. On HideAndReek/010 one sample a pixel takes about 0.14 s a frame,
 four 0.27 s, eight 0.34 s and sixteen 0.56 s.
 
@@ -770,11 +807,18 @@ tool's default **Set Pivot** tumble orbits the point under the mouse, as with
 Storm. Guides and proxies show by default, as the viewer's other GL
 renderers do.
 
-The settings above (`th:shading`, `th:lighting`, `th:cull`, `th:transparency`, `th:samples`, `th:ao`, the blurs) apply
+The settings above (`th:shading`, `th:lighting`, `th:cull`, `th:transparency`, `th:samples`, `th:ao`, `th:shadows`, the blurs) apply
 there too, read again for every frame. `th:interactive` (bool, or
 `TH_PLAYBLAST_INTERACTIVE`) turns the background drawing on or off; unset,
 it is on in Houdini's viewer and off elsewhere, so husk and the farm render
 every frame to the end as before. `th:alpha` defaults to on with it.
+The viewer's **Display Options → Render** tab lists TumbleView's settings
+(Shading, Headlight Only, Ambient Occlusion, Radiance Cascades Occlusion
+(GPU), Shadows, See-Through Surfaces,
+Cull Back Faces, Samples per Pixel, Motion Blur, Depth of Field, Blur
+Samples, Transparent Background, Draw on the GPU). Each starts at what the
+viewer draws without it, a `TH_PLAYBLAST_*` variable included when one is
+set, and **Revert to Renderer Defaults** goes back to that.
 
 ### Motion blur and depth of field
 

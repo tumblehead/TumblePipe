@@ -736,5 +736,8 @@ pub fn mesh<'a>(made: &'a Made, close: Option<&'a [Vec3]>, base_color: Vec3) -> 
         // not read (see-through surfaces are meshes' for now).
         opacity: 1.0,
         cull: crate::raster::Cull::Nothing,
+        // The view's no_shadow is applied by the caller (ffi).
+        casts_shadows: true,
+        highlight: crate::composite::Highlight::RIG,
     }
 }

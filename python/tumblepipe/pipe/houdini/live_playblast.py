@@ -292,7 +292,8 @@ def start(native) -> live.LiveRun | None:
     )
     env = tumbleview.husk_env(plan.fps, tumbleview.Look(
         gpu=True, lighting=plan.lighting, cull=plan.cull,
-        transparency=plan.transparency))
+        transparency=plan.transparency, ao=plan.ao, ao_method=plan.ao_method,
+        shadows=plan.shadows))
     info = live_info(plan, get_user_name(), hou.hipFile.path())
     try:
         run = live.start(folder, command, env, order, info,

@@ -22,9 +22,10 @@ class Plan:
     camera, the shot's own frames, its fps and resolution, and how far a
     shared-timeline Multi moves the shot in this session (``time_offset``:
     the animation is cached on the moved frames, ``cache_range``, and
-    rendered on the shot's own), and TumbleView's ``lighting``, ``cull``
-    and ``transparency`` (the node's Lighting, Backface Culling and
-    Transparency)."""
+    rendered on the shot's own), and TumbleView's ``lighting``, ``cull``,
+    ``transparency``, ``ao``, ``ao_method`` and ``shadows`` (the node's
+    Lighting, Backface Culling, Transparency, Ambient Occlusion, Occlusion
+    Method and Shadows)."""
     entity_uri: Uri
     department_name: str
     camera_path: str
@@ -35,6 +36,9 @@ class Plan:
     lighting: str = 'scene'
     cull: str = 'off'
     transparency: str = 'on'
+    ao: bool = True
+    ao_method: str = 'screen'
+    shadows: bool = True
 
     @property
     def cache_range(self) -> BlockRange:
@@ -129,7 +133,9 @@ class Playblast(PlayblastNodeMixin, TimeOffsetNode, EntityNode):
                 tumbleview.render(
                     cache_path, jpg_path, camera_path, list(render_range), fps, res,
                     look=tumbleview.Look(lighting=plan.lighting, cull=plan.cull,
-                                         transparency=plan.transparency),
+                                         transparency=plan.transparency,
+                                         ao=plan.ao, ao_method=plan.ao_method,
+                                         shadows=plan.shadows),
                     time_offset=plan.time_offset,
                 )
             except tumbleview.TumbleViewError as error:

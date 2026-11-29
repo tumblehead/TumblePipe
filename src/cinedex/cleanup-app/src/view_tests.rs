@@ -1243,6 +1243,14 @@ fn a_purge_that_went_is_a_success_notice() {
     let plan = window.purge_plan().unwrap();
     let results = core::apply(&plan, &log);
     let _ = window.update(Message::Purged(plan, Arc::new(results), log.clone()));
+    // The scan that follows is on screen under the notice, not instead of
+    // it: the purge's result shows at once, not after the scan.
+    window.scan_started = Instant::now().checked_sub(SHOW_DELAY);
+    assert!(window.showing_scan(), "the scan that follows");
+    let frame = Screen::new(WIDE).frame(&window);
+    let during = find_start(&frame, "Purged 1 item, freed 4 B.").expect("the notice while the scan runs");
+    let indexing = find(&frame, INDEXING).expect("the scan block");
+    assert!(during.bounds.y < indexing.bounds.y, "above the scan");
     run_scan(&mut window);
     let frame = Screen::new(WIDE).frame(&window);
     let words = find_start(&frame, "Purged 1 item, freed 4 B.").expect("the success notice");
@@ -1258,6 +1266,62 @@ fn a_purge_that_went_is_a_success_notice() {
     assert!(frame.texts.iter().any(|t| t.content.contains(&log.display().to_string())), "Show details names the log");
     let _ = window.update(Message::DismissPurged);
     assert!(find_start(&Screen::new(WIDE).frame(&window), "Purged 1 item").is_none(), "dismissed");
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+    /// Whatever a purge ends with (purged, stopped part way, or items that
+    /// could not be purged), the window says so at once: its notice is drawn
+    /// above the scan that follows the purge, and is still there when that
+    /// scan ends. Exactly one outcome shows, and a partial result is never
+    /// the success (David, desktop__bugs 2026-11-28: the follow-up scan hid
+    /// "Purged N items" until it ended or was cancelled).
+    #[test]
+    fn a_purge_outcome_shows_over_the_scan_that_follows(
+        drawn in proptest::collection::vec((0usize..40, 0u64..1 << 30, 0usize..3), 0..6),
+        stopped in proptest::prelude::any::<bool>(),
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let project = project(home.path());
+        let mut window = scanned(&project);
+        let log = home.path().join("purge.log");
+        let results: Vec<(String, Outcome)> = drawn
+            .iter()
+            .enumerate()
+            .map(|(at, (count, bytes, errors))| {
+                let key = CATEGORY_KEYS[at % CATEGORY_KEYS.len()].to_string();
+                (key, (*count, *bytes, (0..*errors).map(|e| format!("item {e}: access denied")).collect()))
+            })
+            .collect();
+        let chosen: usize = drawn.iter().map(|(count, _, errors)| count + errors).sum();
+        let had_errors = drawn.iter().any(|(_, _, errors)| *errors > 0);
+        window.purged(&results, &log, stopped.then_some(chosen));
+        let _ = window.scan();
+
+        // Exactly one outcome, and a partial result is the failure.
+        proptest::prop_assert_eq!(window.purged.is_some(), !had_errors);
+        proptest::prop_assert_eq!(window.failure.is_some(), had_errors);
+        let words = match (&window.purged, &window.failure) {
+            (Some(done), None) => done.text.clone(),
+            (None, Some(failure)) => failure.title.clone(),
+            _ => unreachable!(),
+        };
+        let start: String = words.chars().take(16).collect();
+
+        window.scan_started = Instant::now().checked_sub(SHOW_DELAY);
+        proptest::prop_assert!(window.showing_scan(), "the scan that follows");
+        let frame = Screen::new(WIDE).frame(&window);
+        let during = find_start(&frame, &start);
+        proptest::prop_assert!(during.is_some(), "{words:?} drawn while the scan runs");
+        let indexing = find(&frame, INDEXING);
+        proptest::prop_assert!(indexing.is_some(), "the scan block");
+        proptest::prop_assert!(during.unwrap().bounds.y < indexing.unwrap().bounds.y, "above the scan");
+
+        run_scan(&mut window);
+        let frame = Screen::new(WIDE).frame(&window);
+        proptest::prop_assert!(find_start(&frame, &start).is_some(), "{words:?} still drawn after the scan");
+    }
 }
 
 /// A project with nothing to purge shows the empty state, which says why

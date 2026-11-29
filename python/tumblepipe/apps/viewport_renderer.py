@@ -12,7 +12,9 @@ from tumblepipe.api import path_str
 # viewport_env rather than by the farm env (farm.env.get_base_env), which is
 # built on the submitting machine. It rasterises on the CPU with the viewport's look --
 # display colours and textures, shaded as the look's 'shading' says, with
-# ambient occlusion. husk still checks a licence out for it, Houdini
+# ambient occlusion and the scene lights' shadows unless the look's 'ao'
+# and 'shadows' turn them off (the occlusion screen-space on the CPU,
+# whatever the look's 'ao_method' asks: radiance cascades are GPU only). husk still checks a licence out for it, Houdini
 # Engine/Core/FX first unless told otherwise: the farm worker asks for the
 # Karma Renderer licence (workers.playblast.LICENCE_ARGS). HideAndReek/010 (6.8M triangles) renders in
 # ~0.34 s a frame at 1280x720 and eight samples a pixel; with husk updating
@@ -39,7 +41,9 @@ def viewport_args() -> list[str]:
 def viewport_env(env: dict, pipeline_path: Path, houdini_major: int,
                  shading: str = 'lit', blur: tuple[bool, bool, int] = (False, False, 16),
                  fps: int = 24, alpha: bool = False, lighting: str = 'scene',
-                 cull: str = 'off', transparency: str = 'on') -> dict:
+                 cull: str = 'off', transparency: str = 'on',
+                 ao: bool = True, shadows: bool = True,
+                 ao_method: str = 'screen') -> dict:
     """``env`` with the viewport delegate registered for USD, ahead of the
     resolver, and told how to shade (``specs.playblast.PLAYBLAST_SHADINGS``)
     and blur (a look's ``motion_blur``, ``dof`` and ``blur_samples``)
@@ -47,7 +51,11 @@ def viewport_env(env: dict, pipeline_path: Path, houdini_major: int,
     ``specs.playblast.PLAYBLAST_LIGHTINGS``), which faces it culls
     (``cull``, ``specs.playblast.PLAYBLAST_CULLS``), whether see-through
     surfaces show what is behind them (``transparency``,
-    ``specs.playblast.PLAYBLAST_TRANSPARENCIES``), and whether to leave the background
+    ``specs.playblast.PLAYBLAST_TRANSPARENCIES``), whether it darkens
+    creases and contact with ambient occlusion (``ao``) and from what
+    (``ao_method``, ``specs.playblast.PLAYBLAST_AO_METHODS``: screen space,
+    or radiance cascades on the GPU, screen space on the CPU), whether the
+    scene's lights cast shadows (``shadows``), and whether to leave the background
     transparent (``alpha``): no grey backdrop, the colour premultiplied by
     coverage and alpha the coverage. husk writes that to an EXR as it is,
     premultiplied linear; to a PNG as straight alpha in display space (the
@@ -74,6 +82,9 @@ def viewport_env(env: dict, pipeline_path: Path, houdini_major: int,
         'TH_PLAYBLAST_LIGHTING': lighting,
         'TH_PLAYBLAST_CULL': cull,
         'TH_PLAYBLAST_TRANSPARENCY': transparency,
+        'TH_PLAYBLAST_AO': '1' if ao else '0',
+        'TH_PLAYBLAST_AO_METHOD': ao_method,
+        'TH_PLAYBLAST_SHADOWS': '1' if shadows else '0',
         'TH_PLAYBLAST_MOTION_BLUR': '1' if motion_blur else '0',
         'TH_PLAYBLAST_DOF': '1' if dof else '0',
         'TH_PLAYBLAST_BLUR_SAMPLES': str(blur_samples),

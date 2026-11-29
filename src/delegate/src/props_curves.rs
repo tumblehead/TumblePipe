@@ -24,6 +24,8 @@ fn frame(width: usize, height: usize, samples: usize) -> Frame {
         samples,
         shading: Shading::Lit,
         ao: false,
+        ao_cascades: false,
+        shadows: false,
         blur: Blur::OFF,
         alpha: false,
         lights: crate::lights::SceneLights::NONE,
@@ -415,6 +417,7 @@ fn curves_view(kind: u32, points: &[Vec3], counts: &[i32], transforms: &[Mat4]) 
         points_close: std::ptr::null(),
         transform_keys: std::ptr::null(),
         transform_key_count: 0,
+        no_shadow: 0,
     }
 }
 

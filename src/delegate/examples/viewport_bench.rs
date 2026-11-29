@@ -254,6 +254,10 @@ fn main() {
             transform_key_count: 0,
             transparency: 0.0,
             cull: 0,
+            no_shadow: 0,
+            highlight: 0,
+            specular: 0.0,
+            roughness: 0.0,
         })
         .collect();
     let tris: usize = meshes.iter().map(|m| m.triangles.len() / 3).sum();

@@ -252,6 +252,31 @@ def main(
         shutil.rmtree(frames_dir, ignore_errors=True)
 
 
+def look_env(env: dict, look: dict, fps: int) -> dict:
+    """The environment husk renders ``look`` in: for the viewport renderer,
+    ``env`` with the delegate registered and told the look's shading,
+    lighting, culling, transparency, occlusion (and its method, 'screen'
+    for a look without one), shadows and blurs (``viewport_env``), each
+    printed for the job's log; for Karma, ``env`` as it is (its look goes on
+    husk's command line, ``xpu_args``)."""
+    if look['renderer'] != 'viewport':
+        return env
+    houdini_major = int(env[HOUDINI_VERSION_ENV].split('.')[0])
+    blur = (look['motion_blur'], look['dof'], look['blur_samples'])
+    print(f"Shading: {look['shading']}")
+    print(f"Lighting: {look['lighting']}")
+    print(f"Culling: {look['cull']}")
+    print(f"Transparency: {look['transparency']}")
+    ao_method = playblast_spec.look_ao_method(look)
+    print(f"Ambient occlusion: {'on' if look['ao'] else 'off'} ({ao_method})")
+    print(f"Shadows: {'on' if look['shadows'] else 'off'}")
+    print('Blur: motion {}, depth of field {}, {} samples'.format(*blur))
+    return viewport_env(env, Path(api.PIPELINE_PATH), houdini_major, look['shading'],
+                        blur, fps, lighting=look['lighting'], cull=look['cull'],
+                        transparency=look['transparency'], ao=look['ao'],
+                        shadows=look['shadows'], ao_method=ao_method)
+
+
 def _playblast(
     render_range: BlockRange,
     fps: int,
@@ -305,23 +330,8 @@ def _playblast(
         # "No licenses could be found" while Karma licences sit free.
         headline('Rendering playblast frames')
         width, height = resolution
-        renderer = look['renderer']
-        print(f'Renderer: {renderer}')
-        if renderer == 'viewport':
-            houdini_major = int(env[HOUDINI_VERSION_ENV].split('.')[0])
-            shading = look['shading']
-            blur = (look['motion_blur'], look['dof'], look['blur_samples'])
-            lighting = look['lighting']
-            cull = look['cull']
-            transparency = look['transparency']
-            print(f'Shading: {shading}')
-            print(f'Lighting: {lighting}')
-            print(f'Culling: {cull}')
-            print(f'Transparency: {transparency}')
-            print('Blur: motion {}, depth of field {}, {} samples'.format(*blur))
-            env = viewport_env(env, Path(api.PIPELINE_PATH), houdini_major, shading,
-                               blur, fps, lighting=lighting, cull=cull,
-                               transparency=transparency)
+        print(f"Renderer: {look['renderer']}")
+        env = look_env(env, look, fps)
         renderer_args = husk_renderer_args(look)
         # husk can exit 0 having written nothing ("All AOVs bypassed"), and
         # non-zero having written part of the range: render_problem checks

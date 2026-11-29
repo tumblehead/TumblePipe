@@ -668,6 +668,12 @@ XPU_TIP = (
     'images, so high CPU use during a GPU render is normal. Farm and local '
     'renders always use XPU.'
 )
+
+AO_METHOD_TIP = (
+    'Radiance cascades are drawn on the GPU only. A worker rendering '
+    'TumbleView on the CPU (the default; TH_PLAYBLAST_GPU=1 puts it on '
+    'the GPU) draws screen-space occlusion.'
+)
 _HYTHON = {'publish', 'export', 'stage', 'collapse', 'build'}
 _PYTHON = {'notify', 'sync', 'slapcomp'}
 
@@ -705,6 +711,18 @@ def renderer_details(kind: str, context: dict | None) -> list[Detail]:
             if look.get('transparency'):
                 result.append(
                     Detail('Transparency', str(look['transparency'])))
+            if isinstance(look.get('ao'), bool):
+                result.append(
+                    Detail('Occlusion', 'on' if look['ao'] else 'off'))
+            if look.get('ao_method') and look.get('ao') is not False:
+                # Radiance cascades are GPU only: this CPU render draws
+                # screen-space occlusion in their place.
+                result.append(Detail(
+                    'Occlusion method', str(look['ao_method']),
+                    AO_METHOD_TIP if look['ao_method'] == 'cascades' else ''))
+            if isinstance(look.get('shadows'), bool):
+                result.append(
+                    Detail('Shadows', 'on' if look['shadows'] else 'off'))
         else:
             result = [
                 Detail('Renderer', 'Karma preview (husk)'),

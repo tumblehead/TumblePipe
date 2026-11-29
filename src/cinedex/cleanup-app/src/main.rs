@@ -923,18 +923,50 @@ impl Window {
         container(bars::Stacked::new(segments)).border_radius(t.radius.sm).width(Length::Fill).into()
     }
 
+    /// What the last purge did, its log behind Show details.
+    fn purged_notice(&self) -> Option<Element<Message>> {
+        let done = self.purged.as_ref()?;
+        let open = done.open;
+        let words = if open { format!("{}\n{}", done.text, done.log) } else { done.text.clone() };
+        Some(
+            notice(done.tone, words)
+                .link(Id::new("purged details"), if open { "Hide details" } else { "Show details" }, move || Message::ShowPurged(!open))
+                .on_dismiss(Id::new("purged dismiss"), || Message::DismissPurged)
+                .into(),
+        )
+    }
+
+    /// What could not be purged, the errors behind Show details. Only a
+    /// purge sets it.
+    fn failure_notice(&self) -> Option<Element<Message>> {
+        let failure = self.failure.as_ref()?;
+        let mut words = failure.text.clone();
+        if failure.open {
+            for line in &failure.details {
+                words.push('\n');
+                words.push_str(line);
+            }
+        }
+        let open = failure.open;
+        Some(
+            notice(NoticeTone::Danger, words)
+                .title(failure.title.clone())
+                .link(Id::new("failure details"), if open { "Hide details" } else { "Show details" }, move || Message::ShowFailure(!open))
+                .on_dismiss(Id::new("failure dismiss"), || Message::DismissFailure)
+                .into(),
+        )
+    }
+
+    /// The last purge's outcome, whichever it was: the success (or stop)
+    /// notice, or what could not be purged. Shown above the scan that
+    /// follows a purge as well as after it.
+    fn purge_outcome(&self) -> Vec<Element<Message>> {
+        self.purged_notice().into_iter().chain(self.failure_notice()).collect()
+    }
+
     fn notices(&self) -> Vec<Element<Message>> {
         let mut out: Vec<Element<Message>> = Vec::new();
-        if let Some(done) = &self.purged {
-            let open = done.open;
-            let words = if open { format!("{}\n{}", done.text, done.log) } else { done.text.clone() };
-            out.push(
-                notice(done.tone, words)
-                    .link(Id::new("purged details"), if open { "Hide details" } else { "Show details" }, move || Message::ShowPurged(!open))
-                    .on_dismiss(Id::new("purged dismiss"), || Message::DismissPurged)
-                    .into(),
-            );
-        }
+        out.extend(self.purged_notice());
         if self.stale && self.view.is_some() {
             out.push(
                 notice(NoticeTone::Warning, STALE_TEXT)
@@ -943,25 +975,7 @@ impl Window {
                     .into(),
             );
         }
-        if let Some(failure) = &self.failure {
-            let mut words = failure.text.clone();
-            if failure.open {
-                for line in &failure.details {
-                    words.push('\n');
-                    words.push_str(line);
-                }
-            }
-            let open = failure.open;
-            out.push(
-                notice(NoticeTone::Danger, words)
-                    .title(failure.title.clone())
-                    .link(Id::new("failure details"), if open { "Hide details" } else { "Show details" }, move || {
-                        Message::ShowFailure(!open)
-                    })
-                    .on_dismiss(Id::new("failure dismiss"), || Message::DismissFailure)
-                    .into(),
-            );
-        }
+        out.extend(self.failure_notice());
         if let Some(error) = &self.scan_error {
             out.push(
                 notice(NoticeTone::Danger, format!("{error}. Check the project folder and the rules, then scan again."))
@@ -1210,8 +1224,14 @@ impl Window {
             .height(Length::Fill);
         let scanning = self.showing_scan() || self.purging();
         if scanning {
-            // The scan's or the purge's block alone: no headline, no
-            // notices.
+            // The scan's or the purge's block: no headline, and no notice
+            // but what the purge just did (freed, stopped, or could not
+            // purge), so the scan that follows a purge stays under it.
+            if !self.purging() {
+                for shown in self.purge_outcome() {
+                    side = side.push(shown);
+                }
+            }
         } else if let Some(view) = self.view.as_ref().filter(|v| v.to_delete() > 0) {
             let size = format!("{} can be freed", human(self.size()));
             let count = format!("{} of {}", thousands(self.count()), overview::plural(view.found(), "item"));

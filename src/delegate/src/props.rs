@@ -24,6 +24,8 @@ fn frame(width: usize, height: usize, samples: usize) -> Frame {
         samples,
         shading: Shading::Lit,
         ao: true,
+        ao_cascades: false,
+        shadows: false,
         blur: Blur::OFF,
         alpha: false,
         lights: crate::lights::SceneLights::NONE,
@@ -81,6 +83,8 @@ fn plain<'a>(points: &'a [Vec3], triangles: &'a [[u32; 3]], transforms: &'a [Mat
         transform_keys: &[],
         opacity: 1.0,
         cull: crate::raster::Cull::Nothing,
+        casts_shadows: true,
+        highlight: crate::composite::Highlight::RIG,
     }
 }
 
@@ -301,7 +305,7 @@ proptest! {
             points_close: std::ptr::null(),
             transform_keys: std::ptr::null(),
             transform_key_count: 0,
-            transparency: 0.0, cull: 0,
+            transparency: 0.0, cull: 0, no_shadow: 0, highlight: 0, specular: 0.0, roughness: 0.0,
         };
         let draw = |v: ThMeshView| {
             let mut color = vec![0.0f32; 24 * 16 * 4];
@@ -1019,6 +1023,10 @@ fn the_abi_carries_motion_and_the_lens() {
             transform_key_count: if with_keys { 2 } else { 0 },
             transparency: 0.0,
             cull: 0,
+            no_shadow: 0,
+            highlight: 0,
+            specular: 0.0,
+            roughness: 0.0,
         };
         let mut color = vec![0.0f32; 32 * 24 * 4];
         // SAFETY: views of live values and buffers sized for the frame.
@@ -2831,17 +2839,30 @@ fn some_lights() -> impl Strategy<Value = Vec<SceneLight>> {
     })
 }
 
-/// The fixed rig's lighting as it was before scene lights existed: a grey
-/// k, one scalar highlight of the key light.
+/// The fixed rig's lighting written out on its own: a grey k, and a grey
+/// Blinn highlight of each rig light that lights the surface, by its
+/// intensity.
 fn rig_as_it_was(shading: Shading, albedo: Vec3, n: Vec3, v: Vec3) -> Vec3 {
     let albedo = if shading == Shading::Clay { composite::CLAY_ALBEDO } else { albedo };
     let lights = composite::LIGHTS.map(|(l, i)| (math::normalize(l), i));
     let mut k = composite::GROUND + (composite::SKY - composite::GROUND) * (0.5 + 0.5 * n[1]);
+    let mut spec = 0.0;
     for &(l, intensity) in &lights {
-        k += intensity * math::dot(n, l).max(0.0);
+        let cos = math::dot(n, l).max(0.0);
+        k += intensity * cos;
+        if cos > 0.0 {
+            let h = math::normalize(math::add(l, v));
+            // (n.h)^SHININESS as five squarings, what powi(32) is in a
+            // release build; a debug build's powi calls the runtime, an ulp
+            // apart.
+            const _: () = assert!(composite::SHININESS == 32);
+            let mut s = math::dot(n, h).max(0.0);
+            for _ in 0..5 {
+                s *= s;
+            }
+            spec += intensity * composite::SPECULAR * s;
+        }
     }
-    let h = math::normalize(math::add(lights[0].0, v));
-    let spec = composite::SPECULAR * math::dot(n, h).max(0.0).powi(composite::SHININESS);
     [albedo[0] * k + spec, albedo[1] * k + spec, albedo[2] * k + spec]
 }
 
@@ -2870,7 +2891,7 @@ proptest! {
         let got = composite::light(Shading::Lit, albedo, n, n, [0.0, 0.0, -3.0], &lighting);
         for c in 0..3 {
             let e = color[c] * intensity / std::f32::consts::PI;
-            let want = albedo[c] * e + crate::lights::SCENE_SPECULAR * e;
+            let want = albedo[c] * e + composite::SPECULAR * e;
             prop_assert!((got[c] - want).abs() <= 1e-4 * want.max(1.0), "channel {}: {} vs {}", c, got[c], want);
         }
     }
@@ -2906,6 +2927,80 @@ proptest! {
             prop_assert!(lit_more[c] >= lit[c] * (1.0 - 1e-5), "{:?} brighter is {:?}", lit, lit_more);
         }
     }
+
+    /// The highlight is the lights', not the surface's: a surface of any
+    /// colour is that colour times its diffuse light, plus the very
+    /// highlight a black surface has.
+    #[test]
+    fn the_highlight_is_the_same_whatever_the_surface_colour(
+        lights in some_lights(), albedo in colour(), n in unit(), v in unit(), p in point(),
+    ) {
+        let lighting = Lighting::new(&SceneLights::new(&lights), &camera().1);
+        let at = |a: Vec3| composite::light(Shading::Lit, a, n, v, p, &lighting);
+        let (black, white, got) = (at([0.0; 3]), at([1.0; 3]), at(albedo));
+        for c in 0..3 {
+            let want = black[c] + albedo[c] * (white[c] - black[c]);
+            prop_assert!((got[c] - want).abs() <= 1e-4 * want.abs().max(1.0),
+                         "channel {}: {} vs {} (black {:?}, white {:?})", c, got[c], want, black, white);
+        }
+    }
+
+    /// Every lamp shines, not one: the highlight (a black surface's light)
+    /// of two sets of lights together is the sum of each set's.
+    #[test]
+    fn the_highlights_of_two_sets_of_lights_add_up(
+        a in some_lights(), b in some_lights(), n in unit(), v in unit(), p in point(),
+    ) {
+        let view = camera().1;
+        let shine = |set: &[SceneLight]| {
+            composite::light(Shading::Lit, [0.0; 3], n, v, p, &Lighting::new(&SceneLights::new(set), &view))
+        };
+        let both: Vec<SceneLight> = a.iter().chain(&b).copied().collect();
+        let (sa, sb, sab) = (shine(&a), shine(&b), shine(&both));
+        for c in 0..3 {
+            let want = sa[c] + sb[c];
+            prop_assert!((sab[c] - want).abs() <= 1e-4 * want.max(1.0),
+                         "channel {}: together {} vs {} + {}", c, sab[c], sa[c], sb[c]);
+        }
+    }
+
+    /// One distant light's Blinn highlight: none where the light does not
+    /// reach the surface, never more than SPECULAR x the light it gives,
+    /// all of that where the surface faces half-way between the light and
+    /// the eye, and the light's own colour.
+    #[test]
+    fn a_lights_highlight_peaks_half_way_to_the_eye_in_its_colour(
+        color in colour(), intensity in 0.1f32..20.0, toward in unit(), n in unit(), v in unit(),
+    ) {
+        let light = SceneLight::placed(LightShape::Distant, math::scale(color, intensity), true, false, 0.53,
+                                       [0.0; 4], &facing_transform(math::scale(toward, -1.0), [0.0; 3]));
+        let lighting = Lighting::new(&SceneLights::new(&[light]), &math::IDENTITY);
+        let p = [0.0, 0.0, -3.0];
+        let (l, e) = lighting.lamps[0].toward(p);
+        prop_assert!(math::dot(l, toward) > 0.9999, "the light comes from {:?}, not {:?}", l, toward);
+        let shine = |n: Vec3| composite::light(Shading::Lit, [0.0; 3], n, v, p, &lighting);
+        let spec = shine(n);
+        let reaches = math::dot(n, l) > 0.0;
+        for c in 0..3 {
+            prop_assert!(spec[c] >= 0.0 && spec[c] <= composite::SPECULAR * e[c] * (1.0 + 1e-5) + 1e-7,
+                         "channel {}: {} past the peak {}", c, spec[c], composite::SPECULAR * e[c]);
+            if !reaches {
+                prop_assert_eq!(spec[c], 0.0, "a highlight where the light does not reach");
+            }
+            for d in 0..3 {
+                prop_assert!((spec[c] * e[d] - spec[d] * e[c]).abs() <= 1e-5 * (e[c] + e[d]).max(1.0),
+                             "not the light's colour: {:?} under {:?}", spec, e);
+            }
+        }
+        let half = math::add(l, v);
+        if math::dot(half, half) > 0.01 {
+            let peak = shine(math::normalize(half));
+            for c in 0..3 {
+                let want = composite::SPECULAR * e[c];
+                prop_assert!((peak[c] - want).abs() <= 1e-4 * want.max(1.0), "peak {} vs {}", peak[c], want);
+            }
+        }
+    }
 }
 
 /// A light the shim hands over: at `at`, facing `facing`, normalized.
@@ -2923,6 +3018,7 @@ fn abi_light(kind: u32, intensity: f32, at: Vec3, facing: Vec3) -> ThLight {
         width: 1.0,
         height: 1.0,
         length: 1.0,
+        no_shadow: 0,
     }
 }
 

@@ -107,6 +107,7 @@ from tumblepipe.pipe.usd.render_settings import PLAYBLAST_LIGHTS
 from tumblepipe.pipe import turntable
 from tumblepipe.util import value_ladder_qt
 from tumblepipe.farm.specs.playblast import (
+    PLAYBLAST_AO_METHODS,
     PLAYBLAST_CULLS,
     PLAYBLAST_LIGHTINGS,
     PLAYBLAST_RENDERERS,
@@ -513,6 +514,9 @@ _ARROW_WIDTH = 20
 # What the Renderer combo shows for each playblast renderer; looks and jobs
 # keep the name (``viewport``, ``karma``).
 RENDERER_LABELS = {'viewport': 'TumbleView', 'karma': 'Karma'}
+# What the Occlusion method combo shows for each ambient occlusion method
+# (``specs.playblast.PLAYBLAST_AO_METHODS``); looks keep the name.
+AO_METHOD_LABELS = {'screen': 'Screen space', 'cascades': 'Radiance cascades (GPU)'}
 
 
 def _combo_index(box: QComboBox, value: str) -> int:
@@ -2335,6 +2339,40 @@ class _ContextPane(QWidget):
         transparency_row = self._row(
             self._pb_transparency, revert=('pb_transparency',))
         form.addRow("Transparency:", transparency_row)
+        self._pb_ao = self._check('pb_ao', "Ambient occlusion")
+        self._pb_ao.setToolTip(
+            "TumbleView only. Darken creases and where surfaces meet. Off "
+            "is flatter and faster. Partially checked = each entity keeps "
+            "its own configured value."
+        )
+        ao_row = self._row(self._pb_ao, revert=('pb_ao',))
+        form.addRow("Occlusion:", ao_row)
+        self._pb_ao_method = self._combo(
+            'pb_ao_method', PLAYBLAST_AO_METHODS, AO_METHOD_LABELS)
+        self._pb_ao_method.setToolTip(
+            "TumbleView only, with Ambient occlusion on. Where the occlusion "
+            "comes from.\n"
+            "Screen space: from what the camera sees, as before.\n"
+            "Radiance cascades (GPU): a probe gather on the GPU reaching "
+            "further from each surface, so corners and the floor under "
+            "furniture darken broadly, as in Karma. A worker rendering on "
+            "the CPU (the farm's default) draws screen space."
+        )
+        ao_method_row = self._row(
+            self._pb_ao_method, revert=('pb_ao_method',))
+        form.addRow("Occlusion method:", ao_method_row)
+        # Only Occlusion on (or per entity, where it may be) reads it.
+        self._pb_ao.stateChanged.connect(
+            lambda *_a: self._enable_ao_method())
+        self._enable_ao_method()
+        self._pb_shadows = self._check('pb_shadows', "Shadows")
+        self._pb_shadows.setToolTip(
+            "TumbleView only. The scene's lights cast shadows (the headlight "
+            "casts none). Off is flatter and faster. Partially checked = "
+            "each entity keeps its own configured value."
+        )
+        shadows_row = self._row(self._pb_shadows, revert=('pb_shadows',))
+        form.addRow("Shadows:", shadows_row)
         self._pb_motion_blur = self._check('pb_motion_blur', "Motion blur")
         self._pb_motion_blur.setToolTip(
             "TumbleView only. Blur what moves while the shot camera's shutter "
@@ -2387,7 +2425,11 @@ class _ContextPane(QWidget):
                 ('viewport', (
                     (shading_row, "Shading"), (lighting_row, "Lighting"),
                     (cull_row, "Culling"),
-                    (transparency_row, "Transparency"), (blur_row, "Blur"),
+                    (transparency_row, "Transparency"),
+                    (ao_row, "Occlusion"),
+                    (ao_method_row, "Occlusion method"),
+                    (shadows_row, "Shadows"),
+                    (blur_row, "Blur"),
                 )),
                 ('karma', (
                     (light_row, "Light"), (samples_row, "Samples"),
@@ -2408,6 +2450,13 @@ class _ContextPane(QWidget):
         self._pb_priority = self._spin('pb_priority', 0, 100)
         form.addRow("Priority:", self._row(self._pb_priority, revert=('pb_priority',)))
         return box
+
+    def _enable_ao_method(self) -> None:
+        """Occlusion method is enabled unless Occlusion is unchecked: off,
+        no occlusion is drawn to choose a method for; partially checked
+        (each entity's own), some may draw it."""
+        self._pb_ao_method.setEnabled(
+            self._pb_ao.checkState() != Qt.CheckState.Unchecked)
 
     def _match_render_frames(self) -> None:
         """Match Render: the Playblast's frames set to the Render section's
