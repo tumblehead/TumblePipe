@@ -139,6 +139,12 @@ pub struct SceneLight {
     /// A dome light's texture ([`crate::dome`]), in the frame `facing` and
     /// `axis` give; none lights evenly.
     pub dome: Option<&'static Dome>,
+    /// What an even dome sends into reflections (strength x specular, as
+    /// `radiance` with `diffuse` is what it lights the diffuse with): set on
+    /// the one [`SceneLights::new`] makes of all of them, whose radiance
+    /// already holds their diffuse; none, [`SceneLight::strength`] x
+    /// `specular`.
+    pub shine: Option<Vec3>,
 }
 
 /// A light's ShapingAPI, as Karma lights it: what its light is scaled by at
@@ -216,6 +222,7 @@ impl SceneLight {
         shaping: Shaping::NONE,
         ies: None,
         dome: None,
+        shine: None,
     };
 
     /// A light of `shape` placed by `to_world` (light to world, USD
@@ -265,7 +272,14 @@ impl SceneLight {
             shaping: Shaping::NONE,
             ies: None,
             dome: None,
+            shine: None,
         }
+    }
+
+    /// What it sends into reflections: [`SceneLight::shine`], else its
+    /// strength x specular.
+    pub fn shine(&self) -> Vec3 {
+        self.shine.unwrap_or_else(|| math::scale(self.strength(), self.specular))
     }
 
     /// What it adds to `k` (the module's table) at unit distance, before
@@ -354,7 +368,8 @@ impl SceneLights {
         }
         if !even.is_empty() {
             let sum = even.iter().fold([0.0; 3], |s, l| math::add(s, math::scale(l.strength(), l.diffuse)));
-            out.list[0] = SceneLight { shape: LightShape::Dome, radiance: sum, ..SceneLight::OFF };
+            let shine = even.iter().fold([0.0; 3], |s, l| math::add(s, l.shine()));
+            out.list[0] = SceneLight { shape: LightShape::Dome, radiance: sum, shine: Some(shine), ..SceneLight::OFF };
             out.count = 1;
         }
         for l in textured.into_iter().chain(rest) {
@@ -652,6 +667,11 @@ pub(crate) struct Lighting {
     /// both ways (its dome lights).
     pub sky: Vec3,
     pub ground: Vec3,
+    /// The same as material surfaces reflect it (`composite::light_material`):
+    /// the rig's is its ambient, a scene's its even domes' shine
+    /// ([`SceneLight::shine`]).
+    pub sky_shine: Vec3,
+    pub ground_shine: Vec3,
     pub lamps: [Lamp; MAX_LIGHTS],
     pub count: usize,
     /// The textured dome lights ([`DomeLamp`]), `dome_count` of them.
@@ -660,25 +680,38 @@ pub(crate) struct Lighting {
 }
 
 /// A textured dome light as [`Lighting`] has it: its map, the rows that
-/// turn a camera-space normal into its frame, and what its map is scaled by
-/// (its strength and diffuse).
+/// turn a camera-space normal into its frame, what its map is scaled by
+/// (its strength and diffuse) and what it is scaled by in reflections (its
+/// [`SceneLight::shine`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DomeLamp {
     pub dome: Option<&'static Dome>,
     pub to_dome: [Vec3; 3],
     pub color: Vec3,
+    pub shine: Vec3,
 }
 
 impl DomeLamp {
-    pub const OFF: DomeLamp = DomeLamp { dome: None, to_dome: [[0.0; 3]; 3], color: [0.0; 3] };
+    pub const OFF: DomeLamp = DomeLamp { dome: None, to_dome: [[0.0; 3]; 3], color: [0.0; 3], shine: [0.0; 3] };
 
     /// What it adds to `k` (the module's table) for camera-space unit
     /// normal `n`.
     pub fn at(&self, n: Vec3) -> Vec3 {
+        self.scaled(n, self.color)
+    }
+
+    /// What it sends a material surface's reflection along camera-space unit
+    /// direction `r` (its map read there: the light a rough surface facing
+    /// `r` gets, a blurred stand-in for the sky seen along it).
+    pub fn shine_at(&self, r: Vec3) -> Vec3 {
+        self.scaled(r, self.shine)
+    }
+
+    fn scaled(&self, n: Vec3, by: Vec3) -> Vec3 {
         let Some(dome) = self.dome else { return [0.0; 3] };
         let d = self.to_dome.map(|row| math::dot(row, n));
         let e = dome.at(d);
-        [0, 1, 2].map(|c| self.color[c] * e[c])
+        [0, 1, 2].map(|c| by[c] * e[c])
     }
 }
 
@@ -691,7 +724,16 @@ impl Lighting {
         for (lamp, &(l, i)) in lamps.iter_mut().zip(&LIGHTS) {
             *lamp = Lamp { at: math::normalize(l), color: [i; 3], ..Lamp::OFF };
         }
-        Lighting { sky: [SKY; 3], ground: [GROUND; 3], lamps, count: LIGHTS.len(), domes: [DomeLamp::OFF; MAX_DOMES], dome_count: 0 }
+        Lighting {
+            sky: [SKY; 3],
+            ground: [GROUND; 3],
+            sky_shine: [SKY; 3],
+            ground_shine: [GROUND; 3],
+            lamps,
+            count: LIGHTS.len(),
+            domes: [DomeLamp::OFF; MAX_DOMES],
+            dome_count: 0,
+        }
     }
 
     /// The frame's lighting: `lights` seen from the camera `view_to_world`
@@ -710,6 +752,8 @@ impl Lighting {
         let mut out = Lighting {
             sky: [0.0; 3],
             ground: [0.0; 3],
+            sky_shine: [0.0; 3],
+            ground_shine: [0.0; 3],
             lamps: [Lamp::OFF; MAX_LIGHTS],
             count: 0,
             domes: [DomeLamp::OFF; MAX_DOMES],
@@ -726,6 +770,7 @@ impl Lighting {
                         dome: l.dome,
                         to_dome: local.map(|a| [math::dot(r, a), math::dot(u, a), math::dot(b, a)]),
                         color: math::scale(color, l.diffuse),
+                        shine: l.shine(),
                     };
                     out.dome_count += 1;
                     continue;
@@ -733,6 +778,8 @@ impl Lighting {
                 LightShape::Dome => {
                     out.sky = math::add(out.sky, color);
                     out.ground = out.sky;
+                    out.sky_shine = math::add(out.sky_shine, l.shine());
+                    out.ground_shine = out.sky_shine;
                     continue;
                 }
                 LightShape::Distant => {

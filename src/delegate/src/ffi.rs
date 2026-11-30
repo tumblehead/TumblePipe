@@ -79,14 +79,18 @@ pub struct ThMeshView {
     /// Nonzero: it casts no shadows (`raster::Mesh::casts_shadows`): Karma's
     /// render visibility leaves shadow rays out. 0, a zeroed view, casts.
     pub no_shadow: u32,
-    /// Nonzero: its material says how it shines, by `specular` (the
-    /// reflectance at normal incidence, F0: 0.04 for a dielectric of IOR
-    /// 1.5) and `roughness` (perceptual, 0 to 1), which make its highlight
-    /// ([`crate::composite::Highlight::of_material`]). 0, a zeroed view,
-    /// shines as the rig does ([`crate::composite::Highlight::RIG`]).
+    /// Nonzero: its material says how it shines
+    /// ([`crate::composite::Material`]), by `specular` (its dielectric
+    /// layer's reflectance at normal incidence, F0: 0.04 for an IOR of 1.5),
+    /// `roughness` (perceptual, 0 to 1) and `metallic` (0 to 1; a metal
+    /// reflects its base colour); 2 when its metals give back the light a
+    /// single bounce loses (MaterialX standard_surface and OpenPBR), 1 when
+    /// not (UsdPreviewSurface). 0, a zeroed view, shines as the rig does
+    /// ([`crate::composite::Highlight::RIG`]).
     pub highlight: u32,
     pub specular: f32,
     pub roughness: f32,
+    pub metallic: f32,
 }
 
 /// A view's highlight: its material's ([`ThMeshView::highlight`]), else the
@@ -95,7 +99,7 @@ pub(crate) fn highlight_of(v: &ThMeshView) -> crate::composite::Highlight {
     if v.highlight == 0 {
         return crate::composite::Highlight::RIG;
     }
-    crate::composite::Highlight::of_material(v.specular, v.roughness)
+    crate::composite::Highlight::material(v.specular, v.roughness, v.metallic, v.highlight == 2)
 }
 
 /// A view's opacity from its transparency, in [0, 1]; NaN opaque. With
@@ -324,7 +328,7 @@ pub struct ThLight {
 const _: () = {
     use std::mem::{offset_of, size_of};
     assert!(size_of::<ThTextureTile>() == 16 && offset_of!(ThTextureTile, texture) == 8);
-    assert!(size_of::<ThMeshView>() == 168 && offset_of!(ThMeshView, roughness) == 160);
+    assert!(size_of::<ThMeshView>() == 168 && offset_of!(ThMeshView, metallic) == 164);
     assert!(size_of::<ThCurvesView>() == 128 && offset_of!(ThCurvesView, no_shadow) == 124);
     assert!(size_of::<ThLight>() == 240 && offset_of!(ThLight, dome) == 232);
     assert!(size_of::<ThFrame>() == 888 && offset_of!(ThFrame, rec709_to_scene) == 848);
@@ -1145,7 +1149,7 @@ mod tests {
         }
         let layouts = [
             ("ThTextureTile", "texture", size_of::<ThTextureTile>(), offset_of!(ThTextureTile, texture)),
-            ("ThMeshView", "roughness", size_of::<ThMeshView>(), offset_of!(ThMeshView, roughness)),
+            ("ThMeshView", "metallic", size_of::<ThMeshView>(), offset_of!(ThMeshView, metallic)),
             ("ThCurvesView", "no_shadow", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, no_shadow)),
             ("ThLight", "dome", size_of::<ThLight>(), offset_of!(ThLight, dome)),
             ("ThFrame", "rec709_to_scene", size_of::<ThFrame>(), offset_of!(ThFrame, rec709_to_scene)),

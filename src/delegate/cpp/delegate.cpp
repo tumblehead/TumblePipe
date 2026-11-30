@@ -1512,9 +1512,10 @@ public:
             _opacityFromDisplay = false;
             _opacity = 1.0f;
             _opacityScale = 1.0f;
-            _hasHighlight = false;
+            _highlight = 0u;
             _specular = 0.0f;
             _roughness = 0.0f;
+            _metallic = 0.0f;
             _tiles.clear();
             _uvName = TfToken("st");
             VtValue const resource = delegate->GetMaterialResource(GetId());
@@ -1545,12 +1546,14 @@ public:
     float OpacityScale() const { return _opacityScale; }
 
     // How it shines, when its surface is a family we know (UsdPreviewSurface,
-    // MaterialX standard_surface, OpenPBR): its reflectance at normal
-    // incidence (F0) and perceptual roughness (ThMeshView::highlight).
-    // False otherwise: the surface keeps the fixed rig's highlight.
-    bool HasHighlight() const { return _hasHighlight; }
+    // MaterialX standard_surface, OpenPBR): ThMeshView::highlight (1, 2 when
+    // its metals are compensated; 0 for any other family, whose surface
+    // keeps the fixed rig's highlight), its dielectric layer's reflectance at
+    // normal incidence (F0), perceptual roughness and metallic.
+    uint32_t Highlight() const { return _highlight; }
     float Specular() const { return _specular; }
     float Roughness() const { return _roughness; }
+    float Metallic() const { return _metallic; }
 
 private:
     // A constant float out of a shader parameter: a float, a double, or the
@@ -1653,47 +1656,50 @@ private:
         return std::isfinite(r) ? r * r : 0.04f;
     }
 
-    // The highlight of the families the delegate knows, by their defaults
-    // where an input is unauthored or wired: UsdPreviewSurface (specular
-    // workflow: specularColor; metallic workflow: ior and metallic over
-    // diffuseColor; roughness 0.5), MaterialX standard_surface (specular x
-    // specular_color x F0(specular_IOR), metalness over base_color,
-    // specular_roughness 0.2) and OpenPBR (specular_weight x specular_color
-    // x F0(specular_ior), base_metalness over base_color, specular_roughness
-    // 0.3). A metal's F0 is its base colour's luminance; its diffuse is
-    // kept (one colour a surface).
+    // How the families the delegate knows shine, by their defaults where an
+    // input is unauthored or wired (src/energy.rs): UsdPreviewSurface
+    // (specular workflow: specularColor's luminance, no metal; metallic
+    // workflow: F0 of ior, metallic; roughness 0.5; its metals not
+    // compensated, as Karma does not), MaterialX standard_surface (specular
+    // x specular_color x F0(specular_IOR), metalness, specular_roughness 0.2)
+    // and OpenPBR (specular_weight x specular_color x F0(specular_ior),
+    // base_metalness, specular_roughness 0.3). F0 is the dielectric layer's
+    // alone: a metal reflects its base colour (the surface's colour), and the
+    // core mixes the two by metallic.
     void _ReadHighlight(HdMaterialNode2 const& node)
     {
         std::string const type = node.nodeTypeId.GetString();
         float f0 = 0.0f;
         float roughness = 0.0f;
+        float metal = 0.0f;
+        uint32_t family = 2u;
         if (type == "UsdPreviewSurface") {
+            family = 1u;
             roughness = _Float(node, "roughness", 0.5f);
             if (_Float(node, "useSpecularWorkflow", 0.0f) != 0.0f) {
                 f0 = _Luminance(node, "specularColor", 0.0f);
             } else {
-                float const metal = std::clamp(_Float(node, "metallic", 0.0f), 0.0f, 1.0f);
-                f0 = _F0(_Float(node, "ior", 1.5f)) * (1.0f - metal) + _Luminance(node, "diffuseColor", 0.18f) * metal;
+                metal = _Float(node, "metallic", 0.0f);
+                f0 = _F0(_Float(node, "ior", 1.5f));
             }
         } else if (TfStringStartsWith(type, "ND_standard_surface")) {
             roughness = _Float(node, "specular_roughness", 0.2f);
-            float const metal = std::clamp(_Float(node, "metalness", 0.0f), 0.0f, 1.0f);
-            float const dielectric = _Float(node, "specular", 1.0f) * _Luminance(node, "specular_color", 1.0f)
-                                     * _F0(_Float(node, "specular_IOR", 1.5f));
-            f0 = dielectric * (1.0f - metal) + _Luminance(node, "base_color", 0.8f) * metal;
+            metal = _Float(node, "metalness", 0.0f);
+            f0 = _Float(node, "specular", 1.0f) * _Luminance(node, "specular_color", 1.0f)
+                 * _F0(_Float(node, "specular_IOR", 1.5f));
         } else if (TfStringStartsWith(type, "ND_open_pbr_surface")) {
             roughness = _Float(node, "specular_roughness", 0.3f);
-            float const metal = std::clamp(_Float(node, "base_metalness", 0.0f), 0.0f, 1.0f);
-            float const dielectric = _Float(node, "specular_weight", 1.0f) * _Luminance(node, "specular_color", 1.0f)
-                                     * _F0(_Float(node, "specular_ior", 1.5f));
-            f0 = dielectric * (1.0f - metal) + _Luminance(node, "base_color", 0.8f) * metal;
+            metal = _Float(node, "base_metalness", 0.0f);
+            f0 = _Float(node, "specular_weight", 1.0f) * _Luminance(node, "specular_color", 1.0f)
+                 * _F0(_Float(node, "specular_ior", 1.5f));
         } else {
             return;
         }
-        if (!std::isfinite(f0) || !std::isfinite(roughness)) return;
-        _hasHighlight = true;
+        if (!std::isfinite(f0) || !std::isfinite(roughness) || !std::isfinite(metal)) return;
+        _highlight = family;
         _specular = std::clamp(f0, 0.0f, 1.0f);
         _roughness = std::clamp(roughness, 0.0f, 1.0f);
+        _metallic = std::clamp(metal, 0.0f, 1.0f);
     }
 
     // The base-colour input of the surface shader, whichever family it is,
@@ -1859,9 +1865,10 @@ private:
     bool _opacityFromDisplay = false;
     float _opacity = 1.0f;
     float _opacityScale = 1.0f;
-    bool _hasHighlight = false;
+    uint32_t _highlight = 0u;
     float _specular = 0.0f;
     float _roughness = 0.0f;
+    float _metallic = 0.0f;
     GfVec3f _baseColor{0.5f};
     std::vector<ThTextureTile> _tiles;
     TfToken _uvName{"st"};
@@ -2187,10 +2194,11 @@ private:
         view->transparency = std::isfinite(opacity) ? 1.0f - std::clamp(opacity, 0.0f, 1.0f) : 0.0f;
         view->no_shadow = _noShadow ? 1u : 0u;
         // The material's highlight; none known, the rig's (zeroed).
-        if (material && material->HasHighlight()) {
-            view->highlight = 1u;
+        if (material && material->Highlight() != 0u) {
+            view->highlight = material->Highlight();
             view->specular = material->Specular();
             view->roughness = material->Roughness();
+            view->metallic = material->Metallic();
         }
     }
 

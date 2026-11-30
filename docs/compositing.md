@@ -651,14 +651,19 @@ corneas and a window's glass are clear. One opacity per mesh: a varying
 `displayOpacity` is drawn at its mean, and an opacity wired to a texture
 is not read (the surface stays opaque). Details in [Development →
 hdThPlayblast: see-through surfaces](development.md#hdthplayblast-see-through-surfaces).
-Lit, a surface shines as its material says: a UsdPreviewSurface, MaterialX
-standard surface or OpenPBR material's specular and roughness (or their
-defaults, a soft 4% reflection for a plain UsdPreviewSurface) make its
-highlight, so a matte material has none and a rough one a broad, faint
-one, as in Karma. A surface with only a display colour, another kind of
-material, and clay shading keep TumbleView's fixed highlight, brighter
-than most materials'; a metal keeps its base colour as its diffuse colour,
-so it reads lighter than in Karma. Details in [Development →
+Lit, a surface shines as its material says, as in Karma: a
+UsdPreviewSurface, MaterialX standard surface or OpenPBR material's
+specular, roughness and metalness (or their defaults, a soft 4% reflection
+for a plain UsdPreviewSurface) make its highlight and its reflection of
+the sky, so a matte material has none and a rough one a broad, faint one,
+and what a surface reflects its diffuse colour loses, more at grazing
+angles: no material gives back more light than reaches it. A metal has no
+diffuse colour and reflects its base colour, gold in gold. Reflections are
+the sky's light blurred, never a sharp image of it. An orthographic view
+shades every point as seen along the camera's axis, as Karma does. A surface with only a
+display colour, another kind of material, and clay shading keep
+TumbleView's fixed look: the full colour and a highlight brighter than
+most materials'. Details in [Development →
 hdThPlayblast: material highlights](development.md#hdthplayblast-material-highlights).
 Materials bound to some of a mesh's faces (GeomSubsets: a character's eyes,
 teeth and skin in one mesh) show as in the viewport, each face its own

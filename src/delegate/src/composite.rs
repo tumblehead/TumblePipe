@@ -116,69 +116,99 @@ pub(crate) const GROUND: f32 = 0.08;
 pub(crate) const SPECULAR: f32 = 0.5;
 pub(crate) const SHININESS: i32 = 32;
 
-/// A surface's Blinn highlight: per unit of the light a lamp gives it,
-/// `strength x (n.h)^exponent`. [`Highlight::RIG`] for a surface without a
-/// material that says (display colour alone, clay); a material's from its
-/// reflectance and roughness ([`Highlight::of_material`]). Every value is
-/// on the grid [`Highlight::pack`] holds exactly, so a sample's highlight
+/// How a surface shines. [`Highlight::RIG`] for a surface without a material
+/// that says (display colour alone, clay, curves and points): the fixed
+/// Blinn highlight ([`SPECULAR`] x (n.h)^[`SHININESS`]) over the full
+/// albedo, as before materials were read. A [`Material`] for one we read:
+/// shaded energy-conserving ([`crate::energy`], [`light_material`]). Every
+/// material is on the grid [`Highlight::pack`] holds exactly, so a sample's
 /// travels through the render buffer (CPU and GPU) unchanged.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Highlight {
-    /// The peak, a multiple of 1 / [`Highlight::STEPS`] in [0, [`Highlight::MAX_STRENGTH`]].
-    pub strength: f32,
-    /// 0 (as broad as the lit side) to [`Highlight::MAX_EXPONENT`].
-    pub exponent: i32,
+pub enum Highlight {
+    Rig,
+    Material(Material),
+}
+
+/// A material as the shading takes it (`ThMeshView::highlight`), each value
+/// on [`Highlight::pack`]'s grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    /// The dielectric layer's reflectance at normal incidence (0.04 for an
+    /// IOR of 1.5): (q / 255)^2, q whole.
+    pub f0: f32,
+    /// Perceptual roughness (alpha = roughness^2), q / 255; the lobe holds
+    /// it at [`crate::energy::MIN_ROUGHNESS`] or more.
+    pub roughness: f32,
+    /// How much of it is metal: q / 63. A metal has no diffuse and reflects
+    /// its base colour.
+    pub metallic: f32,
+    /// Its metals give back what a single bounce loses (MaterialX
+    /// standard_surface and OpenPBR in Karma; not UsdPreviewSurface).
+    pub compensate: bool,
+}
+
+impl Material {
+    /// Reflects nothing: its colour, as the diffuse alone.
+    pub const MATTE: Material = Material { f0: 0.0, roughness: 1.0, metallic: 0.0, compensate: false };
+
+    /// `f0`, `roughness` and `metallic` clamped to [0, 1] (anything not
+    /// finite reads as 0) and put on the packing's grid.
+    pub fn new(f0: f32, roughness: f32, metallic: f32, compensate: bool) -> Material {
+        let unit = |x: f32| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+        let q = Material::quantize(unit(f0), unit(roughness), unit(metallic));
+        Material { f0: q.0, roughness: q.1, metallic: q.2, compensate }
+    }
+
+    fn codes(f0: f32, roughness: f32, metallic: f32) -> (u32, u32, u32) {
+        ((f0.sqrt() * 255.0).round() as u32, (roughness * 255.0).round() as u32, (metallic * 63.0).round() as u32)
+    }
+
+    fn quantize(f0: f32, roughness: f32, metallic: f32) -> (f32, f32, f32) {
+        let (f, r, m) = Material::codes(f0, roughness, metallic);
+        Material::decode(f, r, m)
+    }
+
+    fn decode(f: u32, r: u32, m: u32) -> (f32, f32, f32) {
+        let f = f as f32 / 255.0;
+        (f * f, r as f32 / 255.0, m as f32 / 63.0)
+    }
 }
 
 impl Highlight {
     /// The fixed look: [`SPECULAR`], [`SHININESS`].
-    pub const RIG: Highlight = Highlight { strength: SPECULAR, exponent: SHININESS };
-    /// No highlight at all (a material that reflects nothing).
-    pub const NONE: Highlight = Highlight { strength: 0.0, exponent: 0 };
-    /// Strength steps a unit.
-    pub const STEPS: f32 = 1024.0;
-    pub const MAX_STRENGTH: f32 = 65535.0 / Highlight::STEPS;
-    /// The tightest highlight: a roughness of about 0.3. A glossier one is
-    /// held there, so a small sun's highlight stays wider than a pixel's
-    /// worth of sparkle on a playblast.
-    pub const MAX_EXPONENT: i32 = 255;
+    pub const RIG: Highlight = Highlight::Rig;
+    /// A material that reflects nothing.
+    pub const NONE: Highlight = Highlight::Material(Material::MATTE);
+    /// The packed word's flag: a material (bit 23), else the rig.
+    const MATERIAL_BIT: u32 = 1 << 23;
 
-    /// A material's highlight, a normalized Blinn-Phong standing in for its
-    /// microfacet lobe: `f0` its reflectance at normal incidence (0.04 for
-    /// a dielectric of IOR 1.5), `roughness` its perceptual roughness
-    /// (UsdPreviewSurface's, MaterialX's specular_roughness; alpha =
-    /// roughness^2). Exponent `2 / alpha^2 - 2`, peak `f0 (exponent + 2) / 8`:
-    /// as rough as can be (1) is `f0 / 4` everywhere lit, nothing reflected
-    /// (`f0` 0) is no highlight. Anything not finite reads as 0.
-    pub fn of_material(f0: f32, roughness: f32) -> Highlight {
-        let f0 = if f0.is_finite() { f0.clamp(0.0, 1.0) } else { 0.0 };
-        let r = if roughness.is_finite() { roughness.clamp(0.0, 1.0) } else { 0.0 };
-        let alpha = r * r;
-        let exponent = if alpha > 0.0 {
-            (2.0 / (alpha * alpha) - 2.0).clamp(0.0, Highlight::MAX_EXPONENT as f32)
-        } else {
-            Highlight::MAX_EXPONENT as f32
-        };
-        let exponent = exponent.round() as i32;
-        let strength = f0 * (exponent as f32 + 2.0) / 8.0;
-        Highlight { strength: (strength * Highlight::STEPS).round().clamp(0.0, 65535.0) / Highlight::STEPS, exponent }
+    /// A material's ([`Material::new`]).
+    pub fn material(f0: f32, roughness: f32, metallic: f32, compensate: bool) -> Highlight {
+        Highlight::Material(Material::new(f0, roughness, metallic, compensate))
     }
 
-    /// The highlight as one f32 holding an integer under 2^24, exact:
-    /// exponent x 65536 + strength x [`Highlight::STEPS`].
+    /// The highlight as one f32 holding an integer under 2^24, exact: the
+    /// rig 0; a material 2^23 + metallic (6 bits) << 17 + compensate << 16
+    /// + sqrt(f0) (8 bits) << 8 + roughness (8 bits).
     pub fn pack(self) -> f32 {
-        let steps = (self.strength * Highlight::STEPS).round().clamp(0.0, 65535.0) as u32;
-        ((self.exponent.clamp(0, Highlight::MAX_EXPONENT) as u32) << 16 | steps) as f32
+        match self {
+            Highlight::Rig => 0.0,
+            Highlight::Material(m) => {
+                let (f, r, k) = Material::codes(m.f0, m.roughness, m.metallic);
+                (Highlight::MATERIAL_BIT | k.min(63) << 17 | u32::from(m.compensate) << 16 | f.min(255) << 8 | r.min(255)) as f32
+            }
+        }
     }
 
     /// [`Highlight::pack`] undone; anything else (negative, not finite, too
-    /// large) reads as [`Highlight::RIG`].
+    /// large, without the material bit) reads as [`Highlight::RIG`].
     pub fn unpack(packed: f32) -> Highlight {
-        if !(packed >= 0.0 && packed < (1u32 << 24) as f32) {
+        if !(packed >= Highlight::MATERIAL_BIT as f32 && packed < (1u32 << 24) as f32) {
             return Highlight::RIG;
         }
         let word = packed as u32;
-        Highlight { strength: (word & 0xffff) as f32 / Highlight::STEPS, exponent: (word >> 16) as i32 }
+        let (f0, roughness, metallic) = Material::decode(word >> 8 & 255, word & 255, word >> 17 & 63);
+        Highlight::Material(Material { f0, roughness, metallic, compensate: word >> 16 & 1 == 1 })
     }
 }
 /// The clay material's colour, linear.
@@ -336,38 +366,58 @@ impl Samples {
 }
 
 /// The camera as the rasterisers need it: its position and unit right, up
-/// and back axes in world space (a rigid camera; the camera looks down -z).
+/// and back axes in world space (a rigid camera; the camera looks down -z),
+/// and whether it sees orthographically (every point from along its axis,
+/// not from its position).
 #[derive(Clone, Copy)]
 pub(crate) struct View {
     pub eye: Vec3,
     pub axes: [Vec3; 3],
+    pub ortho: bool,
 }
 
 impl View {
+    /// A perspective camera at `view_to_world` ([`View::seen_by`] for one
+    /// that may be orthographic).
     pub fn new(view_to_world: &Mat4) -> View {
         let vw = view_to_world;
         let axis = |r: usize| math::normalize([vw[r * 4] as f32, vw[r * 4 + 1] as f32, vw[r * 4 + 2] as f32]);
-        View { eye: [vw[12] as f32, vw[13] as f32, vw[14] as f32], axes: [axis(0), axis(1), axis(2)] }
+        View { eye: [vw[12] as f32, vw[13] as f32, vw[14] as f32], axes: [axis(0), axis(1), axis(2)], ortho: false }
+    }
+
+    /// This camera seeing through `world_to_clip`: orthographic when its
+    /// clip w does not depend on the point ([`is_orthographic`]).
+    pub fn seen_by(self, world_to_clip: &Mat4) -> View {
+        View { ortho: is_orthographic(world_to_clip), ..self }
+    }
+
+    /// From a world position the way towards the camera, world space, not
+    /// unit: to its position, or for an orthographic camera along its axis.
+    fn eye_way(&self, world: Vec3) -> Vec3 {
+        if self.ortho {
+            self.axes[2]
+        } else {
+            math::sub(self.eye, world)
+        }
     }
 
     /// A world normal and position as the render buffer keeps them: the
     /// normal in camera space turned towards the camera, and the distance.
     pub fn buffer_normal(&self, normal: Vec3, world: Vec3) -> [f32; 4] {
-        let to_eye = math::sub(self.eye, world);
         let mut n = math::normalize(normal);
-        if math::dot(n, to_eye) < 0.0 {
+        if math::dot(n, self.eye_way(world)) < 0.0 {
             n = math::scale(n, -1.0);
         }
         let [r, u, b] = self.axes;
         let v = math::normalize([math::dot(n, r), math::dot(n, u), math::dot(n, b)]);
-        [v[0], v[1], v[2], math::dot(to_eye, b)]
+        [v[0], v[1], v[2], math::dot(math::sub(self.eye, world), b)]
     }
 
     /// The unit direction from a world position towards the camera, in
     /// camera space: what [`light`] takes as `v` for a surface lit where
     /// it is drawn (a see-through one) rather than in the post pass.
     pub fn towards_eye(&self, world: Vec3) -> Vec3 {
-        let to_eye = math::sub(self.eye, world);
+        let to_eye = self.eye_way(world);
         let [r, u, b] = self.axes;
         math::normalize([math::dot(to_eye, r), math::dot(to_eye, u), math::dot(to_eye, b)])
     }
@@ -413,6 +463,24 @@ impl Unproject {
         let cw = w15 - distance * w11;
         [(ndc_x * cw + distance * x8 - x12) * self.inv.0, (ndc_y * cw + distance * y9 - y13) * self.inv.1, -distance]
     }
+
+    /// The unit direction from camera-space point `p` towards the camera:
+    /// to its origin, or for an orthographic projection (w11 0: clip w the
+    /// same at every depth) along its +Z, as Karma sees.
+    #[inline]
+    fn towards_eye(&self, p: Vec3) -> Vec3 {
+        if self.p[4] == 0.0 {
+            [0.0, 0.0, 1.0]
+        } else {
+            math::normalize(math::scale(p, -1.0))
+        }
+    }
+}
+
+/// Whether `world_to_clip` (row vectors, clip w its fourth column) sees
+/// orthographically: its clip w the same for every point.
+pub(crate) fn is_orthographic(world_to_clip: &Mat4) -> bool {
+    world_to_clip[3] == 0.0 && world_to_clip[7] == 0.0 && world_to_clip[11] == 0.0
 }
 
 /// Pixels on screen per scene unit at `distance` in front of the camera.
@@ -678,11 +746,12 @@ pub(crate) fn light_seen(
     lighting: &Lighting,
     seen: impl Fn(usize, Vec3) -> f32,
 ) -> Vec3 {
-    let (albedo, highlight) = match shading {
-        Shading::Albedo => return albedo,
-        Shading::Occlusion => return [1.0; 3],
-        Shading::Clay => (CLAY_ALBEDO, Highlight::RIG),
-        Shading::Lit => (albedo, highlight),
+    let albedo = match (shading, highlight) {
+        (Shading::Albedo, _) => return albedo,
+        (Shading::Occlusion, _) => return [1.0; 3],
+        (Shading::Clay, _) => CLAY_ALBEDO,
+        (Shading::Lit, Highlight::Material(m)) => return light_material(albedo, m, n, v, p, lighting, seen),
+        (Shading::Lit, Highlight::Rig) => albedo,
     };
     let (sky, ground) = (lighting.sky, lighting.ground);
     let up = 0.5 + 0.5 * n[1];
@@ -698,11 +767,7 @@ pub(crate) fn light_seen(
         }
         let e = math::scale(e, seen(i, l));
         // No highlight from a lamp whose light comes from below the horizon.
-        let s = if highlight.strength > 0.0 && math::dot(n, l) > 0.0 {
-            highlight.strength * blinn_to(n, l, v, highlight.exponent)
-        } else {
-            0.0
-        };
+        let s = if SPECULAR > 0.0 && math::dot(n, l) > 0.0 { SPECULAR * blinn_to(n, l, v, SHININESS) } else { 0.0 };
         let (cos, s) = (cos * lamp.diffuse, s * lamp.specular);
         for c in 0..3 {
             k[c] += e[c] * cos;
@@ -712,9 +777,97 @@ pub(crate) fn light_seen(
     [albedo[0] * k[0] + spec[0], albedo[1] * k[1] + spec[1], albedo[2] * k[2] + spec[2]]
 }
 
+/// A surface's share of a material's light: the diffuse layer's colour
+/// ([`crate::energy`]) and, per channel, what its specular layer reflects
+/// of light from all around (E toward the viewer), and the Schlick
+/// reflectance at normal incidence and at grazing its lamps' highlights
+/// take. A part-metal surface is the two lobes mixed by `metallic`, as
+/// Karma mixes them: the dielectric's (F0, its F90) and the metal's (the
+/// base colour, its F90, compensated); Schlick is linear in F0 and F90, so
+/// one lobe with the mixed pair is exactly the mix.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Layers {
+    pub diffuse: Vec3,
+    pub reflect: Vec3,
+    pub f0: Vec3,
+    pub f90: f32,
+    /// The lobe's roughness ([`crate::energy::lobe_roughness`]).
+    pub roughness: f32,
+}
+
+impl Layers {
+    /// `base` (the base colour) under material `m`, seen at `nv` (n.v).
+    pub(crate) fn of(base: Vec3, m: Material, nv: f32) -> Layers {
+        use crate::energy;
+        let r = energy::lobe_roughness(m.roughness);
+        let (a, b) = energy::albedo(nv, r);
+        let f90_d = energy::f90(m.f0);
+        let dielectric = m.f0 * a + f90_d * b;
+        let metal = m.metallic * energy::compensation(a, b, m.compensate);
+        let dm = 1.0 - m.metallic;
+        let f0 = base.map(|c| dm * m.f0 + metal * c);
+        let f90 = dm * f90_d + metal * energy::f90(base[0].max(base[1]).max(base[2]));
+        Layers { diffuse: base.map(|c| c * dm * (1.0 - dielectric)), reflect: f0.map(|f| f * a + f90 * b), f0, f90, roughness: r }
+    }
+}
+
+/// [`light_seen`] for a surface of base colour `base` and material `m`:
+/// the diffuse layer lit as the rig's albedo is (ambient, domes, each lamp
+/// by its cosine and diffuse), the ambient and domes reflected from the
+/// mirror direction by what the specular layer reflects
+/// ([`Layers::reflect`]), and each lamp's GGX highlight
+/// ([`crate::energy::ggx`]) by its Fresnel and specular.
+pub(crate) fn light_material(
+    base: Vec3,
+    m: Material,
+    n: Vec3,
+    v: Vec3,
+    p: Vec3,
+    lighting: &Lighting,
+    seen: impl Fn(usize, Vec3) -> f32,
+) -> Vec3 {
+    use crate::energy;
+    let nv = math::dot(n, v);
+    let layers = Layers::of(base, m, nv.max(0.0));
+    let (sky, ground) = (lighting.sky, lighting.ground);
+    let up = 0.5 + 0.5 * n[1];
+    let mut k = [0, 1, 2].map(|c| ground[c] + (sky[c] - ground[c]) * up);
+    for dome in &lighting.domes[..lighting.dome_count] {
+        k = math::add(k, dome.at(n));
+    }
+    // The mirror direction, and what the ambient and domes send along it.
+    let r = math::sub(math::scale(n, 2.0 * nv), v);
+    let (sky, ground) = (lighting.sky_shine, lighting.ground_shine);
+    let up = 0.5 + 0.5 * r[1];
+    let mut env = [0, 1, 2].map(|c| ground[c] + (sky[c] - ground[c]) * up);
+    for dome in &lighting.domes[..lighting.dome_count] {
+        env = math::add(env, dome.shine_at(r));
+    }
+    let mut spec = [0.0f32; 3];
+    for (i, lamp) in lighting.lamps[..lighting.count].iter().enumerate() {
+        let (l, e, cos) = lamp.lit(p, n);
+        if cos <= 0.0 {
+            continue;
+        }
+        let e = math::scale(e, seen(i, l));
+        let nl = math::dot(n, l);
+        k = math::add(k, math::scale(e, cos * lamp.diffuse));
+        // No highlight from a lamp whose light comes from below the horizon.
+        if nl > 0.0 && lamp.specular != 0.0 {
+            let h = math::normalize(math::add(l, v));
+            let lobe = energy::ggx(nl, nv, math::dot(n, h), layers.roughness) * lamp.specular;
+            let vh = math::dot(v, h);
+            for c in 0..3 {
+                spec[c] += e[c] * lobe * energy::schlick(layers.f0[c], layers.f90, vh);
+            }
+        }
+    }
+    [0, 1, 2].map(|c| layers.diffuse[c] * k[c] + layers.reflect[c] * env[c] + spec[c])
+}
+
 /// Blinn's highlight term: the cosine between the normal `n` and the
-/// half-way vector of the light `l` and the view `v`, to `exponent`
-/// ([`Highlight::exponent`]).
+/// half-way vector of the light `l` and the view `v`, to `exponent` (the
+/// rig's [`SHININESS`]).
 pub(crate) fn blinn_to(n: Vec3, l: Vec3, v: Vec3, exponent: i32) -> f32 {
     let h = math::normalize(math::add(l, v));
     power(math::dot(n, h).max(0.0), exponent.max(0) as u32)
@@ -789,7 +942,7 @@ pub(crate) fn resolve_shadowed(frame: &Frame, samples: &Samples, shadows: Option
                     let n = [nd[0], nd[1], nd[2]];
                     let (sx, sy) = at_screen(k, x, y);
                     let p = unproject.at(sx, sy, nd[3]);
-                    let v = math::normalize(math::scale(p, -1.0));
+                    let v = unproject.towards_eye(p);
                     let a = samples.albedo[at];
                     let (a, shine) = ([a[0], a[1], a[2]], Highlight::unpack(a[3]));
                     let c = match shadows {

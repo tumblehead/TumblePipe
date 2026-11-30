@@ -1110,7 +1110,12 @@ pub(crate) fn render_kept(frame: &Frame, meshes: &[Mesh], smooth: &[Option<&[Vec
     if !blur::active(frame, meshes) {
         let offsets = composite::sample_offsets(frame.samples);
         let mut samples = scratch.samples(frame.width, frame.height, &offsets);
-        let pass = Pass { layers: 0..offsets.len(), world_to_clip: frame.world_to_clip, view: View::new(&frame.view_to_world), time: None };
+        let pass = Pass {
+            layers: 0..offsets.len(),
+            world_to_clip: frame.world_to_clip,
+            view: View::new(&frame.view_to_world).seen_by(&frame.world_to_clip),
+            time: None,
+        };
         render_passes(
             frame,
             meshes,
@@ -1216,7 +1221,12 @@ fn smooth_of<'a>(meshes: &[Mesh], given: &[Option<&'a [Vec3]>], made: &'a [Optio
 #[cfg(all(test, feature = "gpu"))]
 pub(crate) fn render_buffer(frame: &Frame, meshes: &[Mesh]) -> Samples {
     let offsets = composite::sample_offsets(frame.samples);
-    let pass = Pass { layers: 0..offsets.len(), world_to_clip: frame.world_to_clip, view: View::new(&frame.view_to_world), time: None };
+    let pass = Pass {
+        layers: 0..offsets.len(),
+        world_to_clip: frame.world_to_clip,
+        view: View::new(&frame.view_to_world).seen_by(&frame.world_to_clip),
+        time: None,
+    };
     let made = smooth_missing(meshes, &[]);
     let mut samples = Samples::empty(frame.width, frame.height, offsets.clone());
     render_passes(

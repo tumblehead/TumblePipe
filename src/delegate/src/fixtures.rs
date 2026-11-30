@@ -34,6 +34,25 @@ pub(crate) fn camera() -> (Mat4, Mat4) {
 }
 
 /// `width` x `height` through [`camera`], `samples` a pixel.
+/// `camera`'s orthographic twin: the same place and axis, the frame
+/// `half` units each way of its axis at every depth, clip w 1 everywhere.
+pub(crate) fn ortho_camera(half: f64) -> (Mat4, Mat4) {
+    let mut view_to_world = math::IDENTITY;
+    view_to_world[14] = 5.0;
+    let mut world_to_view = math::IDENTITY;
+    world_to_view[14] = -5.0;
+    let (n, f) = (0.1f64, 100.0f64);
+    let s = 1.0 / half;
+    #[rustfmt::skip]
+    let proj: Mat4 = [
+        s, 0.0, 0.0, 0.0,
+        0.0, s, 0.0, 0.0,
+        0.0, 0.0, -2.0 / (f - n), 0.0,
+        0.0, 0.0, -(f + n) / (f - n), 1.0,
+    ];
+    (math::mul(&world_to_view, &proj), view_to_world)
+}
+
 pub(crate) fn abi_frame(width: u32, height: u32, samples: u32) -> ThFrame {
     let (world_to_clip, view_to_world) = camera();
     ThFrame { samples, ..ThFrame::new(width, height, world_to_clip, view_to_world) }
@@ -67,5 +86,6 @@ pub(crate) fn mesh_view(points: &[Vec3], triangles: &[[u32; 3]], transforms: &[M
         highlight: 0,
         specular: 0.0,
         roughness: 0.0,
+        metallic: 0.0,
     }
 }

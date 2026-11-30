@@ -12,6 +12,40 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.137.0 — 2026-11-30
+
+### Features
+- feat(tumbleview): a black background, as Karma draws it (`0bc1b2a1`)
+- feat(tumbleview): spots, IES, dome HDRIs and area lights as in Karma (`1368065a`)
+- feat(settings): a quicker department pool editor (#122) (`3f83c949`)
+- feat(entity-editor): a Departments column for assets and categories (#121) (`ce88158d`)
+- feat(workfiles): recover a crashed workfile in one step (#123) (`5e8504b4`)
+- feat(project): Windows Explorer icons on the project's top folders (#124) (`34124901`)
+- feat(material): th::material can take its Material Path from an asset (#120) (`b930554c`)
+
+### Fixes
+- fix(tumbleview): lights closer to Karma, no false floor occlusion (`1ada34f8`)
+- fix(departments): the Departments dialog says where an entity's departments come from (`d2690d93`)
+- fix(material): th::material binds its material whether or not the Material Path ends in "/" (`ee3c8807`)
+
+### Documentation
+- docs(upgrading): folder desktop.ini, departments storage and the File menu for v1.137.0 (`e4d7e2d3`)
+- docs(tumbleview): the backdrop comments say black (`efbbae55`)
+- docs(tumbleview): lights, shadows and node docs say what TumbleView now does (`6aa6067e`)
+- docs(tumbleview): spots, IES, dome HDRIs and area lights against Karma (`08f22f4c`)
+- docs(tumbleview): cylinder, light multipliers, point shadows, probe fix (`915c37d8`)
+- docs(workfiles): Recovering after a crash, and why Labs' Open Crashfile misses (#123) (`d9c13ed4`)
+
+### Tests
+- test(build): the core exports eight functions, th_dome_create among them (`02acf039`)
+- test(tumbleview): lights through any camera, none from below the horizon (`1e281066`)
+- test(archive): projects with Explorer folder icons inventory desktop.ini as noise (#124) (`e8128f60`)
+- test(workfiles): the crash notice offers each crash file once, and the menu entry ships (#123) (`48ae50ea`)
+- test(workfiles): crash file names, matching and one-step recovery (#123) (`8877bd6b`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.136.0 (`37616bac`)
+
 ## v1.136.0 — 2026-11-30
 
 ### Features

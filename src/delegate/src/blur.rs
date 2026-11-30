@@ -361,11 +361,8 @@ impl Plan {
             };
             let base = camera.unwrap_or(frame.view_to_world);
             let Some(lens) = b.lens else {
-                return LayerCamera {
-                    world_to_clip: camera.map_or(frame.world_to_clip, |c| math::mul(&affine_inverse(&c), &proj)),
-                    view: View::new(&base),
-                    time,
-                };
+                let world_to_clip = camera.map_or(frame.world_to_clip, |c| math::mul(&affine_inverse(&c), &proj));
+                return LayerCamera { world_to_clip, view: View::new(&base).seen_by(&world_to_clip), time };
             };
             let (dx, dy) = lens_point(g, n);
             let (lx, ly) = ((dx * lens.radius) as f64, (dy * lens.radius) as f64);
@@ -382,11 +379,8 @@ impl Plan {
             offset[12] = lx;
             offset[13] = ly;
             let world_to_view = affine_inverse(&base);
-            LayerCamera {
-                world_to_clip: math::mul(&math::mul(&world_to_view, &shear), &proj),
-                view: View::new(&math::mul(&offset, &base)),
-                time,
-            }
+            let world_to_clip = math::mul(&math::mul(&world_to_view, &shear), &proj);
+            LayerCamera { world_to_clip, view: View::new(&math::mul(&offset, &base)).seen_by(&world_to_clip), time }
         };
         let chunks = (0..n / per_chunk).map(|c| (0..per_chunk).map(|k| layer(c, k)).collect()).collect();
         Plan { chunks }

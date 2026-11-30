@@ -34,6 +34,7 @@ mod cancel;
 pub mod composite;
 pub mod curves;
 pub mod dome;
+pub mod energy;
 pub mod ffi;
 #[cfg(feature = "gpu")]
 pub mod gpu;

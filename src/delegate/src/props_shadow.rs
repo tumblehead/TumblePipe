@@ -72,7 +72,7 @@ fn perspective(view_to_world: Mat4, tan: f64, aspect: f64) -> (Mat4, Mat4) {
 }
 
 /// A unit sphere about the origin: `rings` x `2 rings` quads, cut in two.
-fn sphere(rings: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+pub(crate) fn sphere(rings: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let segs = rings * 2;
     let mut points = Vec::new();
     for i in 0..=rings {

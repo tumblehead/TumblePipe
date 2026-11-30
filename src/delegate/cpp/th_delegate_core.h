@@ -67,13 +67,17 @@ struct ThMeshView {
     // Nonzero: it casts no shadows (Karma's render visibility leaves shadow
     // rays out); 0 casts.
     uint32_t no_shadow;
-    // Nonzero: its material says how it shines, by specular (reflectance at
-    // normal incidence, F0: 0.04 for a dielectric of IOR 1.5) and roughness
-    // (perceptual, 0 to 1). 0 shines as the fixed rig does (display colour
+    // Nonzero: its material says how it shines, by specular (its dielectric
+    // layer's reflectance at normal incidence, F0: 0.04 for an IOR of 1.5),
+    // roughness (perceptual, 0 to 1) and metallic (0 to 1; a metal reflects
+    // its base colour): 2 when its metals give back the light a single
+    // bounce loses (MaterialX standard_surface, OpenPBR), 1 when not
+    // (UsdPreviewSurface). 0 shines as the fixed rig does (display colour
     // alone, a material we cannot read).
     uint32_t highlight;
     float specular;
     float roughness;
+    float metallic;
 };
 
 // A basis curves or points prim (src/curves.rs): drawn as camera-facing
@@ -232,7 +236,7 @@ ThDome const* th_dome_create(float const* pixels, uint32_t width, uint32_t heigh
 
 // The layout src/ffi.rs asserts (64-bit targets).
 static_assert(sizeof(ThTextureTile) == 16 && offsetof(ThTextureTile, texture) == 8, "ThTextureTile layout");
-static_assert(sizeof(ThMeshView) == 168 && offsetof(ThMeshView, roughness) == 160, "ThMeshView layout");
+static_assert(sizeof(ThMeshView) == 168 && offsetof(ThMeshView, metallic) == 164, "ThMeshView layout");
 static_assert(sizeof(ThCurvesView) == 128 && offsetof(ThCurvesView, no_shadow) == 124, "ThCurvesView layout");
 static_assert(sizeof(ThLight) == 240 && offsetof(ThLight, dome) == 232, "ThLight layout");
 static_assert(sizeof(ThFrame) == 888 && offsetof(ThFrame, rec709_to_scene) == 848, "ThFrame layout");

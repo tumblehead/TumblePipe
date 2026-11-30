@@ -114,23 +114,25 @@ struct Globals {
     up: [f32; 4],
     back: [f32; 4],
     jitter: [f32; 4],
-    light: [[f32; 4]; 3],
+    light: [[f32; 4]; 5],
     clay: [f32; 4],
     shade: [u32; 4],
     lamps: [[[f32; 4]; 7]; MAX_LIGHTS],
 }
 
-/// A frame's [`Lighting`] as both shaders read it: sky, ground and
-/// highlight (`Globals::light`, `PostGlobals::light`), and the lamps.
+/// A frame's [`Lighting`] as both shaders read it: sky, ground, the rig's
+/// highlight, and the sky and ground material surfaces reflect
+/// (`Globals::light`, `PostGlobals::light`), and the lamps.
 struct Lights {
-    head: [[f32; 4]; 3],
+    head: [[f32; 4]; 5],
     lamps: [[[f32; 4]; 7]; MAX_LIGHTS],
     /// Lamp i's IES table at `i * IES_LEN` (`ies.rs`), zero for a lamp
     /// without; empty when no lamp has one.
     ies: Vec<f32>,
     /// The textured domes as the shaders' `domes` buffer takes them
     /// ([`DOMES_LEN`] vec4s: their count, then per dome its three rows into
-    /// its frame and its colour, then their maps).
+    /// its frame (in their w, its shine: `DomeLamp::shine`) and its colour,
+    /// then their maps).
     domes: Vec<[f32; 4]>,
 }
 
@@ -163,7 +165,7 @@ impl Lights {
             domes.resize(DOMES_LEN, [0.0; 4]);
             for (i, dome) in l.domes[..l.dome_count].iter().enumerate() {
                 for (r, row) in dome.to_dome.iter().enumerate() {
-                    domes[1 + 4 * i + r] = [row[0], row[1], row[2], 0.0];
+                    domes[1 + 4 * i + r] = [row[0], row[1], row[2], dome.shine[r]];
                 }
                 domes[1 + 4 * i + 3] = [dome.color[0], dome.color[1], dome.color[2], 0.0];
                 let map = 1 + 4 * MAX_DOMES + i * crate::dome::DOME_LEN;
@@ -172,12 +174,14 @@ impl Lights {
                 }
             }
         }
-        let (s, g) = (l.sky, l.ground);
+        let (s, g, ss, gs) = (l.sky, l.ground, l.sky_shine, l.ground_shine);
         Lights {
             head: [
                 [s[0], s[1], s[2], l.count as f32],
                 [g[0], g[1], g[2], 0.0],
                 [composite::SPECULAR, composite::SHININESS as f32, 0.0, 0.0],
+                [ss[0], ss[1], ss[2], 0.0],
+                [gs[0], gs[1], gs[2], 0.0],
             ],
             lamps,
             ies,
@@ -235,7 +239,7 @@ struct PostGlobals {
     tiers01: [f32; 4],
     tier2: [f32; 4],
     ao: [f32; 4],
-    light: [[f32; 4]; 3],
+    light: [[f32; 4]; 5],
     clay: [f32; 4],
     backdrop: [f32; 4],
     pattern: [[u32; 4]; 4],
@@ -277,6 +281,8 @@ unsafe trait Pod: Copy {}
 // SAFETY: 4-byte numbers, and arrays of them, have no padding.
 unsafe impl Pod for f32 {}
 // SAFETY: as above.
+unsafe impl Pod for [f32; 2] {}
+// SAFETY: as above.
 unsafe impl Pod for [f32; 3] {}
 // SAFETY: as above.
 unsafe impl Pod for [f32; 4] {}
@@ -301,12 +307,12 @@ pod_structs! {
     Instance { [[f32; 4]; 4], [[f32; 4]; 3], [[f32; 4]; 4] }
     Globals {
         [[f32; 4]; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4],
-        [[f32; 4]; 3], [f32; 4], [u32; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
+        [[f32; 4]; 5], [f32; 4], [u32; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
     }
     MeshParams { [f32; 4], [i32; 4], [[i32; 4]; 25] }
     PostGlobals {
         [u32; 4], [u32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4],
-        [[f32; 4]; 3], [f32; 4], [f32; 4], [[u32; 4]; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
+        [[f32; 4]; 5], [f32; 4], [f32; 4], [[u32; 4]; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
     }
     PostLayer { [f32; 4], [u32; 4] }
     ShadowInstance { [[f32; 4]; 4] }
@@ -532,6 +538,10 @@ struct Gpu {
     sum_layout: wgpu::BindGroupLayout,
     sum: SumPipelines,
     sampler: wgpu::Sampler,
+    /// The material surfaces' directional albedo table
+    /// ([`crate::energy::table`]), the same every frame (gpu.wgsl and
+    /// post.wgsl `energy`).
+    energy: wgpu::Buffer,
     limits: wgpu::Limits,
     /// The last frame's targets, kept while the size and sample count do.
     targets: Option<Targets>,
@@ -1149,6 +1159,17 @@ impl Gpu {
                     },
                     count: None,
                 },
+                // The directional albedo table (gpu.wgsl `energy`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1388,6 +1409,7 @@ impl Gpu {
                 storage(12, false),
                 storage(13, true),
                 storage(14, true),
+                storage(15, true),
             ],
         });
         // Its second: the shadow maps and what they are looked up with.
@@ -1479,6 +1501,11 @@ impl Gpu {
         let none_view = none_maps
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let shadow_none = shadow_bind(&device, &shadow_layout, &none_view, None);
+        let energy = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("energy"),
+            contents: bytes(crate::energy::table()),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         Ok(Gpu {
             device,
             queue,
@@ -1500,6 +1527,7 @@ impl Gpu {
             sum_layout,
             sum,
             sampler,
+            energy,
             limits,
             targets: None,
         })
@@ -1671,6 +1699,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 12, resource: whole(&bounce) },
                 wgpu::BindGroupEntry { binding: 13, resource: whole(&ies) },
                 wgpu::BindGroupEntry { binding: 14, resource: whole(&domes) },
+                wgpu::BindGroupEntry { binding: 15, resource: self.energy.as_entire_binding() },
             ],
         });
         self.targets.insert(Targets {
@@ -1896,11 +1925,11 @@ impl Gpu {
             .map(|(k, &(ox, oy))| {
                 let (wc, view, time) = match chunk {
                     Some(l) => (l[k].world_to_clip, l[k].view, if motion { l[k].time } else { 0.0 }),
-                    None => (frame.world_to_clip, View::new(&frame.view_to_world), 0.0),
+                    None => (frame.world_to_clip, View::new(&frame.view_to_world).seen_by(&frame.world_to_clip), 0.0),
                 };
                 let globals = Globals {
                     clip: rows(&wc),
-                    eye: [view.eye[0], view.eye[1], view.eye[2], 1.0],
+                    eye: [view.eye[0], view.eye[1], view.eye[2], if view.ortho { 0.0 } else { 1.0 }],
                     right: axis(view.axes[0]),
                     up: axis(view.axes[1]),
                     back: axis(view.axes[2]),
@@ -1922,6 +1951,7 @@ impl Gpu {
                         wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 1, resource: ies.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 2, resource: domes.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: gpu.energy.as_entire_binding() },
                     ],
                 })
             })
@@ -3078,12 +3108,19 @@ mod tests {
     /// A drawn sample's packed highlight: the rig's, none, a material's, or
     /// something that is not one (read as the rig's).
     fn any_highlight(r: &mut u64) -> f32 {
-        const JUNK: [f32; 5] = [f32::NAN, f32::INFINITY, -1.0, 16_777_216.0, 1e30];
+        // 2_097_664: the old packing (strength 0.5, exponent 32), no material bit.
+        const JUNK: [f32; 6] = [f32::NAN, f32::INFINITY, -1.0, 16_777_216.0, 1e30, 2_097_664.0];
         match next(r) % 8 {
             0 => crate::composite::Highlight::RIG.pack(),
             1 => crate::composite::Highlight::NONE.pack(),
-            2 => JUNK[(next(r) % 5) as usize],
-            _ => crate::composite::Highlight::of_material((next(r) % 1001) as f32 / 1000.0, (next(r) % 1001) as f32 / 1000.0).pack(),
+            2 => JUNK[(next(r) % 6) as usize],
+            _ => crate::composite::Highlight::material(
+                (next(r) % 1001) as f32 / 1000.0,
+                (next(r) % 1001) as f32 / 1000.0,
+                [0.0, 1.0, (next(r) % 1001) as f32 / 1000.0][(next(r) % 3) as usize],
+                next(r).is_multiple_of(2),
+            )
+            .pack(),
         }
     }
 
@@ -3103,9 +3140,9 @@ mod tests {
         /// axes, and away from the camera, which the scene pass never
         /// stores but `oct_encode`'s other half must still round-trip
         /// through `oct_decode`), and a highlight of the rig, none, any
-        /// material's, or junk (NaN, infinite, negative, too large: the
-        /// rig's on both), sample by sample, in any shading and occlusion
-        /// setting.
+        /// material's, or junk (NaN, infinite, negative, too large, the old
+        /// packing without the material bit: the rig's on both), sample by
+        /// sample, in any shading and occlusion setting.
         #[test]
         fn the_post_pass_reads_any_normal_and_highlight_as_the_cpu(
             boxes in prop::collection::vec(a_box(), 1..4),
@@ -3179,12 +3216,17 @@ mod tests {
         /// Each surface's own highlight (the rig's, none, or a material's:
         /// composite::Highlight) shines on the GPU as on the CPU, opaque
         /// through the post pass (the normal target's packed highlight) and
-        /// see-through in the scene pass (the mesh's own), lit and clay.
+        /// see-through in the scene pass (the mesh's own), lit and clay,
+        /// with shadows (post.wgsl's light_material takes each lamp's
+        /// visibility) and without. (A floor's long edges part a pixel
+        /// differently at these sizes: fixed_material_scenes_match_the_cpu
+        /// has material floors.)
         #[test]
         fn material_highlights_match_the_cpu(
             boxes in prop::collection::vec((a_box(), crate::props_highlight::highlights(), prop::bool::weighted(0.3)), 1..5),
             samples in prop::sample::select(vec![1usize, 4]),
             shading in prop::sample::select(vec![Shading::Lit, Shading::Clay]),
+            shadows: bool,
             (w, h) in (24usize..120, 16usize..90),
             lights in scene_lights(),
         ) {
@@ -3198,12 +3240,154 @@ mod tests {
                     ..mesh(p, t, &one)
                 })
                 .collect();
-            let f = Frame { shading, ao: false, lights, ..frame(w, h, samples) };
+            let f = Frame { shading, ao: false, shadows, lights, ..frame(w, h, samples) };
             let (color, depth) = compare(&f, &meshes);
             let allowed = DIFFERING.max(1.5 / (w * h) as f32);
             prop_assert!(depth <= allowed && color <= allowed, "{} of the pixels differ in colour, {} in depth ({}x{}, {} samples)",
                          color, depth, w, h, samples);
         }
+    }
+
+    /// The fixed material scenes' shapes (points, triangles), their
+    /// placings and their looks (base colour, highlight).
+    type MaterialBalls = (Vec<(Vec<Vec3>, Vec<[u32; 3]>)>, Vec<[Mat4; 1]>, [(Vec3, composite::Highlight); 4]);
+
+    /// Three balls on a floor, each its own material: a glossy dielectric
+    /// (MaterialX), a compensated gold, an uncompensated copper
+    /// (UsdPreviewSurface), the floor half metal and rough.
+    fn material_balls() -> MaterialBalls {
+        use composite::Highlight;
+        let ball = crate::props_shadow::sphere(16);
+        let at = |x: f64, z: f64| {
+            let mut m = IDENTITY;
+            (m[0], m[5], m[10]) = (0.7, 0.7, 0.7);
+            (m[12], m[13], m[14]) = (x, -0.3, z);
+            [m]
+        };
+        let looks = [
+            ([0.7, 0.2, 0.15], Highlight::material(0.04, 0.3, 0.0, true)),
+            ([1.0, 0.77, 0.34], Highlight::material(0.04, 0.45, 1.0, true)),
+            ([0.95, 0.64, 0.54], Highlight::material(0.04, 0.6, 1.0, false)),
+            ([0.5, 0.55, 0.6], Highlight::material(0.04, 0.8, 0.5, true)),
+        ];
+        (vec![ball.clone(), ball.clone(), ball, floor()], vec![at(-1.6, -1.0), at(0.0, -1.5), at(1.6, -1.0), [IDENTITY]], looks)
+    }
+
+    /// The fixed material scenes' lights: the rig, a sun, a sphere, a rect
+    /// overhead, an even dome with a sphere, a textured dome with a sun.
+    fn material_lightings() -> Vec<(&'static str, crate::lights::SceneLights)> {
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let placed = |shape, radiance: Vec3, toward: Vec3, at: Vec3| {
+            let mut m = crate::props_highlight::aimed(math::normalize(toward));
+            (m[12], m[13], m[14]) = (at[0] as f64, at[1] as f64, at[2] as f64);
+            SceneLight::placed(shape, radiance, true, false, 0.53, [0.3, 1.5, 1.0, 1.0], &m)
+        };
+        let sun = placed(LightShape::Distant, [2.5, 2.4, 2.2], [-0.5, 0.8, 0.6], [0.0; 3]);
+        let bulb = placed(LightShape::Sphere, [40.0, 36.0, 30.0], [0.0, 0.0, 1.0], [2.0, 2.5, 1.5]);
+        let card = placed(LightShape::Rect, [12.0; 3], [0.0, 1.0, 0.0], [0.0, 3.0, 0.0]);
+        let even = placed(LightShape::Dome, [0.6, 0.65, 0.7], [0.0, 0.0, 1.0], [0.0; 3]);
+        // Not white and its specular not 1: what it shines differs from its
+        // light.
+        let sky = SceneLight {
+            dome: Some(crate::dome::tests::smooth_dome(&[0.3, 0.9, -0.4, 0.5])),
+            specular: 0.5,
+            ..placed(LightShape::Dome, [1.3, 1.2, 1.0], [0.0, 0.0, 1.0], [0.0; 3])
+        };
+        vec![
+            ("rig", SceneLights::NONE),
+            ("sun", SceneLights::new(&[sun])),
+            ("sphere", SceneLights::new(&[bulb])),
+            ("rect", SceneLights::new(&[card])),
+            ("even dome + sphere", SceneLights::new(&[even, bulb])),
+            ("textured dome + sun", SceneLights::new(&[sky, sun])),
+        ]
+    }
+
+    /// Fixed scenes the random ones may miss: three material balls on a
+    /// material floor under each kind of light, with shadows and without,
+    /// one sample and four, the balls opaque (post.wgsl shades them) and
+    /// see-through (gpu.wgsl's scene pass does), through a perspective and
+    /// an orthographic camera (seen along its axis): the GPU draws the CPU's
+    /// picture, and that picture is not the rig's (the material path ran,
+    /// on both).
+    #[test]
+    fn fixed_material_scenes_match_the_cpu() {
+        let (shapes, at, looks) = material_balls();
+        let build = |rig: bool, opacity: f32| -> Vec<Mesh> {
+            shapes
+                .iter()
+                .zip(&at)
+                .zip(looks)
+                .enumerate()
+                .map(|(i, (((p, t), at), (base_color, highlight)))| Mesh {
+                    base_color,
+                    highlight: if rig { composite::Highlight::RIG } else { highlight },
+                    opacity: if i < 3 { opacity } else { 1.0 },
+                    ..mesh(p, t, at)
+                })
+                .collect()
+        };
+        let cameras = [("perspective", camera()), ("orthographic", crate::fixtures::ortho_camera(3.0))];
+        for ((name, lights), (lens, (world_to_clip, view_to_world))) in
+            material_lightings().into_iter().flat_map(|l| cameras.map(|c| (l, c)))
+        {
+            for (shadows, opacity) in [(false, 1.0), (true, 1.0), (false, 0.5), (true, 0.5)] {
+                let (meshes, rig) = (build(false, opacity), build(true, opacity));
+                for samples in [1usize, 4] {
+                    let f = Frame { ao: false, shadows, lights, world_to_clip, view_to_world, ..frame(128, 96, samples) };
+                    let (color, depth) = compare(&f, &meshes);
+                    assert!(color <= DIFFERING && depth <= DIFFERING,
+                            "{name}, {lens}, shadows {shadows}, opacity {opacity}, {samples} samples: {color} of the pixels differ in colour, {depth} in depth");
+                    let changed = differences(&raster::render(&f, &meshes), &raster::render(&f, &rig)).0;
+                    assert!(changed > 0.05, "{name}: only {changed} of the pixels differ from the rig's highlight");
+                }
+            }
+        }
+    }
+
+    /// The bounce takes and gives by a surface's diffuse layer: a metal
+    /// floor takes none of a red ball's light (a dielectric one does), and
+    /// a metal ball gives the floor none (a dielectric one does).
+    #[test]
+    fn a_metal_takes_and_gives_no_bounce() {
+        use composite::Highlight;
+        let (w, h) = (160, 120);
+        let (fp, ft) = floor();
+        let (bp, bt) = crate::props_shadow::sphere(16);
+        let mut place = IDENTITY;
+        (place[0], place[5], place[10]) = (0.7, 0.7, 0.7);
+        (place[13], place[14]) = (-0.3, -1.0);
+        let (one, ball_at) = ([IDENTITY], [place]);
+        let dielectric = Highlight::material(0.04, 0.5, 0.0, true);
+        let metal = Highlight::material(0.04, 0.5, 1.0, true);
+        // What the floor took from the bounce, at most and in all.
+        let floor_bounce = |floor: Highlight, ball: Highlight| -> (f32, f32) {
+            let ground = || Mesh { base_color: [0.9; 3], highlight: floor, ..mesh(&fp, &ft, &one) };
+            let meshes = [ground(), Mesh { base_color: [0.9, 0.1, 0.05], highlight: ball, ..mesh(&bp, &bt, &ball_at) }];
+            let only_floor = [ground()];
+            let gpu = |f: &Frame, m: &[Mesh]| render(f, m, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
+            let lit = Frame { ao_cascades: true, ..frame(w, h, 1) };
+            let (full, open) = (gpu(&lit, &meshes), gpu(&Frame { ao: false, ..lit }, &meshes));
+            let occlusion = gpu(&Frame { shading: Shading::Occlusion, ..lit }, &meshes);
+            let alone = gpu(&lit, &only_floor);
+            let (mut most, mut all) = (0.0f32, 0.0f32);
+            for i in 0..w * h {
+                // The floor's pixels: drawn the same with the ball as without.
+                if full.depth[i] >= 1.0 || (full.depth[i] - alone.depth[i]).abs() > 1e-6 {
+                    continue;
+                }
+                let red = full.color[i][0] - open.color[i][0] * occlusion.color[i][0];
+                most = most.max(red / open.color[i][0].max(1e-3));
+                all += red.max(0.0);
+            }
+            (most, all)
+        };
+        let (_, takes) = floor_bounce(dielectric, dielectric);
+        let (most, _) = floor_bounce(metal, dielectric);
+        assert!(takes > 1.0, "a dielectric floor took {takes} of the ball's bounce");
+        assert!(most <= 1e-3, "a metal floor took {most} of its light more from the bounce");
+        let (_, given) = floor_bounce(dielectric, metal);
+        assert!(given <= 0.02 * takes, "a metal ball gave the floor {given} (a dielectric one {takes})");
     }
 
     /// The probe gather's occlusion (`post.wgsl` `probes`) drawn alone: a

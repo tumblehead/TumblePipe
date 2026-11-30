@@ -3067,15 +3067,15 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
   `angular`); nine spherical harmonics were 15% off under the sun. Up to
   four textured domes are kept apart (`lights::MAX_DOMES`), any past them
   joining the even dome as bright as their map's mean. A dome draws no
-  background (nor does Karma's unless its render light geometry is on) and
-  adds no highlight. Every light also adds a highlight where it lights the sample:
-  its strength x the light it gives the sample x (n.h)^exponent, h
-  half-way between the light and the view (see "hdThPlayblast: material
-  highlights" for where the strength and exponent come from: a surface's
-  material, else the fixed rig's `composite::SPECULAR` 0.5 and
-  `SHININESS` 32; the rig's key peaks at 0.31). Clay is lit the same,
-  with the rig's highlight on every surface; albedo and occlusion are not
-  lit.
+  background (nor does Karma's unless its render light geometry is on);
+  a surface with a material reflects it, blurred (its map read along the
+  mirror direction, by its specular). Every light also adds a highlight
+  where it lights the sample: for a surface with a material its GGX lobe
+  (see "hdThPlayblast: material highlights"), else the fixed rig's Blinn,
+  `composite::SPECULAR` 0.5 x the light it gives the sample x
+  (n.h)^`SHININESS` 32, h half-way between the light and the view (the
+  rig's key peaks at 0.31). Clay is lit the same, with the rig's highlight
+  on every surface; albedo and occlusion are not lit.
 - **Brightness is Karma's**, measured with Karma CPU (Houdini 22.0.429; the
   cylinder 22.0.508) on a 0.5 grey Lambert plane two units under each
   light: the table in
@@ -3121,58 +3121,111 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
 
 ### hdThPlayblast: material highlights
 
-A surface's highlight (`composite::Highlight`, TP #112) is its material's
-when the shim knows the material's family, else the fixed rig's (0.5,
-exponent 32): a surface with display colour alone, a material of another
-family, and every surface in clay shading keep the rig's.
+A surface shines by its material (`composite::Highlight::Material`, TP
+#112, made energy-conserving after it) when the shim knows the material's
+family, else as the fixed rig does (`Highlight::Rig`: the full albedo
+diffuse plus a Blinn highlight of 0.5, exponent 32). A surface with display
+colour alone, a material of another family, and every surface in clay
+shading keep the rig's, bit for bit the picture before materials were read.
 
 - **From the material** (`ThMaterial::_ReadHighlight` in
-  `cpp/delegate.cpp`): its reflectance at normal incidence, F0, and its
-  perceptual roughness, read as constants; an input left unauthored (Hydra
-  does not pass it on) or wired to a texture takes the family's default.
-  UsdPreviewSurface: roughness (0.5); in the specular workflow F0 is
-  `specularColor`'s luminance (0), else `((ior - 1) / (ior + 1))^2` (ior
-  1.5: 0.04) blended to `diffuseColor`'s luminance by `metallic` (0).
-  MaterialX standard_surface: `specular_roughness` (0.2); F0 `specular`
-  (1) x `specular_color`'s luminance (1) x F0 of `specular_IOR` (1.5),
-  blended to `base_color` by `metalness` (0). OpenPBR: the same with
-  `specular_weight`, `specular_ior`, `base_metalness` and roughness 0.3.
-  The view carries them as `ThMeshView::highlight` (nonzero: read),
-  `specular` (F0) and `roughness`; a zeroed view is the rig's.
-- **The lobe** (`Highlight::of_material`): normalized Blinn-Phong for the
-  microfacet lobe, alpha = roughness^2, exponent n = 2 / alpha^2 - 2
-  (0 to 255, whole), strength F0 x (n + 2) / 8, so a default
-  UsdPreviewSurface (F0 0.04, roughness 0.5: n 30) peaks at 0.16 over its
-  diffuse, not the rig's 0.5, and a matte one (F0 0) has none. In TP
-  #112's measurement against Karma CPU, a matte surface's head-on hotspot
-  read 0.99 under the rig's highlight where Karma's read 0.50.
+  `cpp/delegate.cpp`): the dielectric layer's reflectance at normal
+  incidence (F0), the perceptual roughness and the metalness, read as
+  constants; an input left unauthored (Hydra does not pass it on) or wired
+  to a texture takes the family's default. UsdPreviewSurface: roughness
+  (0.5); in the specular workflow F0 is `specularColor`'s luminance (0) and
+  no metal, else F0 of `ior` (1.5: 0.04) and `metallic` (0).
+  MaterialX standard_surface: `specular_roughness` (0.2), F0 `specular` (1)
+  x `specular_color`'s luminance (1) x F0 of `specular_IOR` (1.5),
+  `metalness` (0). OpenPBR: the same with `specular_weight`,
+  `specular_ior`, `base_metalness` and roughness 0.3. The view carries them
+  as `ThMeshView::highlight` (0 the rig, 1 UsdPreviewSurface, 2 MaterialX:
+  whose metals are compensated), `specular` (F0), `roughness` and
+  `metallic`; a zeroed view is the rig's.
+- **The model** (`src/energy.rs`, `composite::Layers` and
+  `light_material`; measured against Karma 22.0.508 first, as the light
+  work was): a GGX lobe (alpha = roughness^2, held at roughness 0.3 or
+  more: a lamp is no point and a smoother lobe only flickers), the
+  height-correlated Smith masking and Schlick's Fresnel with F90 = clamp(50
+  F0). The diffuse is the base colour x (1 - metallic) x (1 - E(n.v)),
+  E the dielectric lobe's directional albedo toward the viewer, as Karma
+  scales it (albedo scaling toward the view only: Karma's diffuse does not
+  darken toward the light). A metal reflects its base colour and has no
+  diffuse; MaterialX metals are compensated for the light a single bounce
+  loses (x 1 / E_ss, uncoloured: a white metal stays white), a
+  UsdPreviewSurface metal is not (Karma's is not). A part-metal surface is
+  the two lobes mixed by metallic (F0 and F90 both: Schlick is linear in
+  them). The ambient and domes are reflected from the mirror direction by
+  E (their light there, not a sharp reflection: a dome's map is read as
+  its irradiance); each lamp adds its lobe by its `specular`. E comes from
+  a 32 x 32 table of n.v and roughness (A, B with E = F0 A + F90 B), built
+  once by importance sampling (`energy::table`) and bound to both GPU
+  passes.
+- **Against Karma** (husk `BRAY_HdKarma` against
+  `HdThPlayblastRendererPlugin` on the GPU, materials of roughness 0.3 to 1
+  on a sphere seen by a perspective camera, under a dome and a sun at 0, 60
+  and 120 degrees, blurred, relative gap, the median over materials and
+  the worst material's 95th percentile): MaterialX dielectrics 0.1 to 0.2 %
+  (worst 1.6 to 3.1 %) under the dome and at 0 and 60 degrees,
+  UsdPreviewSurface ones 0.9 to 2.0 % (13 to 18 %); metals 0.3 to 2.2 %
+  (9 to 18 %), standard_surface metals under a dome 4.5 % (Karma's
+  whitening edge); lit from behind (120 degrees) 2 to 12 % (36 to 42 %),
+  where Karma's lobe leaves GGX. v1.137.0 read a metal 190 to 500 % of
+  Karma's and a dielectric's highlight at 75 degrees 0.06 of it. The CPU
+  and GPU agree to 0.03 % (worst 95th percentile).
 - **Through the render buffer** the highlight is one number,
-  `Highlight::pack` (exponent << 16 | strength in 1/1024ths, exact in an
-  f32): the CPU keeps it in the albedo sample's w, the GPU in the normal
-  target's z, the normal octahedral-encoded in xy (`oct_encode` in
-  `gpu.wgsl`, `oct_decode` in `post.wgsl`), distance in w; wgpu allows no
-  more than 32 bytes a sample across the colour targets, so there is no
-  target of its own. The scene pass takes the mesh's from
-  `MeshParams.mode.w`.
-- **Tests:** `src/props_highlight.rs` (packing, the lobe's range and
-  monotony in roughness, the highlight added over the diffuse the same
-  whatever the albedo, the rig's bit for bit the old light, and through the
-  ABI a matte material taking the rig's highlight away on opaque and
-  see-through surfaces); `gpu.rs` `material_highlights_match_the_cpu` and
-  `the_post_pass_reads_any_normal_and_highlight_as_the_cpu` (any normal,
-  any packed highlight or junk, through `oct_decode` and
-  `unpack_highlight`);
-  `.ci/smoke_delegate.py` `_check_material_highlights` (husk renders of a
-  wall under a head-on sun: a matte UsdPreviewSurface its bare colour, a
-  default one, standard_surface and OpenPBR of roughness 0.5 their colour
-  + 0.16, a matte GeomSubset over a default mesh material bare, on the CPU
-  and the GPU).
-- Not done: a metal's diffuse is kept (its base colour stays the diffuse
-  colour, F0 its luminance, so a metal is lighter than Karma's and its
-  highlight untinted); roughness or specular wired to a texture reads the
-  default; Karma's own material (the `kma` context) and other families,
-  and curves and points, keep the rig's highlight; no Fresnel and no
-  clear coat or sheen lobes.
+  `Highlight::pack` (a 24-bit word, exact in an f32: bit 23 says material,
+  then metallic in 6 bits, the compensate bit, sqrt(F0) and roughness in 8
+  bits each; the rig packs as 0 and anything without bit 23, junk or the
+  old packing, reads as the rig): the CPU keeps it in the albedo sample's
+  w, the GPU in the normal target's z, the normal octahedral-encoded in xy
+  (`oct_encode` in `gpu.wgsl`, `oct_decode` in `post.wgsl`), distance in
+  w; wgpu allows no more than 32 bytes a sample across the colour targets,
+  so there is no target of its own. The scene pass takes the mesh's from
+  `MeshParams.mode.w`. The GPU's bounce takes and gives light by a
+  surface's diffuse layer: a metal neither takes nor gives any.
+- **Tests:** `src/props_highlight.rs`: packing exact and junk the rig's;
+  the table against brute-force integrals of the lobe; the white furnace
+  (no material gives back more than 1, a white dielectric and a white
+  compensated metal all of it); lamps from every direction giving what the
+  furnace does; more F0 never less highlight or more diffuse, more metal
+  never more diffuse, rougher never a brighter peak; the rig's light and
+  clay bit for bit v1.137.0's (`rig_reference`); through the ABI a matte
+  material taking the rig's highlight away and a metal all highlight of its
+  colour, compensated brighter. `gpu.rs`: `material_highlights_match_the_cpu`
+  (random, with shadows and without), `fixed_material_scenes_match_the_cpu`
+  (three material balls on a material floor under the rig, a sun, a
+  sphere, a rect, an even dome and a textured one, shadows on and off,
+  opaque and see-through, and the picture not the rig's),
+  `a_metal_takes_and_gives_no_bounce`, and
+  `the_post_pass_reads_any_normal_and_highlight_as_the_cpu` (any packed
+  highlight or junk); of 24 shader mutations tried (Fresnel, masking,
+  the table, compensation, the packing's bits, shadows, the dome's shine,
+  the bounce) 23 fail one of them, and the 24th (the table's bilinear
+  weights swapped in the see-through pass) moves no pixel an 8-bit step. `.ci/smoke_delegate.py`
+  `_check_material_highlights` (husk renders of a wall under a head-on sun,
+  on the CPU and the GPU).
+- **An orthographic camera** sees every point from along its axis, as
+  Karma does (`composite::is_orthographic`: clip w the same for every
+  point; `View::seen_by`, `Unproject::towards_eye`, `post.wgsl`
+  `towards_eye`, `gpu.wgsl` `to_eye_of` with the eye's w 0): the view
+  vector and the side a surface's normal is turned to, for the rig's
+  highlight too. It used to be the direction to the camera's position, so
+  an orthographic view's highlights sat off Karma's: on the orthographic
+  sphere bench metals went from 4 to 9 % off Karma to 0.9 to 2.0 %,
+  MaterialX dielectrics from 0.8 to 1.1 % to 0.1 to 0.2 %. Perspective
+  pictures are unchanged to the bit. Tests: `props_highlight.rs`
+  `an_orthographic_camera_sees_along_its_axis` (a wall facing the camera
+  under a sun from behind it is one colour across, any highlight, opaque
+  or see-through) and `fixed_material_scenes_match_the_cpu` through both
+  cameras; each of the four sites put back as it was fails one of them.
+- Not done: roughness, specular or metalness wired to a texture reads the
+  default; a reflection is the dome's light blurred, never sharp; Karma's
+  standard_surface metals brighten toward white at grazing more than
+  Schlick does; past 75 degrees from the view Karma's lobe falls below any
+  GGX; no multiple scattering in a dielectric (Karma has none either), no
+  coat, sheen or thin film; Karma's own material (the `kma` context),
+  other families, and curves and points keep the rig's highlight.
 
 ### hdThPlayblast: colour spaces
 
@@ -3313,7 +3366,9 @@ interval split, which azeroth found loses thin occluders.
 - **Bounce:** in lit and clay shading the probes also gather light
   (`PostGlobals::tier2` z). `radiance` first writes the light each pixel
   sends on into `color` (free until the first sample's `accumulate`): its
-  colour under the ambient and the lamps, shadowed, without the highlight.
+  colour under the ambient and the lamps, shadowed, without the highlight
+  (a material surface's diffuse layer: none from a metal; a material
+  surface also takes the bounce by its diffuse layer).
   A ray that hits adds the hit pixel's light, and a probe keeps the mean
   over its directions in the `bounce` buffer (the pixels' bounce, then the
   probes', then a plane for the blur). The merge takes the bounce of the

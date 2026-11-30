@@ -5,6 +5,43 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.138.0
+
+### TumbleView: materials shade as in Karma
+
+A surface with a UsdPreviewSurface, MaterialX standard_surface or OpenPBR
+material now shades energy-conserving, as Karma does: what its specular
+layer reflects, its diffuse colour loses (more at grazing angles), a metal
+has no diffuse colour and reflects its base colour, and the sky and domes
+show in it as a soft reflection. Playblasts change where such materials
+are bound:
+
+- **Metals** come out much darker and tinted, as in Karma: gold reads gold
+  and dark away from its highlight, where it was a light diffuse grey
+  with a white highlight (190 to 500 % of Karma's brightness).
+- **Plastics and other dielectrics** come out a little darker at their
+  edges and brighter in a glancing highlight; head-on they barely change.
+- **Lit by the fixed rig** (no scene lights), material surfaces take the
+  new shading too.
+
+Unchanged, to the bit: a surface with only a display colour or another kind
+of material, the rig's highlight on it, and clay shading, through a
+perspective camera.
+
+The shim and core change together (`ThMeshView` gains `metallic`, and its
+`highlight` says which family: 1 UsdPreviewSurface, 2 MaterialX), so a
+TumblePipe update is all it takes; nothing to set. A comp or review that
+compared a new playblast's metals against an old one will see the change.
+
+### TumbleView: orthographic views shade as seen along the camera
+
+An orthographic camera (Houdini's Top, Front and Side views, or a camera
+set to orthographic) now shades every point as seen from along its axis,
+as Karma does; it shaded as if from a single eye at the camera's position.
+Highlights in those views move, the fixed rig's included: a flat wall
+facing the camera is now evenly lit by a light behind the camera, where a
+hotspot sat at its middle. Perspective views are unchanged.
+
 ## v1.137.0
 
 ### TumbleView: a black background

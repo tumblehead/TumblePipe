@@ -32,6 +32,9 @@ struct Globals {
     sky: vec4<f32>,
     ground: vec4<f32>,
     spec: vec4<f32>,
+    // The sky and ground material surfaces reflect (lights::Lighting::sky_shine)
+    sky_shine: vec4<f32>,
+    ground_shine: vec4<f32>,
     // CLAY_ALBEDO, 1 / layers
     clay: vec4<f32>,
     // BACKDROP_TOP, BACKDROP_BOTTOM (display-referred), 1 = transparent
@@ -103,6 +106,8 @@ struct Layer {
 @group(0) @binding(13) var<storage, read> ies: array<f32>;
 // The textured domes (gpu.rs Lights::domes).
 @group(0) @binding(14) var<storage, read> domes: array<vec4<f32>>;
+// The directional albedo table (energy::table): A, B.
+@group(0) @binding(15) var<storage, read> energy: array<vec2<f32>>;
 
 // The scene lights' shadows (src/shadow.rs; shadow::gpu_data lays this out
 // and holds every number in it): the maps the frame's casters were drawn
@@ -163,6 +168,15 @@ fn unproject(sx: f32, sy: f32, d: f32) -> vec3<f32> {
                      -d);
 }
 
+// composite::Unproject::towards_eye: from camera-space point `p` towards
+// the camera, to its origin or, orthographic (w11 0), along its +Z.
+fn towards_eye(p: vec3<f32>) -> vec3<f32> {
+    if (g.proj_w.x == 0.0) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    return safe_normalize(-p);
+}
+
 fn pixels_per_unit(d: f32) -> f32 {
     let cw = max(abs(-d * g.proj_w.x + g.proj_w.y), 1e-12);
     return g.proj_w.z / cw;
@@ -185,14 +199,6 @@ fn oct_decode(e: vec2<f32>) -> vec3<f32> {
     return safe_normalize(n);
 }
 
-// composite::Highlight::unpack: strength, exponent; out of range, the rig's.
-fn unpack_highlight(packed: f32) -> vec2<f32> {
-    if (!(packed >= 0.0 && packed < 16777216.0)) {
-        return g.spec.xy;
-    }
-    let word = u32(packed);
-    return vec2<f32>(f32(word & 65535u) / 1024.0, f32(word >> 16u));
-}
 
 fn texel(at: vec2<u32>) -> vec2<i32> {
     return vec2<i32>(i32(at.x), i32(at.y));
@@ -1031,6 +1037,131 @@ fn dome_light(n: vec3<f32>) -> vec3<f32> {
     return k;
 }
 
+// composite::Highlight::unpack's material, else the rig (energy.rs).
+struct Material {
+    // 1: a material; 0: the rig (none of the rest).
+    is: bool,
+    f0: f32,
+    roughness: f32,
+    metallic: f32,
+    compensate: bool,
+};
+
+fn unpack_material(packed: f32) -> Material {
+    var mat: Material;
+    mat.is = packed >= 8388608.0 && packed < 16777216.0;
+    if (!mat.is) {
+        return mat;
+    }
+    let word = u32(packed);
+    let f = f32((word >> 8u) & 255u) / 255.0;
+    mat.f0 = f * f;
+    mat.roughness = f32(word & 255u) / 255.0;
+    mat.metallic = f32((word >> 17u) & 63u) / 63.0;
+    mat.compensate = ((word >> 16u) & 1u) == 1u;
+    return mat;
+}
+
+const ENERGY_MU: u32 = 32u;
+const ENERGY_R: u32 = 32u;
+const MIN_ROUGHNESS: f32 = 0.3;
+
+// energy::albedo: the table's A and B at n.v `mu` and roughness `r`.
+fn energy_at(mu: f32, r: f32) -> vec2<f32> {
+    let x = clamp(mu, 0.0, 1.0) * f32(ENERGY_MU - 1u);
+    let y = clamp((r - MIN_ROUGHNESS) / (1.0 - MIN_ROUGHNESS), 0.0, 1.0) * f32(ENERGY_R - 1u);
+    let i0 = min(u32(x), ENERGY_MU - 2u);
+    let j0 = min(u32(y), ENERGY_R - 2u);
+    let tx = x - f32(i0);
+    let ty = y - f32(j0);
+    let a = energy[j0 * ENERGY_MU + i0];
+    let b = energy[j0 * ENERGY_MU + i0 + 1u];
+    let c = energy[(j0 + 1u) * ENERGY_MU + i0];
+    let d = energy[(j0 + 1u) * ENERGY_MU + i0 + 1u];
+    let lo = a + (b - a) * tx;
+    let hi = c + (d - c) * tx;
+    return lo + (hi - lo) * ty;
+}
+
+fn smith_lambda(mu: f32, a2: f32) -> f32 {
+    let c = max(mu, 1e-4);
+    return 0.5 * (sqrt(1.0 + a2 * (1.0 / (c * c) - 1.0)) - 1.0);
+}
+
+// energy::ggx
+fn ggx(nl: f32, nv: f32, nh_in: f32, r: f32) -> f32 {
+    let a = r * r;
+    let a2 = a * a;
+    let nh = clamp(nh_in, 0.0, 1.0);
+    let d = nh * nh * (a2 - 1.0) + 1.0;
+    let masking = 1.0 / (1.0 + smith_lambda(nl, a2) + smith_lambda(nv, a2));
+    return a2 / (d * d) * masking / (4.0 * max(nv, 1e-4));
+}
+
+// energy::f90
+fn f90_of(f0: f32) -> f32 {
+    return clamp(50.0 * f0, 0.0, 1.0);
+}
+
+// energy::schlick, per channel
+fn schlick(f0: vec3<f32>, f90: f32, c: f32) -> vec3<f32> {
+    let q = 1.0 - clamp(c, 0.0, 1.0);
+    let q2 = q * q;
+    return f0 + (vec3<f32>(f90) - f0) * (q2 * q2 * q);
+}
+
+// composite::Layers::of
+struct Layers {
+    diffuse: vec3<f32>,
+    reflect: vec3<f32>,
+    f0: vec3<f32>,
+    f90: f32,
+    roughness: f32,
+};
+
+fn layers_of(base: vec3<f32>, mat: Material, nv: f32) -> Layers {
+    var out: Layers;
+    let r = clamp(mat.roughness, MIN_ROUGHNESS, 1.0);
+    let e = energy_at(nv, r);
+    let f90_d = f90_of(mat.f0);
+    let dielectric = mat.f0 * e.x + f90_d * e.y;
+    var metal = mat.metallic;
+    if (mat.compensate) {
+        metal = metal / max(e.x + e.y, 1e-3);
+    }
+    let dm = 1.0 - mat.metallic;
+    out.f0 = vec3<f32>(dm * mat.f0) + metal * base;
+    out.f90 = dm * f90_d + metal * f90_of(max(max(base.x, base.y), base.z));
+    out.diffuse = base * (dm * (1.0 - dielectric));
+    out.reflect = out.f0 * e.x + vec3<f32>(out.f90 * e.y);
+    out.roughness = r;
+    return out;
+}
+
+// The colour a surface takes its diffuse light by, the bounce's too: the
+// albedo for the rig, a material's diffuse layer (composite::Layers::of).
+fn diffuse_colour(base: vec3<f32>, packed: f32, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let mat = unpack_material(packed);
+    if (!mat.is) {
+        return base;
+    }
+    return layers_of(base, mat, max(dot(n, v), 0.0)).diffuse;
+}
+
+// What the ambient and the domes send along camera-space direction `r`
+// into a material surface's reflection (lights::DomeLamp::shine_at).
+fn shine_along(r: vec3<f32>) -> vec3<f32> {
+    var env = g.ground_shine.xyz + (g.sky_shine.xyz - g.ground_shine.xyz) * (0.5 + 0.5 * r.y);
+    let count = u32(domes[0].x);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let b = 1u + 4u * i;
+        let d = vec3<f32>(dot(domes[b].xyz, r), dot(domes[b + 1u].xyz, r), dot(domes[b + 2u].xyz, r));
+        let shine = vec3<f32>(domes[b].w, domes[b + 1u].w, domes[b + 2u].w);
+        env = env + shine * dome_at(i, d);
+    }
+    return env;
+}
+
 fn toward(i: u32, p: vec3<f32>, n: vec3<f32>) -> Toward {
     let lamp = g.lamps[i];
     var t: Toward;
@@ -1341,10 +1472,80 @@ fn shadow_rotation(xy: vec2<u32>) -> vec2<f32> {
 }
 
 // composite::light_seen: the surface at camera-space point `p` with the
+// packed highlight `packed` (composite::Highlight::pack): a material's
+// (light_material), else the rig's (light_rig).
+fn light(shading: u32, surface: vec3<f32>, packed: f32, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
+    let m = unpack_material(packed);
+    if (shading == 0u && m.is) {
+        return light_material(surface, m, n, v, p, rot);
+    }
+    return light_rig(shading, surface, g.spec.xy, n, v, p, rot);
+}
+
+// The light the ambient, the domes and each lamp by its cosine and diffuse
+// give a surface's diffuse layer (k in composite::light_material).
+fn diffuse_light(n: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
+    var k = g.ground.xyz + (g.sky.xyz - g.ground.xyz) * (0.5 + 0.5 * n.y);
+    if (u32(domes[0].x) > 0u) {
+        k = k + dome_light(n);
+    }
+    let count = u32(g.sky.w);
+    let shadows = sh.head.y != 0.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let t = toward(i, p, n);
+        if (t.c <= 0.0) {
+            continue;
+        }
+        var e = t.e;
+        if (shadows) {
+            e = e * visibility(i, p, n, t.l, rot);
+        }
+        k = k + e * (t.c * g.lamps[i].extra.x);
+    }
+    return k;
+}
+
+// composite::light_material: the diffuse layer lit, the ambient and domes
+// reflected from the mirror direction, each lamp's GGX highlight.
+fn light_material(base: vec3<f32>, m: Material, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
+    let nv = dot(n, v);
+    let layers = layers_of(base, m, max(nv, 0.0));
+    var k = g.ground.xyz + (g.sky.xyz - g.ground.xyz) * (0.5 + 0.5 * n.y);
+    if (u32(domes[0].x) > 0u) {
+        k = k + dome_light(n);
+    }
+    let env = shine_along(n * (2.0 * nv) - v);
+    let count = u32(g.sky.w);
+    var spec = vec3<f32>(0.0);
+    let shadows = sh.head.y != 0.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let t = toward(i, p, n);
+        if (t.c <= 0.0) {
+            continue;
+        }
+        var e = t.e;
+        if (shadows) {
+            e = e * visibility(i, p, n, t.l, rot);
+        }
+        let extra = g.lamps[i].extra;
+        let nl = dot(n, t.l);
+        k = k + e * (t.c * extra.x);
+        // No highlight from a lamp whose light comes from below the horizon.
+        if (nl > 0.0 && extra.y != 0.0) {
+            let h = safe_normalize(t.l + v);
+            let lobe = ggx(nl, nv, dot(n, h), layers.roughness) * extra.y;
+            spec = spec + e * lobe * schlick(layers.f0, layers.f90, dot(v, h));
+        }
+    }
+    return layers.diffuse * k + layers.reflect * env + spec;
+}
+
+// The rig's light (composite::light_seen's own path): the albedo (clay's in
+// clay shading) by the ambient, the domes and each lamp, and the Blinn
 // highlight `hl_in` (strength, exponent), each lamp's light scaled by how
 // much of it reaches the surface when the frame has shadows, the filter
 // turned by `rot`.
-fn light(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
+fn light_rig(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
     if (shading == 2u) {
         return surface;
     }
@@ -1410,7 +1611,15 @@ fn radiance(@builtin(global_invocation_id) id: vec3<u32>) {
     if (g.mode.z == 1u) {
         base = g.clay.xyz;
     }
-    color[at] = vec4<f32>(light(g.mode.z, base, vec2<f32>(0.0), oct_decode(nd.xy), safe_normalize(-p), p, rot), 0.0);
+    let n = oct_decode(nd.xy);
+    let v = towards_eye(p);
+    // A material surface sends on its diffuse layer's light (none from a
+    // metal); the rig's, the albedo's as before.
+    if (g.mode.z == 0u && unpack_material(nd.z).is) {
+        color[at] = vec4<f32>(diffuse_colour(base, nd.z, n, v) * diffuse_light(n, p, rot), 0.0);
+        return;
+    }
+    color[at] = vec4<f32>(light_rig(g.mode.z, base, vec2<f32>(0.0), n, v, p, rot), 0.0);
 }
 
 // composite::resolve: this layer's sample of each pixel, lit and occluded
@@ -1436,7 +1645,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
         let sx = f32(id.x) + 0.5 + layer.offset.x;
         let sy = f32(id.y) + 0.5 + layer.offset.y;
         let p = unproject(sx, sy, nd.w);
-        let v = safe_normalize(-p);
+        let v = towards_eye(p);
         var ao = 1.0;
         if (g.mode.y == 1u) {
             ao = occlusion[at];
@@ -1445,11 +1654,14 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
         if (sh.head.y != 0.0) {
             rot = shadow_rotation(id.xy);
         }
-        c = light(g.mode.z, a.xyz, unpack_highlight(nd.z), oct_decode(nd.xy), v, p, rot) * ao;
+        let n = oct_decode(nd.xy);
+        c = light(g.mode.z, a.xyz, nd.z, n, v, p, rot) * ao;
         if (g.tier2.z != 0.0 && g.mode.z < 2u) {
             var base = a.xyz;
             if (g.mode.z == 1u) {
                 base = g.clay.xyz;
+            } else {
+                base = diffuse_colour(base, nd.z, n, v);
             }
             c = c + base * bounce[at].xyz;
         }
