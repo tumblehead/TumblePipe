@@ -106,8 +106,18 @@ pub(crate) fn open_media(media: &th_playlist::Media, rate: (i32, i32)) -> Result
     let media = match media {
         th_playlist::Media::Movie { path } => Media::movie(path),
         th_playlist::Media::Exr { frames, .. } => {
-            let paths = (0..frames.count()).map(|index| frames.path(index)).collect();
-            Media::exr(ExrSequence::new(frames.first, frames.step, paths), rate)
+            let paths: Vec<std::path::PathBuf> = (0..frames.count()).map(|index| frames.path(index)).collect();
+            let sequence = ExrSequence::new(frames.first, frames.step, paths.clone());
+            match Media::exr(sequence.clone(), rate) {
+                // A render still rendering (#114) may not have its first
+                // frame yet: its layers and colour space are read from the
+                // first it has. Looked for only then.
+                Err(e) if paths.first().is_some_and(|p| !p.exists()) => match paths.iter().position(|p| p.exists()) {
+                    Some(from) => Media::exr_from(sequence, rate, from),
+                    None => Err(e),
+                },
+                opened => opened,
+            }
         }
         th_playlist::Media::Live { frames } => {
             let paths = (0..frames.count()).map(|index| frames.path(index)).collect();

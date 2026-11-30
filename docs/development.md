@@ -3194,9 +3194,10 @@ structs by `gpu_data_is_laid_out_as_post_wgsl_reads_it`).
 
 ### hdThPlayblast: radiance cascade occlusion
 
-The GPU path can draw its ambient occlusion from a multi-resolution probe
-gather instead of the screen-space taps (TP #109 phase 2; `post.wgsl`
-`probes` and `occlude_cascades`): screen-space radiance cascades as
+The GPU path can draw its ambient occlusion, and one bounce of light, from
+a multi-resolution probe gather instead of the screen-space taps (TP #109
+phase 2; `post.wgsl` `radiance`, `probes`, `occlude_cascades` and
+`blur_bounce_*`): screen-space radiance cascades as
 Soren's azeroth runs them (the reference comment on #109), every cascade
 marching from its probe out to its full reach rather than Sannikov's
 interval split, which azeroth found loses thin occluders.
@@ -3205,7 +3206,7 @@ interval split, which azeroth found loses thin occluders.
   middle pixel, looking in 4, 16 and 64 cosine-weighted directions over the
   hemisphere about its normal (none within `AO_BIAS` of the tangent plane),
   turned per probe by the shadows' blue noise, 8, 12 and 16 steps out to
-  `RC_RADII` 0.15, 0.6 and 2.4 scene units (at most `RC_MAX_SCREEN`, 40%
+  `RC_RADII` 0.15, 0.6 and 6 scene units (at most `RC_MAX_SCREEN`, 70%
   of the frame's height, faded in past a pixel as the tiers are). A step
   hits where the depth holds a surface in front of it (less than the reach
   behind) whose point lies above the probe's tangent plane: a convex
@@ -3219,16 +3220,42 @@ interval split, which azeroth found loses thin occluders.
   cascade saw: every cascade marched its full reach, so each sees the
   nearer ones' occluders too and a product would count them twice. The
   blur and the lighting are the screen-space path's.
+- **Bounce:** in lit and clay shading the probes also gather light
+  (`PostGlobals::tier2` z). `radiance` first writes the light each pixel
+  sends on into `color` (free until the first sample's `accumulate`): its
+  colour under the ambient and the lamps, shadowed, without the highlight.
+  A ray that hits adds the hit pixel's light, and a probe keeps the mean
+  over its directions in the `bounce` buffer (the pixels' bounce, then the
+  probes', then a plane for the blur). The merge takes the bounce of the
+  cascade whose occlusion it keeps, from probes on the pixel's own surface
+  only (depth within 2%, facing as it does, without the occlusion's
+  fallback): a parallel surface behind, such as the floor behind a box's
+  top or at its foot, holds the light that came off this one, and the box
+  would bounce its own colour onto itself. `blur_bounce_across` /
+  `blur_bounce_down` smooth it over 16 pixels (every other one, the same
+  surface only), since a probe's few directions show as blotches a probe
+  wide; `accumulate` adds it times the surface's colour. So the picture is
+  the light times the occlusion plus one bounce of the ambient and the
+  lamps. Albedo and occlusion shading have no lighting to bounce.
 - **Once a frame:** gathered from the first sample only and lighting every
   sample (`post_pass`): per sample it came out no closer to Karma's at
   eight times the cost. At 1920 x 1080 with 8 samples on an RTX 3070 the
-  post pass takes 6 ms against 9.5 ms with screen-space occlusion and 3 ms
-  without; on a corner, spheres and stacked boxes its occlusion follows a
-  Karma dome render's (no bounces) with correlation 0.76 over 16-pixel
-  blocks, the screen-space one's 0.33.
+  post pass takes 12 ms with the bounce, against 13 ms with screen-space
+  occlusion, on a room with a sun and a dome.
+- **Against Karma:** on a corner, spheres and stacked boxes under a dome
+  the occlusion follows a Karma render with no bounces with correlation
+  0.83 over 16-pixel blocks (0.69 with the last cascade at 2.4 units and
+  40% of the frame, as first released; screen-space 0.31). Karma's bounce
+  limit is per object (`primvars:karma:object:diffuselimit`); a render
+  setting `karma:global:diffuselimit` does nothing, which the first
+  published figure (0.76) was measured with, so its reference had bounces.
+  On a red and green room with a sun and a dome, the bounce (one bounce
+  less none) follows Karma's with correlation 0.84 / 0.73 / 0.76 per
+  channel, at about four fifths of its strength.
 - **Not seen:** what the depth does not hold (the floor under a sphere,
-  behind its silhouette) and what lies past 2.4 units, so it is lighter
-  than true dome occlusion in a closed room.
+  behind its silhouette, and anything off screen) and what lies past 6
+  units: lighter occlusion and a weaker bounce than Karma's in a closed
+  room.
 - **Switch:** `th:aoMethod` (`"screen"` or `"cascades"`, or the Render
   tab's toggle, on for cascades) / `TH_PLAYBLAST_AO_METHOD`; the shim sends
   `ThFrame::ao` = 2 (0 none, 1 screen-space, others as 1, so callers from
@@ -3238,9 +3265,16 @@ interval split, which azeroth found loses thin occluders.
   optional `ao_method`) and **Occlusion Method** on the th::playblast nodes.
 - **Tests:** `gpu.rs` `the_probe_gather_leaves_a_convex_box_open` (a lone
   flat-faced box within 2% of open), `the_probe_gather_darkens_the_floor_at_a_boxs_foot`
-  (adding a box only darkens the floor, by a fifth at its foot),
+  (adding a box only darkens the floor, by 15% at its foot),
   `the_probe_gather_repeats_and_stays_out_of_the_way` (bit-for-bit repeats;
-  nothing changes with the occlusion off or on the CPU); `ffi.rs`
+  nothing changes with the occlusion off or on the CPU),
+  `the_bounce_carries_the_colour_of_what_is_about` (lit = unoccluded light
+  x occlusion + a bounce that never takes light away; a black box bounces
+  next to nothing, a coloured one its own hue and k times the light at k
+  times the colour), `the_bounce_never_brings_more_than_it_sees` (under any
+  scene lights, shadows, clay and frame size, at most the surface's colour
+  times the frame's brightest light), `only_lit_and_clay_shading_bounce`;
+  `ffi.rs`
   `the_occlusion_word_is_read_as_the_header_says`; `.ci/smoke_delegate.py`
   `_check_ao_method` through husk.
 

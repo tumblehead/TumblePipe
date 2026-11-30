@@ -181,44 +181,72 @@ class NewRootDialog(QDialog):
 
 
 class RootAssetsDialog(QDialog):
-    """What one shot imports: its Root's asset list, ticked.
+    """What one shot, or every shot of a sequence, imports: the Root's
+    asset list, ticked.
 
-    The list is the Root's, shared by every shot using it, so the dialog
-    says who else uses it and offers **Give <shot> its own Root**: a new
-    Root beside the current one (inheriting the same parents) holding the
-    ticked list. ``action`` is ``('root', uri, assets)`` or ``('own',
-    path, assets)`` after OK.
+    ``target`` is a shot's row or a sequence's :class:`es.GroupKey` (#117:
+    a sequence picks assets the way a shot does; its shots with no Root of
+    their own import them). The list is the Root's, shared by every shot
+    using it, so the dialog says who else uses it and offers **Give <shot
+    or sequence> its own Root**: a new Root beside the current one
+    (inheriting the same parents) holding the ticked list. ``action`` is
+    ``('root', uri, assets)`` or ``('own', path, assets)`` after OK.
     """
 
-    def __init__(self, pane: '_SheetPane', row: es.Row) -> None:
+    def __init__(self, pane: '_SheetPane', target: 'es.Row | es.GroupKey') -> None:
         super().__init__(pane)
         sheet = self._sheet = pane.sheet
         self.action: tuple | None = None
-        root = sheet.value(row, es.ROOT)
+        group = isinstance(target, es.GroupKey)
+        key = target if group else target.id
+        root = sheet.cell(key, es.ROOT).value
         self._root = root if isinstance(root, str) and sheet.root_exists(root) else None
-        self.setWindowTitle(f'Assets of {row.group}/{row.name}')
+        if group:
+            name = f'{sheet.kind.group} {target.name}'
+            title = name
+            suggested = target.name
+            inheritors = [
+                r for r in sheet.rows_in(target.name)
+                if not r.retire and sheet.state(r, es.ROOT) in (es.INHERITED, es.CLEARED)
+            ]
+            mine = {id(r) for r in inheritors}
+        else:
+            name = target.name
+            title = f'{target.group}/{target.name}'
+            suggested = f'{target.group}_{target.name}'
+            mine = {id(target)}
+        self.setWindowTitle(f'Assets of {title}')
         self.resize(scaled(520), scaled(560))
         layout = QVBoxLayout(self)
 
         others = [
-            f'{r.group}/{r.name}' for r in sheet.root_users(self._root) if r is not row
+            f'{r.group}/{r.name}' for r in sheet.root_users(self._root) if id(r) not in mine
         ] if self._root else []
+        if group:
+            reach = (
+                f'{_plural(len(inheritors), sheet.kind.item)} of it with no Root of '
+                'their own import these. ' if inheritors else
+                f'Every {sheet.kind.item} made in it later with no Root of its own '
+                'imports these. '
+            )
+        else:
+            reach = ''
         if self._root is None:
             intro = (
-                f'{row.name} has no Root, so it imports no assets. Tick the '
-                'assets it should import: it gets a Root of its own.'
+                f'{name} has no Root, so it imports no assets. Tick the '
+                f'assets it should import: it gets a Root of its own. {reach}'
             )
         elif others:
             intro = (
-                f'{row.name} imports the assets of Root '
+                f'{name} imports the assets of Root '
                 f'<b>{root_label(self._root)}</b>, which '
                 f'{_plural(len(others), "other shot")} use too: {_short(others)}. '
-                'Changing the Root changes what they import as well.'
+                f'{reach}Changing the Root changes what they import as well.'
             )
         else:
             intro = (
-                f'{row.name} imports the assets of Root '
-                f'<b>{root_label(self._root)}</b>. No other shot uses it.'
+                f'{name} imports the assets of Root '
+                f'<b>{root_label(self._root)}</b>. {reach}No other shot uses it.'
             )
         label = QLabel(intro)
         label.setWordWrap(True)
@@ -241,13 +269,12 @@ class RootAssetsDialog(QDialog):
         own_row = QHBoxLayout()
         own_row.addWidget(QLabel('Own Root'))
         parent = self._root.rsplit('/', 1)[0] if self._root and '/' in es.root_path(self._root) else ''
-        suggested = f'{row.group}_{row.name}'
         self._own_name = QLineEdit(
             f'{es.root_path(parent)}/{suggested}' if parent else suggested
         )
         self._own_name.setToolTip(
-            'Name of the new Root for this shot. Beside its current Root, it '
-            'keeps that Root\'s parents (the grey rows).'
+            f'Name of the new Root for this {"sequence" if group else "shot"}. '
+            'Beside its current Root, it keeps that Root\'s parents (the grey rows).'
         )
         self._own_name.textChanged.connect(self._update)
         own_row.addWidget(self._own_name, 1)
@@ -258,7 +285,7 @@ class RootAssetsDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch()
         buttons.addWidget(_button('Cancel', self.reject))
-        self._own = _button(f'Give {row.name} its own Root', self._on_own)
+        self._own = _button(f'Give {name} its own Root', self._on_own)
         buttons.addWidget(self._own)
         self._change = None
         if self._root is not None:

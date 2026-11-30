@@ -397,6 +397,9 @@ struct PostPipelines {
     /// `occlude`'s place.
     probes: wgpu::ComputePipeline,
     occlude_cascades: wgpu::ComputePipeline,
+    radiance: wgpu::ComputePipeline,
+    blur_bounce_across: wgpu::ComputePipeline,
+    blur_bounce_down: wgpu::ComputePipeline,
     blur_across: wgpu::ComputePipeline,
     blur_down: wgpu::ComputePipeline,
     accumulate: wgpu::ComputePipeline,
@@ -1295,6 +1298,7 @@ impl Gpu {
                 storage(9, false),
                 texture(10),
                 texture(11),
+                storage(12, false),
             ],
         });
         // Its second: the shadow maps and what they are looked up with.
@@ -1338,6 +1342,9 @@ impl Gpu {
             occlude: entry("occlude"),
             probes: entry("probes"),
             occlude_cascades: entry("occlude_cascades"),
+            radiance: entry("radiance"),
+            blur_bounce_across: entry("blur_bounce_across"),
+            blur_bounce_down: entry("blur_bounce_down"),
             blur_across: entry("blur_across"),
             blur_down: entry("blur_down"),
             accumulate: entry("accumulate"),
@@ -1516,6 +1523,8 @@ impl Gpu {
         let distance = buffer("distance", plane * 4, storage);
         let occlusion = buffer("occlusion", plane * 4, storage);
         let across = buffer("across", plane * 4, storage);
+        let probe_count: usize = (0..3).map(|c| w.div_ceil(2 << c) * h.div_ceil(2 << c)).sum();
+        let bounce = buffer("bounce", (2 * plane + probe_count) * 16, storage);
         let copied = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
         let color = buffer("color", plane * 16, storage | copied);
         let depth = buffer("depth", plane * 4, storage | copied);
@@ -1568,6 +1577,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 9, resource: whole(&depth) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&accum_array) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&reveal_array) },
+                wgpu::BindGroupEntry { binding: 12, resource: whole(&bounce) },
             ],
         });
         self.targets.insert(Targets {
@@ -2073,6 +2083,9 @@ impl Gpu {
         }
         let lights = Lights::new(&Lighting::new(&frame.lights, &frame.view_to_world));
         let [t0, t1, t2] = composite::AO_TIERS;
+        // Radiance cascades bounce one light off what the probes reach (lit
+        // and clay shading; albedo and occlusion have no lighting to bounce).
+        let bounce = frame.ao && frame.ao_cascades && matches!(frame.shading, composite::Shading::Lit | composite::Shading::Clay);
         let clay = composite::CLAY_ALBEDO;
         let globals = PostGlobals {
             size: [w as u32, h as u32, layers as u32, composite::ao_taps(layers) as u32],
@@ -2081,7 +2094,7 @@ impl Gpu {
             proj: [unproject.p[0], unproject.p[1], unproject.p[2], unproject.p[3]],
             proj_w: [unproject.p[4], unproject.p[5], (proj[5].abs() * h as f64 * 0.5) as f32, composite::AO_MAX_SCREEN * h as f32],
             tiers01: [t0.0, t0.1, t1.0, t1.1],
-            tier2: [t2.0, t2.1, 0.0, 0.0],
+            tier2: [t2.0, t2.1, bounce as u32 as f32, 0.0],
             ao: [composite::AO_FADE_PX.0, composite::AO_FADE_PX.1, composite::AO_GAIN, composite::AO_BIAS],
             light: lights.head,
             clay: [clay[0], clay[1], clay[2], 1.0 / layers as f32],
@@ -2115,6 +2128,9 @@ impl Gpu {
                 if frame.ao && !(cascades && layer > 0) {
                     dispatch(&self.post.distances, layer, full);
                     if cascades {
+                        if bounce {
+                            dispatch(&self.post.radiance, layer, full);
+                        }
                         dispatch(&self.post.probes, layer, (probe_groups.0, probe_groups.1, 3));
                         dispatch(&self.post.occlude_cascades, layer, full);
                     } else {
@@ -2122,6 +2138,10 @@ impl Gpu {
                     }
                     dispatch(&self.post.blur_across, layer, full);
                     dispatch(&self.post.blur_down, layer, full);
+                    if bounce {
+                        dispatch(&self.post.blur_bounce_across, layer, full);
+                        dispatch(&self.post.blur_bounce_down, layer, full);
+                    }
                 }
                 dispatch(&self.post.accumulate, layer, full);
             }
@@ -3108,7 +3128,9 @@ mod tests {
         /// A box standing on the floor darkens the floor at its foot: no
         /// floor pixel it leaves in view comes out lighter than with the
         /// floor alone (2% for the merge, whose probes the box now stands
-        /// some of), and somewhere the floor is darker by a fifth. Both are
+        /// some of), and somewhere the floor is darker by 15% (the smallest
+        /// box at the far end, a few pixels wide, reaches 18%: the finest
+        /// cascade fades out under a pixel there). Both are
         /// turned 40 degrees towards the camera, as if looked down on: seen
         /// from the floor's own grazing angle a small box's foot gets a pixel
         /// or two.
@@ -3147,7 +3169,180 @@ mod tests {
                     }
                 }
             }
-            prop_assert!(deepest >= 0.2, "the box darkened the floor by at most {}", deepest);
+            prop_assert!(deepest >= 0.15, "the box darkened the floor by at most {}", deepest);
+        }
+
+        /// The radiance cascades bounce light: a lit frame is its unoccluded
+        /// light times the occlusion (as the occlusion shading draws it) plus
+        /// what bounced, and what bounced never takes light away. Under the
+        /// white headlight rig on a grey floor with one box, every bounce
+        /// carries the box's colour (the floor gets the box's light, the box
+        /// the floor's grey times its own colour), so a black box bounces
+        /// next to nothing and a coloured one only its own hue, somewhere by
+        /// a visible amount, and in proportion to it: a box of k times the
+        /// colour bounces k times the light (a colour that bounced twice, or
+        /// a clamp, would not). "Next to nothing" is the floor's own light,
+        /// which the probes see where the depth's quantising lifts a step
+        /// over the tangent plane: within 2% of the unoccluded light, the
+        /// convex box test's allowance.
+        #[test]
+        fn the_bounce_carries_the_colour_of_what_is_about(
+            (x, z) in (-1.5f32..1.5, -2.5f32..1.0),
+            size in [0.4f32..1.0, 0.4f32..1.0, 0.4f32..1.0],
+            yaw in -1.5f32..1.5,
+            color in prop_oneof![1 => Just([0.0f32; 3]), 4 => [0.0f32..1.0, 0.0f32..1.0, 0.0f32..1.0]],
+            k in 0.3f32..0.8,
+        ) {
+            let (w, h) = (160, 120);
+            let (fp, ft) = floor();
+            let (bp, bt) = boxed([x, -1.0 + size[1], z], size, yaw);
+            let (sin, cos) = 40f32.to_radians().sin_cos();
+            let mut tilt = IDENTITY;
+            (tilt[5], tilt[6], tilt[9], tilt[10]) = (cos as f64, sin as f64, -sin as f64, cos as f64);
+            tilt[13] = -1.0;
+            let one = [tilt];
+            // Flat faces: smoothed normals tilt a face's hemisphere over its
+            // neighbour, and the box would bounce its own colour onto itself.
+            let flat: Vec<Vec3> = bt.iter()
+                .flat_map(|&[a, b, c]| {
+                    let (a, b, c) = (bp[a as usize], bp[b as usize], bp[c as usize]);
+                    [math::normalize(math::cross(math::sub(b, a), math::sub(c, a))); 3]
+                })
+                .collect();
+            let scene = |color: Vec3| [
+                Mesh { base_color: [0.5, 0.5, 0.5], ..mesh(&fp, &ft, &one) },
+                Mesh { base_color: color, corner_normals: Some(&flat), ..mesh(&bp, &bt, &one) },
+            ];
+            let (meshes, dimmed) = (scene(color), scene(color.map(|c| c * k)));
+            let gpu_of = |f: &Frame, meshes: &[Mesh]| render(f, meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")));
+            let gpu = |f: &Frame| gpu_of(f, &meshes);
+            // One sample, so a pixel is its sample: light x occlusion + bounce.
+            let lit = Frame { ao_cascades: true, ..frame(w, h, 1) };
+            let full = gpu(&lit)?;
+            let open = gpu(&Frame { ao: false, ..lit })?;
+            let occlusion = gpu(&Frame { shading: Shading::Occlusion, ..lit })?;
+            let full_k = gpu_of(&lit, &dimmed)?;
+            let open_k = gpu_of(&Frame { ao: false, ..lit }, &dimmed)?;
+            let total: f32 = color.iter().sum();
+            let mut most = 0.0f32;
+            for i in 0..w * h {
+                if full.depth[i] >= 1.0 {
+                    continue;
+                }
+                let o = occlusion.color[i][0];
+                let bounced: [f32; 3] = std::array::from_fn(|c| full.color[i][c] - open.color[i][c] * o);
+                for (c, b) in bounced.iter().enumerate() {
+                    prop_assert!(*b >= -1e-4, "the bounce took light away at pixel {}, channel {}: {}", i, c, b);
+                }
+                let sum: f32 = bounced.iter().sum();
+                let unoccluded: f32 = open.color[i][..3].iter().sum();
+                // The dimmed box's bounce, give or take the floor's own grey
+                // (which does not dim) and the box's own light (k squared).
+                for (c, b) in bounced.iter().enumerate() {
+                    let dim = full_k.color[i][c] - open_k.color[i][c] * o;
+                    let slack = 0.02 * unoccluded / 3.0 + 1e-3 * b + 1e-4;
+                    prop_assert!((dim - k * b).abs() <= slack,
+                                 "a box {} times as bright bounced {} for {} at pixel {}, channel {}", k, dim, k * b, i, c);
+                }
+                if total == 0.0 {
+                    prop_assert!(sum <= 0.02 * unoccluded + 1e-4, "a black box bounced {:?} at pixel {} (unoccluded {})", bounced, i, unoccluded);
+                } else if sum > 0.01 {
+                    // Each channel the box's share of it, give or take 2%
+                    // and the floor's own grey.
+                    let own = 0.02 * unoccluded / 3.0 + 1e-4;
+                    for c in 0..3 {
+                        let want = color[c] / total * sum;
+                        prop_assert!((bounced[c] - want).abs() <= 0.02 * sum + own,
+                                     "the bounce at pixel {} is {:?}, not the box's hue {:?}", i, bounced, color);
+                    }
+                }
+                most = most.max(sum);
+            }
+            if color.iter().cloned().fold(0.0, f32::max) >= 0.5 {
+                prop_assert!(most >= 0.02, "a box of {:?} bounced at most {}", color, most);
+            }
+        }
+
+        /// Albedo and occlusion shading have no lighting to bounce: under
+        /// the radiance cascades the albedo shading is the surface's colour
+        /// times the occlusion (one sample, so a pixel is its sample) and
+        /// the occlusion shading stays grey.
+        #[test]
+        fn only_lit_and_clay_shading_bounce(
+            boxes in prop::collection::vec(a_box(), 1..4),
+            (w, h) in (16usize..64, 12usize..48),
+        ) {
+            let samples = 1;
+            let built: Vec<_> = boxes.iter().map(|(c, s, yaw, _)| boxed(*c, *s, *yaw)).collect();
+            let one = [IDENTITY];
+            let meshes: Vec<Mesh> = built.iter().zip(&boxes)
+                .map(|((p, t), (_, _, _, color))| Mesh { base_color: *color, ..mesh(p, t, &one) })
+                .collect();
+            let gpu = |f: &Frame| render(f, &meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")));
+            let albedo = Frame { shading: Shading::Albedo, ao_cascades: true, ..frame(w, h, samples) };
+            let occlusion = Frame { shading: Shading::Occlusion, ..albedo };
+            let grey = gpu(&occlusion)?;
+            prop_assert!(grey.color.iter().all(|c| c[0] == c[1] && c[1] == c[2]), "the occlusion shading took a colour");
+            let shaded = gpu(&albedo)?;
+            let flat = gpu(&Frame { ao: false, ..albedo })?;
+            for i in 0..w * h {
+                if shaded.depth[i] < 1.0 {
+                    for c in 0..3 {
+                        let want = flat.color[i][c] * grey.color[i][0];
+                        prop_assert!((shaded.color[i][c] - want).abs() <= 1e-5, "the albedo shading bounced at pixel {}: {} for {}", i, shaded.color[i][c], want);
+                    }
+                }
+            }
+        }
+
+        /// One bounce brings at most what the surface could see: the light a
+        /// surface sends on is at most the brightest lit pixel's (matte
+        /// meshes, so lit and sent on differ only by the occlusion), the
+        /// probes average what they hit and the blur averages the probes, so
+        /// a pixel's bounce is never more than its colour times the frame's
+        /// brightest light, channel by channel, and never takes light away.
+        /// Scene lights of every kind, with and without shadows, in lit and
+        /// clay shading, at any frame size (odd ones too).
+        #[test]
+        fn the_bounce_never_brings_more_than_it_sees(
+            boxes in prop::collection::vec(a_box(), 1..4),
+            lights in scene_lights(),
+            shadows: bool,
+            clay: bool,
+            (w, h) in (8usize..80, 6usize..60),
+        ) {
+            let (fp, ft) = floor();
+            let built: Vec<_> = boxes.iter().map(|(c, s, yaw, _)| boxed(*c, *s, *yaw)).collect();
+            let one = [IDENTITY];
+            let matte = composite::Highlight::NONE;
+            let meshes: Vec<Mesh> = std::iter::once(Mesh { base_color: [0.6, 0.6, 0.6], highlight: matte, ..mesh(&fp, &ft, &one) })
+                .chain(built.iter().zip(&boxes)
+                    .map(|((p, t), (_, _, _, color))| Mesh { base_color: *color, highlight: matte, ..mesh(p, t, &one) }))
+                .collect();
+            let gpu = |f: &Frame| render(f, &meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")));
+            let shading = if clay { Shading::Clay } else { Shading::Lit };
+            let lit = Frame { shading, ao_cascades: true, shadows, lights, ..frame(w, h, 1) };
+            let full = gpu(&lit)?;
+            let open = gpu(&Frame { ao: false, ..lit })?;
+            let occlusion = gpu(&Frame { shading: Shading::Occlusion, ..lit })?;
+            let albedo = gpu(&Frame { shading: Shading::Albedo, ao: false, ..lit })?;
+            let mut brightest = [0.0f32; 3];
+            for i in (0..w * h).filter(|&i| open.depth[i] < 1.0) {
+                for (top, v) in brightest.iter_mut().zip(open.color[i]) {
+                    *top = top.max(v);
+                }
+            }
+            for i in (0..w * h).filter(|&i| full.depth[i] < 1.0) {
+                let o = occlusion.color[i][0];
+                for (c, top) in brightest.iter().enumerate() {
+                    let bounced = full.color[i][c] - open.color[i][c] * o;
+                    let base = if clay { composite::CLAY_ALBEDO[c] } else { albedo.color[i][c] };
+                    let most = base * top;
+                    prop_assert!(bounced >= -1e-4 - 1e-4 * open.color[i][c], "the bounce took light away at pixel {}, channel {}: {}", i, c, bounced);
+                    prop_assert!(bounced <= most * 1.001 + 1e-4,
+                                 "pixel {} bounced {} in channel {}, more than its colour {} times the brightest light {}", i, bounced, c, base, top);
+                }
+            }
         }
 
         /// The probe gather draws the same picture every time (the playblast

@@ -137,6 +137,65 @@ def submit(what: str, title: str, fn: Callable[[], object]) -> bool:
     return True
 
 
+def mark_scene_publishes(configs, backend: str) -> list[str]:
+    """Write "export submitted" on the open scene's export nodes that Farm
+    Submit's ``configs`` (its plan rows) publish, as the node's own Submit
+    does (``ExportLayer.mark_submitted``); the paths of the nodes marked.
+
+    The grid publishes each department's latest finished workfile, so only
+    a scene that is that workfile is marked
+    (``publish_scope.submitted_from_scene``). Its label otherwise kept
+    the last export made in the session, the day before (Auguu,
+    2026-11-21).
+
+    Run before the plan's runner starts: a scene that was clean is saved
+    again in place, keeping its time (``SaveAroundRun``), so the runner
+    bundles a finished file, the label does not leave the scene asking to
+    be saved, and the department does not read as stale.
+    """
+    from pathlib import Path
+
+    import hou
+
+    from tumblepipe.config.department import get_disabled_departments
+    from tumblepipe.farm.submit import grid
+    from tumblepipe.pipe import publish_scope
+    from tumblepipe.pipe.houdini import nodes as ns
+    from tumblepipe.pipe.houdini.lops import export_layer
+    from tumblepipe.pipe.houdini.untitled import scene_is_untitled
+    from tumblepipe.pipe.paths import latest_complete_hip_file_path
+    from tumblepipe.util.uri import Uri
+
+    from .dialog_launcher import SaveAroundRun
+
+    submitted = [
+        (Uri.parse(uri), department)
+        for uri, department in grid.submitted_publishes(configs)
+    ]
+    if not submitted or scene_is_untitled():
+        return []
+
+    def workfile_path(entity_uri, department):
+        path = latest_complete_hip_file_path(entity_uri, department)
+        return None if path is None else Path(path).resolve()
+
+    nodes = publish_scope.submitted_from_scene(
+        map(export_layer.ExportLayer, ns.list_by_node_type('export_layer', 'Lop')),
+        submitted,
+        Path(hou.hipFile.path()).resolve(),
+        workfile_path,
+        get_disabled_departments,
+    )
+    if not nodes:
+        return []
+    save = SaveAroundRun()
+    save.watch()
+    for node in nodes:
+        node.mark_submitted(backend)
+    save.after()
+    return [node.path() for node in nodes]
+
+
 def open_grid(seed) -> None:
     """Farm Submit's grid, opened on ``seed`` (``pipe.comp.RenderSeed``):
     its entities' Render cells ticked, its department as the cut and its

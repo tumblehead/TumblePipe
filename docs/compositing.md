@@ -694,10 +694,14 @@ leg's contact shadow does not spill onto the wall behind it, and creases
 and frame edges do not crawl as the camera moves. A tier fades in as it
 grows past a pixel on screen. On the GPU the occlusion can instead come
 from radiance cascades (**Occlusion method**: Radiance cascades): probes a
-few pixels apart look out over their hemisphere up to 2.4 m, so a corner, a
+few pixels apart look out over their hemisphere up to 6 m, so a corner, a
 floor under furniture and the gap between stacked boxes darken broadly, as
 in a Karma render, where the screen-space tiers darken creases and edges.
-It costs less than the screen-space occlusion. The CPU, which the farm and
+In lit and clay shading they also bounce light: what they see, lit by the
+scene's lights, lights the surface in turn, so a red wall tints the floor
+beside it and the shadow side of a ball picks up the floor's light, about
+as Karma's first diffuse bounce does. It costs about as much as the
+screen-space occlusion. The CPU, which the farm and
 husk use unless told otherwise (`TH_PLAYBLAST_GPU=1`, below), draws the
 screen-space occlusion whatever the setting. Details in [Development → hdThPlayblast: radiance cascade
 occlusion](development.md#hdthplayblast-radiance-cascade-occlusion).
@@ -734,7 +738,8 @@ faces left out, whatever Hydra asks or the mesh's `doubleSided`),
 opaque, whatever its opacity), `th:ao`
 (bool, on by default; the `occlusion` shading always draws it),
 `th:aoMethod` (`screen`, the default, or `cascades`: where the occlusion
-comes from, cascades on the GPU only), `th:shadows` (bool, on by default:
+comes from, cascades on the GPU only and with one bounce of light),
+`th:shadows` (bool, on by default:
 the scene lights' shadows) and
 `th:samples` (samples a pixel: 1, 2, 4, 8 or 16, 1 for no anti-aliasing);
 unset, the delegate reads `TH_PLAYBLAST_SHADING`, `TH_PLAYBLAST_LIGHTING`,

@@ -37,7 +37,7 @@ use primer::keyboard::{Key, Modifiers};
 use primer::prelude::*;
 use primer::subscription::{self, time};
 use serde_json::{Value, json};
-use th_edit::document::{ClipRef, Frame as EditFrame, Source, TakeKind, TrackKind, TrackRef, WorkingEdit};
+use th_edit::document::{ClipRef, Frame as EditFrame, Rule, Source, TakeKind, TrackKind, TrackRef, WorkingEdit};
 use th_edit::ops::{Op, Refused};
 use th_media::{ExrView, Media, Proxy};
 use th_pipe::Project;
@@ -76,6 +76,7 @@ mod bin_panel;
 mod bin_wiring_tests;
 mod clip_fields;
 mod clip_menu;
+mod details;
 pub(crate) mod document_io;
 pub(crate) mod entries;
 mod export_dialog;
@@ -208,7 +209,7 @@ pub enum Message {
     Lift,
     RippleDelete,
     Marker,
-    Resolved(usize, Result<Resolved, String>),
+    Resolved(usize, Result<Box<Resolved>, String>),
     /// A right press on a clip, just before its menu opens: the clip and
     /// the edit frame under the press (`clip_menu`).
     ClipMenu(ClipRef, usize),
@@ -244,6 +245,15 @@ pub enum Message {
     /// The take menu's Layer row (#58): the render layer for the menu's
     /// clips' rules, None for best available.
     TakeLayer(ClipRef, Option<String>),
+    /// The take menu's row of the version still rendering (#114): the
+    /// rule pinning it, for the menu's clip.
+    TakeRendering(ClipRef, Box<Rule>),
+    /// The clip menu's Details… (#115): what is known of the media
+    /// behind the clip.
+    ClipDetails(ClipRef),
+    /// What a Details… dialog read off the UI thread: the dialog's
+    /// key and the facts.
+    DetailsRead(u64, crate::clip_details::FileFacts),
     /// The viewer's AOV dropdown: an EXR layer of the take on screen.
     Aov(usize),
     /// The viewer's layer toggles: show a stack layer of the take on
@@ -487,6 +497,9 @@ pub struct Editor {
     /// asked now (one read at a time: a slow `deadlinecommand` must not
     /// pile reads up).
     farm_jobs: th_pipe::farm_jobs::ShotJobs,
+    /// The key of the last Details… dialog opened (#115), so a read for an
+    /// earlier one does not fill it.
+    details_key: u64,
     farm_asking: bool,
     /// The unfinished render each of the cut's shots waits for.
     rendering: crate::rendering::Watch,
@@ -625,6 +638,7 @@ impl Editor {
             agent_save: None,
             previews: Default::default(),
             farm_jobs: Default::default(),
+            details_key: 0,
             farm_asking: false,
             rendering: Default::default(),
             layout: layout_path.as_deref().map(layout_prefs::load).unwrap_or_default(),
@@ -887,6 +901,20 @@ impl Editor {
         self.edit(&ops)
     }
 
+    /// The take menu's row of the version still rendering (#114): `rule`
+    /// pins it on `menu`'s clip, and on the other selected clips of the
+    /// same shot (a version is one shot's).
+    fn pin_rendering(&mut self, menu: ClipRef, rule: Rule) -> Command<Message> {
+        let Some(Source::Shot { shot: menu_shot, .. }) = clip_source(&self.doc.edit, menu).cloned() else { return Command::none() };
+        let mut targets: Vec<ClipRef> = if self.selection.contains(&menu) { self.selection.iter().copied().collect() } else { vec![menu] };
+        targets.retain(|c| matches!(clip_source(&self.doc.edit, *c), Some(Source::Shot { shot, .. }) if *shot == menu_shot));
+        let ops: Vec<Op<Source>> = targets
+            .into_iter()
+            .map(|clip| Op::SetSource { clip, source: Source::Shot { shot: menu_shot.clone(), take: rule.clone() } })
+            .collect();
+        self.edit(&ops)
+    }
+
     /// The take menu's Layer row for `menu`'s clip, applied to it and the
     /// other selected shot clips: each rule's layer set (None, best
     /// available), the rest of it kept.
@@ -943,7 +971,7 @@ impl Editor {
                         Some(note) => format!("{} · {note}", source_name(source)),
                         None => source_name(source),
                     },
-                    detail: crate::rendering::detail(&entry.map(Entry::detail).unwrap_or_default(), self.rendering.of_source(source)),
+                    detail: crate::rendering::detail(&entry.map(Entry::detail).unwrap_or_default(), self.coming_of(source)),
                     thumbnail: self
                         .entry_of(source)
                         .and_then(|i| self.proxies.get(&(i + 1)))
@@ -1050,15 +1078,22 @@ impl Editor {
             && let Some(resolved) = self.entry_of(source).and_then(|i| self.entries[i].resolved())
         {
             menu = menu.item("Best available", move || Message::Take(clip, None, false));
+            // The version still rendering (#114): the one the clip plays,
+            // else the one the shot waits for (`rendering`).
+            let coming = resolved.coming.as_ref().map(|(_, u)| &**u).or_else(|| self.rendering.of_source(source));
+            let playing = resolved.coming.as_ref().map(|(t, _)| *t);
             if let Some(shown) = resolved.take {
                 let takes = resolved.takes.clone();
                 let of_kind = |kind| takes.iter().rposition(|t| t.kind() == kind);
                 for submenu in take_menu::submenus(&resolved.takes, shown, of_kind) {
                     let pins = submenu.pins;
-                    let rows = submenu
-                        .rows
-                        .into_iter()
-                        .fold(MenuList::new(), |rows, (take, label)| rows.item(label, move || Message::Take(clip, Some(take), pins)));
+                    let rows = match pins {
+                        true => version_menu(clip, take_menu::version_rows(&resolved.takes, Some(shown), submenu.rows, coming, playing)),
+                        false => submenu
+                            .rows
+                            .into_iter()
+                            .fold(MenuList::new(), |rows, (take, label)| rows.item(label, move || Message::Take(clip, Some(take), pins))),
+                    };
                     menu = menu.submenu(submenu.label, rows);
                 }
                 if let Source::Shot { take: rule, .. } = source
@@ -1068,6 +1103,12 @@ impl Editor {
                         .into_iter()
                         .fold(MenuList::new(), |rows, (layer, label)| rows.item(label, move || Message::TakeLayer(clip, layer.clone())));
                     menu = menu.submenu(label, rows);
+                }
+            } else {
+                // Nothing finished plays: the render on its way may.
+                let rows = take_menu::version_rows(&resolved.takes, None, Vec::new(), coming, playing);
+                if !rows.is_empty() {
+                    menu = menu.submenu("Version", version_menu(clip, rows));
                 }
             }
             if resolved.live.playing().is_some()
@@ -1103,6 +1144,13 @@ impl Editor {
             // The view's, not the clip's: the picture mirrored (`flip`).
             let (label, flip) = self.flip_row();
             menu = menu.item(label, move || flip.clone());
+        }
+        // What is known of the media behind a shot's or a media item's
+        // clip (#115).
+        if let Some((clip, _)) = self.menu_clip
+            && self.details_of(clip).is_some()
+        {
+            menu = menu.item(crate::clip_details::MENU, move || Message::ClipDetails(clip));
         }
         // Any clip's: Convert to Shot… and the swap back (`convert_shot`),
         // then what the edit does to it (`clip_menu`).
@@ -1553,6 +1601,15 @@ impl Editor {
     }
 }
 
+/// The Version submenu's rows as menu items: a take's pins it, the
+/// version still rendering's pins that (#114).
+fn version_menu(clip: ClipRef, rows: Vec<(take_menu::VersionPick, String)>) -> MenuList<Message> {
+    rows.into_iter().fold(MenuList::new(), |menu, (pick, label)| match pick {
+        take_menu::VersionPick::Take(take) => menu.item(label, move || Message::Take(clip, Some(take), true)),
+        take_menu::VersionPick::Rendering(rule) => menu.item(label, move || Message::TakeRendering(clip, Box::new(rule.clone()))),
+    })
+}
+
 /// The clip `clip` of `edit`'s source.
 fn clip_source(edit: &WorkingEdit, clip: ClipRef) -> Option<&Source> {
     match clip.track.kind {
@@ -1914,7 +1971,7 @@ impl Editor {
                 return self.edit(&[op]);
             }
             Message::Resolved(index, result) => {
-                self.resolved(index, result);
+                self.resolved(index, result.map(|resolved| *resolved));
                 self.review.want(self.review_dirs());
                 if std::mem::take(&mut self.entries[index].again) {
                     return self.refresh_entry(index);
@@ -1945,6 +2002,9 @@ impl Editor {
             Message::Take(clip, take, pin) => return self.change_take(clip, take, pin),
             Message::TakeStep(axis, delta) => return self.take_step(axis, delta),
             Message::TakeLayer(clip, layer) => return self.change_layer(clip, layer),
+            Message::TakeRendering(clip, rule) => return self.pin_rendering(clip, *rule),
+            Message::ClipDetails(clip) => return self.open_details(clip),
+            Message::DetailsRead(key, facts) => self.details_read(key, facts),
             Message::Aov(row) => self.change_view(|media, view, _| {
                 if let Some(v) = layer_view::aov_view(media.layers(), row) {
                     *view = v;
@@ -2115,7 +2175,7 @@ impl Editor {
             Message::PollLive => return self.poll_live(),
             Message::PollJournal => return Command::batch([self.poll_journal(), self.bin_thumbs_pump()]),
             Message::PollPreviews => return Command::batch([crate::previews::poll(Message::Previews), self.poll_rendering()]),
-            Message::Rendering(found) => self.rendering.apply(found),
+            Message::Rendering(found) => return self.follow_coming(found),
             Message::Previews(ready) => self.previews = ready,
             Message::PollFarm => {
                 if !self.farm_asking {

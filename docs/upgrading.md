@@ -5,6 +5,20 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.136.0
+
+### TumbleView: radiance cascades bounce light and reach further
+
+Under **Occlusion method: Radiance cascades** (GPU, lit and clay shading)
+TumbleView now adds one bounce of light: surfaces the probes see, lit by
+the scene's lights, light the surface in turn. The last cascade reaches 6
+scene units and up to 70% of the frame (was 2.4 and 40%), which matches a
+dome's occlusion better. A playblast with radiance cascades therefore
+differs from one made with v1.135.0: brighter where nearby surfaces are
+lit, coloured by them, and darker in large corners. Screen-space occlusion,
+the default, and the CPU path draw as before. Nothing to set: the look,
+settings and ABI are unchanged.
+
 ## v1.135.0
 
 ### Playblast look: a required `ao` key

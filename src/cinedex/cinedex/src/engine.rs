@@ -496,6 +496,14 @@ impl Engine {
         self.shared.wake.notify_all();
     }
 
+    /// The size of a frame of `source` in memory, if one is: what a
+    /// clip's Details… says of its resolution (#115) without decoding.
+    pub fn frame_size(&self, source: usize) -> Option<(u32, u32)> {
+        let state = self.state();
+        let key = state.buffer.keys().find(|k| k.source == source)?;
+        state.buffer.get(key).map(|f| (f.width, f.height))
+    }
+
     pub fn frame(&self, key: FrameKey) -> Option<Frame> {
         self.state().buffer.get(key).cloned()
     }

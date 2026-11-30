@@ -437,8 +437,10 @@ Shots do not appear in a Root's member list. A shot *uses* a Root through
 its own `scene` property (its **Root**, shown on the shot's Info tab as
 `outdoor/forest`, with *(inherited)* when the sequence set it rather than
 the shot). Give a whole sequence a Root on its row in the
-[Entity Editor](entity-editor.md#sequence-and-category-rows): every shot in
-it without a Root of its own then uses that one.
+[Entity Editor](entity-editor.md#sequence-and-category-rows), or pick its
+assets in the sequence row's **Assets** cell (which gives the sequence a
+Root of its own when it has none): every shot in it without a Root of its
+own then uses that one.
 
 ### Creating a Root
 

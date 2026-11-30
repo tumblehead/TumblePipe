@@ -124,6 +124,8 @@ pub(super) enum Dialog {
     Export(export_dialog::ExportDialog),
     /// File > Export Timeline… (`editor/timeline_dialog.rs`).
     Timeline(timeline_dialog::TimelineDialog),
+    /// A clip's Details… (#115, `editor/details.rs`).
+    Details(Box<super::details::Details>),
 }
 
 /// The dialogs a button or key opens.
@@ -353,6 +355,7 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
         }
         Dialog::Export(export) => return export_dialog::element(export),
         Dialog::Timeline(timeline) => return timeline_dialog::element(timeline),
+        Dialog::Details(details) => return super::details::element(details),
     }
     container(page.push(buttons)).surface().border_radius(6.0).into()
 }
@@ -662,6 +665,8 @@ impl Editor {
                 }
                 Some(Dialog::Export(_)) => return self.export_update(export_dialog::ExportMessage::Start),
                 Some(Dialog::Timeline(_)) => return self.timeline_update(timeline_dialog::TimelineMessage::Start),
+                // Enter closes it, as Close does.
+                Some(Dialog::Details(_)) => self.dialog = None,
                 // Open: each edit has its own buttons; Enter picks none.
                 Some(Dialog::OpenEdit { .. } | Dialog::Busy(_)) | None => {}
             },

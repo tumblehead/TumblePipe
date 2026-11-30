@@ -100,9 +100,10 @@ PLAYBLAST_TRANSPARENCIES = ('on', 'off')
 # (hdThPlayblast's th:aoMethod, TH_PLAYBLAST_AO_METHOD; TP #109 phase 2):
 #   screen   -- screen-space occlusion from the depth and normals the
 #               camera sees. The default, and what every look had before.
-#   cascades -- a GPU probe gather (radiance cascades) reaching 2.4 m from
+#   cascades -- a GPU probe gather (radiance cascades) reaching 6 m from
 #               what the camera sees, so corners and the floor under
-#               furniture darken broadly, as in Karma. GPU only: a CPU
+#               furniture darken broadly, with one bounce of light off what
+#               it sees (lit and clay shading), as in Karma. GPU only: a CPU
 #               render (the farm's, unless the worker has
 #               TH_PLAYBLAST_GPU=1) draws screen-space occlusion instead.
 # Optional in a look: a look without it (older looks, settings and jobs)

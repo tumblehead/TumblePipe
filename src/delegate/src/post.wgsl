@@ -20,7 +20,8 @@ struct Globals {
     proj: vec4<f32>,
     // w11, w15, |proj[5]| * height / 2 (pixels_per_unit), AO_MAX_SCREEN * height
     proj_w: vec4<f32>,
-    // AO_TIERS: radius, strength (xy, zw)
+    // AO_TIERS: radius, strength (xy, zw); tier2's z 1 = the radiance
+    // cascades bounce light (lit and clay shading)
     tiers01: vec4<f32>,
     tier2: vec4<f32>,
     // AO_FADE_PX.0, AO_FADE_PX.1, AO_GAIN, AO_BIAS
@@ -80,6 +81,11 @@ struct Layer {
 // read only when g.backdrop.w says there are any
 @group(0) @binding(10) var accum_tex: texture_2d_array<f32>;
 @group(0) @binding(11) var reveal_tex: texture_2d_array<f32>;
+// Radiance cascades' bounce (g.tier2.z != 0): each pixel's light from the
+// surfaces about it (w * h of them), each probe's after those (cascade
+// after cascade, as in `across`), then w * h more for the blur to go
+// across into.
+@group(0) @binding(12) var<storage, read_write> bounce: array<vec4<f32>>;
 
 // The scene lights' shadows (src/shadow.rs; shadow::gpu_data lays this out
 // and holds every number in it): the maps the frame's casters were drawn
@@ -363,6 +369,82 @@ fn blur_down(@builtin(global_invocation_id) id: vec3<u32>) {
     occlusion[id.y * g.size.x + id.x] = blur(id, false);
 }
 
+// The bounce's blur: the occlusion's depth and normal weights (taps on
+// this surface only, depth within 2%), tapering
+// over a wider reach (the coarsest probes' spacing twice over, every other
+// pixel), across rows from the bounce into the scratch past the probes,
+// down columns back. The probes' few directions each would otherwise show
+// as blotches a probe wide.
+const BOUNCE_BLUR_PX: u32 = 16u;
+
+fn blur_bounce(id: vec3<u32>, horizontal: bool) -> vec3<f32> {
+    let w = g.size.x;
+    let h = g.size.y;
+    let plane = w * h;
+    let scratch = plane + rc_offset(RC_CASCADES);
+    var src = scratch;
+    if (horizontal) {
+        src = 0u;
+    }
+    let at = id.y * w + id.x;
+    let l = i32(layer.index.x);
+    let n = textureLoad(normal_tex, texel(id.xy), l, 0);
+    if (n.w <= 0.0) {
+        return bounce[src + at].xyz;
+    }
+    let nn = oct_decode(n.xy);
+    let inv_gap = 1.0 / max(0.02 * n.w, 1e-6);
+    var pos = id.y;
+    var len = h;
+    if (horizontal) {
+        pos = id.x;
+        len = w;
+    }
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var k = -i32(BOUNCE_BLUR_PX); k <= i32(BOUNCE_BLUR_PX); k = k + 2) {
+        let q = i32(pos) + k;
+        if (q < 0 || q >= i32(len)) {
+            continue;
+        }
+        var xy = vec2<u32>(id.x, u32(q));
+        if (horizontal) {
+            xy = vec2<u32>(u32(q), id.y);
+        }
+        let m = textureLoad(normal_tex, texel(xy), l, 0);
+        let gap = abs(m.w - n.w) * inv_gap;
+        // This surface only, as in the merge (depth within 2%).
+        if (m.w > 0.0 && gap < 1.0) {
+            let agree = pow8(max(dot(nn, oct_decode(m.xy)), 0.0));
+            let f = f32(k) / f32(BOUNCE_BLUR_PX);
+            let wgt = (1.0 - f * f) * agree / (1.0 + gap * gap);
+            sum = sum + bounce[src + xy.y * w + xy.x].xyz * wgt;
+            weight = weight + wgt;
+        }
+    }
+    if (weight > 0.0) {
+        return sum / weight;
+    }
+    return bounce[src + at].xyz;
+}
+
+@compute @workgroup_size(8, 8)
+fn blur_bounce_across(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (!inside(id)) {
+        return;
+    }
+    let plane = g.size.x * g.size.y;
+    bounce[plane + rc_offset(RC_CASCADES) + id.y * g.size.x + id.x] = vec4<f32>(blur_bounce(id, true), 0.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn blur_bounce_down(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (!inside(id)) {
+        return;
+    }
+    bounce[id.y * g.size.x + id.x] = vec4<f32>(blur_bounce(id, false), 0.0);
+}
+
 // TP #109 phase 2: occlusion from a multi-resolution probe gather
 // (screen-space radiance cascades as azeroth runs them: every cascade
 // marches from its probe out to its full range, no interval split), in
@@ -374,12 +456,26 @@ fn blur_down(@builtin(global_invocation_id) id: vec3<u32>) {
 // hit t. The probes sit in `across` (free until the blur), cascade
 // after cascade; `occlude_cascades` merges each cascade's four nearest
 // probes into the pixel, weighted by how well their depth and normal agree.
+//
+// They bounce light too (lit and clay shading, g.tier2.z): `radiance` first
+// writes the light each pixel sends on into `color`; a probe's ray that hits
+// adds the light of the pixel it hit, and the probe keeps the mean over its
+// directions in `bounce`. The merge takes the bounce of the cascade whose
+// occlusion it keeps (the light from what took the sky away),
+// `blur_bounce_*` smooth it, and `accumulate` adds it times the surface's
+// colour: one bounce of the ambient and the lamps, shadowed. Measured
+// against Karma's one diffuse bounce on a coloured room (scratch stage,
+// 16 px blocks): the bounce follows Karma's with correlation 0.73 to 0.84
+// per channel at about four fifths of its strength (what lies off screen or
+// past the reach adds none).
 
 const RC_CASCADES: u32 = 3u;
 // Each cascade's reach (scene units) and the most of the screen's height
-// it may span: the last reaches as far as the dome's occlusion shows.
-const RC_RADII = array<f32, 3>(0.15, 0.6, 2.4);
-const RC_MAX_SCREEN: f32 = 0.4;
+// it may span: the last reaches across a room, which the bounce needs and
+// which brings the occlusion closer to a dome's (Karma, no bounce: 0.83
+// correlation over 16 px blocks, 0.69 at 2.4 units and 40%).
+const RC_RADII = array<f32, 3>(0.15, 0.6, 6.0);
+const RC_MAX_SCREEN: f32 = 0.7;
 
 fn rc_radius(c: u32) -> f32 {
     return RC_RADII[c];
@@ -455,6 +551,8 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
     let px = rc_pixel(c, id.xy);
     let w = g.size.x;
     let h = g.size.y;
+    let plane = w * h;
+    let gi = g.tier2.z != 0.0;
     let d = distance[px.y * w + px.x];
     if (d < 0.0) {
         across[out] = -1.0;
@@ -464,6 +562,9 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
     let r_px = min(rc_radius(c) * ppu, rc_max_px());
     if (smoothstep(g.ao.x, g.ao.y, r_px) <= 0.0) {
         across[out] = 0.0; // finer than a pixel here
+        if (gi) {
+            bounce[plane + out] = vec4<f32>(0.0);
+        }
         return;
     }
     let radius = r_px / ppu;
@@ -484,6 +585,7 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
     let steps = rc_steps(c);
     let thickness = radius;
     var occluded = 0.0;
+    var gathered = vec3<f32>(0.0);
     for (var k = 0u; k < dirs; k = k + 1u) {
         // Cosine-weighted over the hemisphere: a spiral of `dirs` points,
         // none within AO_BIAS of the tangent plane (a curved surface's
@@ -516,13 +618,20 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
                 let s = unproject(f32(ix) + 0.5 + layer.offset.x, f32(iy) + 0.5 + layer.offset.y, dq);
                 let v = s - p0;
                 if (dot(v, n) > g.ao.w * sqrt(dot(v, v))) {
-                    occluded = occluded + (1.0 - t / radius);
+                    let reach = 1.0 - t / radius;
+                    occluded = occluded + reach;
+                    if (gi) {
+                        gathered = gathered + color[iy * w + ix].xyz;
+                    }
                     break;
                 }
             }
         }
     }
     across[out] = occluded / f32(dirs);
+    if (gi) {
+        bounce[plane + out] = vec4<f32>(gathered / f32(dirs), 0.0);
+    }
 }
 
 // The probes merged into the pixel: `occlude`'s place.
@@ -534,8 +643,13 @@ fn occlude_cascades(@builtin(global_invocation_id) id: vec3<u32>) {
     let w = g.size.x;
     let at = id.y * w + id.x;
     let d = distance[at];
+    let gi = g.tier2.z != 0.0;
+    let plane = w * g.size.y;
     if (d < 0.0) {
         occlusion[at] = 1.0;
+        if (gi) {
+            bounce[at] = vec4<f32>(0.0);
+        }
         return;
     }
     let l = i32(layer.index.x);
@@ -545,6 +659,7 @@ fn occlude_cascades(@builtin(global_invocation_id) id: vec3<u32>) {
     // Every cascade marched its full reach, so each sees the nearer ones'
     // occluders too: the most any of them saw.
     var occluded = 0.0;
+    var bounced = vec3<f32>(0.0);
     for (var c = 0u; c < RC_CASCADES; c = c + 1u) {
         let fade = smoothstep(g.ao.x, g.ao.y, min(rc_radius(c) * ppu, rc_max_px()));
         if (fade <= 0.0) {
@@ -558,6 +673,8 @@ fn occlude_cascades(@builtin(global_invocation_id) id: vec3<u32>) {
         let i0 = vec2<i32>(floor(fp));
         let fr = fp - floor(fp);
         var sum = 0.0;
+        var light_sum = vec3<f32>(0.0);
+        var light_weight = 0.0;
         var weight = 0.0;
         for (var k = 0u; k < 4u; k = k + 1u) {
             let o = vec2<i32>(i32(k & 1u), i32(k >> 1u));
@@ -574,13 +691,33 @@ fn occlude_cascades(@builtin(global_invocation_id) id: vec3<u32>) {
             let gap = abs(m.w - d) * inv_gap;
             let wgt = bx * by * (agree / (1.0 + gap * gap) + 1e-6);
             sum = sum + v * wgt;
+            if (gi && gap < 1.0) {
+                // Only from probes on this surface (depth within 2%, and
+                // facing as it does, without the occlusion's fallback for
+                // when none does): another surface's, the floor's behind a
+                // box's top or at its foot, has the light that came off this
+                // one.
+                let lw = bx * by * agree / (1.0 + gap * gap);
+                light_sum = light_sum + bounce[plane + base + u32(pi.y) * grid.x + u32(pi.x)].xyz * lw;
+                light_weight = light_weight + lw;
+            }
             weight = weight + wgt;
         }
         if (weight > 0.0) {
-            occluded = max(occluded, fade * sum / weight);
+            let o = fade * sum / weight;
+            if (o >= occluded) {
+                occluded = o;
+                bounced = vec3<f32>(0.0);
+                if (light_weight > 0.0) {
+                    bounced = fade * light_sum / light_weight;
+                }
+            }
         }
     }
     occlusion[at] = clamp(1.0 - occluded, 0.0, 1.0);
+    if (gi) {
+        bounce[at] = vec4<f32>(bounced, 0.0);
+    }
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -895,6 +1032,34 @@ fn light(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v: ve
     return base * k + spec;
 }
 
+// The light each pixel sends on (radiance cascades' bounce): its diffuse
+// colour lit by the ambient and the lamps, shadowed, no highlight. Into
+// `color`, free until the first sample's `accumulate`.
+@compute @workgroup_size(8, 8)
+fn radiance(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (!inside(id)) {
+        return;
+    }
+    let at = id.y * g.size.x + id.x;
+    let l = i32(layer.index.x);
+    let a = textureLoad(albedo_tex, texel(id.xy), l, 0);
+    if (a.w >= 1.0) {
+        color[at] = vec4<f32>(0.0);
+        return;
+    }
+    let nd = textureLoad(normal_tex, texel(id.xy), l, 0);
+    let p = unproject(f32(id.x) + 0.5 + layer.offset.x, f32(id.y) + 0.5 + layer.offset.y, nd.w);
+    var rot = vec2<f32>(1.0, 0.0);
+    if (sh.head.y != 0.0) {
+        rot = shadow_rotation(id.xy);
+    }
+    var base = a.xyz;
+    if (g.mode.z == 1u) {
+        base = g.clay.xyz;
+    }
+    color[at] = vec4<f32>(light(g.mode.z, base, vec2<f32>(0.0), oct_decode(nd.xy), safe_normalize(-p), p, rot), 0.0);
+}
+
 // composite::resolve: this layer's sample of each pixel, lit and occluded
 // (or the backdrop), added to the pixel's sum; the nearest depth kept. The
 // sum's w counts the samples that hit a surface (the coverage, for a
@@ -928,6 +1093,13 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
             rot = shadow_rotation(id.xy);
         }
         c = light(g.mode.z, a.xyz, unpack_highlight(nd.z), oct_decode(nd.xy), v, p, rot) * ao;
+        if (g.tier2.z != 0.0 && g.mode.z < 2u) {
+            var base = a.xyz;
+            if (g.mode.z == 1u) {
+                base = g.clay.xyz;
+            }
+            c = c + base * bounce[at].xyz;
+        }
     } else {
         var t = 0.0;
         if (h > 1u) {

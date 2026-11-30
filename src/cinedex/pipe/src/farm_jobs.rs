@@ -162,6 +162,10 @@ pub struct Job {
     pub status: Status,
     /// When it was submitted, seconds since 1970 (0 when not known).
     pub submitted: i64,
+    /// When its first task started, and (once it completed) when its last
+    /// one finished, seconds since 1970; 0 when not known (#115).
+    pub started: i64,
+    pub finished: i64,
 }
 
 impl Job {
@@ -212,12 +216,45 @@ pub struct ShotJob {
     pub id: String,
     pub name: String,
     pub status: Status,
+    /// As the job's (`Job::started`, `Job::finished`).
+    pub started: i64,
+    pub finished: i64,
+}
+
+impl ShotJob {
+    fn of(job: &Job) -> Self {
+        ShotJob {
+            source: job.source,
+            id: job.id.clone(),
+            name: job.name.clone(),
+            status: job.status,
+            started: job.started,
+            finished: job.finished,
+        }
+    }
+
+    /// How long it ran, in seconds: from its start to its finish, or to
+    /// `now` while it renders. None when that is not known (not started,
+    /// or ended without a finish time).
+    pub fn ran(&self, now: i64) -> Option<i64> {
+        if self.started <= 0 {
+            return None;
+        }
+        match (self.finished, self.status) {
+            (finished, _) if finished >= self.started => Some(finished - self.started),
+            (_, Status::Rendering) => Some((now - self.started).max(0)),
+            _ => None,
+        }
+    }
 }
 
 /// The shots of one project with work on the farm.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShotJobs {
     by_shot: BTreeMap<String, ShotJob>,
+    /// Each shot's newest batch's job, ended or not: what a clip's
+    /// Details… says of the farm (#115).
+    latest: BTreeMap<String, ShotJob>,
 }
 
 impl ShotJobs {
@@ -230,18 +267,17 @@ impl ShotJobs {
             let Some(shot) = shot_key(job.entity()) else { continue };
             by_shot.entry(shot).or_default().entry(job.batch_key.as_str()).or_default().push(job);
         }
-        let by_shot = by_shot
+        let speakers: Vec<(String, ShotJob)> = by_shot
             .into_iter()
             .filter_map(|(shot, batches)| {
                 // The newest batch: its latest job's submission, then its key.
                 let (_, newest) = batches.into_iter().max_by_key(|(key, jobs)| (jobs.iter().map(|j| j.submitted).max(), *key))?;
                 let speaker = newest.into_iter().max_by_key(|j| (j.status.urgency(), j.submitted, j.id.as_str()))?;
-                speaker.status.shown().then(|| {
-                    (shot, ShotJob { source: speaker.source, id: speaker.id.clone(), name: speaker.name.clone(), status: speaker.status })
-                })
+                Some((shot, ShotJob::of(speaker)))
             })
             .collect();
-        ShotJobs { by_shot }
+        let by_shot = speakers.iter().filter(|(_, job)| job.status.shown()).cloned().collect();
+        ShotJobs { by_shot, latest: speakers.into_iter().collect() }
     }
 
     /// What the farm says now for `project`: Deadline's jobs and the local
@@ -255,6 +291,12 @@ impl ShotJobs {
     /// The job the clip of `shot` shows, if any.
     pub fn get(&self, shot: &str) -> Option<&ShotJob> {
         self.by_shot.get(&shot_key(shot)?)
+    }
+
+    /// The job of `shot`'s newest batch, ended or not (#115): the one
+    /// [`Self::get`] gives while it shows, else the batch's latest.
+    pub fn latest(&self, shot: &str) -> Option<&ShotJob> {
+        self.latest.get(&shot_key(shot)?)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -424,6 +466,7 @@ pub fn deadline_job(doc: &Value) -> Job {
     let batch = text(props.and_then(|p| p.get("Batch")));
     let name = text(props.and_then(|p| p.get("Name")));
     let (project, entity) = stamp(props.and_then(|p| p.get("ExDic")));
+    let status = Status::of_deadline(int(doc.get("Stat")), int(doc.get("RenderingChunks")));
     Job {
         source: Source::Deadline,
         batch_key: if batch.is_empty() { format!("deadline:{id}") } else { format!("deadline:{batch}") },
@@ -432,8 +475,12 @@ pub fn deadline_job(doc: &Value) -> Job {
         name,
         project,
         entity,
-        status: Status::of_deadline(int(doc.get("Stat")), int(doc.get("RenderingChunks"))),
+        status,
         submitted: deadline_time(&text(doc.get("Date"))),
+        // As the Farm Manager reads them (`rows.deadline_job_row`): a
+        // finish only for a completed job.
+        started: deadline_time(&text(doc.get("DateStart"))),
+        finished: if status == Status::Completed { deadline_time(&text(doc.get("DateComp"))) } else { 0 },
     }
 }
 
@@ -511,6 +558,8 @@ pub fn batch_jobs(batch: &Value, state: Option<&Value>) -> Result<Vec<Job>, Stri
         .map(|job| {
             let index = int(job.get("index"));
             let (project, entity) = stamp(job.get("extra_info"));
+            let status = statuses.get(&index).copied().unwrap_or(Status::Unknown);
+            let (started, finished) = local_span(state, index, status);
             Job {
                 source: Source::Local,
                 id: format!("{LOCAL_PREFIX}{id}/{index}"),
@@ -519,11 +568,29 @@ pub fn batch_jobs(batch: &Value, state: Option<&Value>) -> Result<Vec<Job>, Stri
                 name: text(job.get("name")),
                 project,
                 entity,
-                status: statuses.get(&index).copied().unwrap_or(Status::Unknown),
+                status,
                 submitted,
+                started,
+                finished,
             }
         })
         .collect())
+}
+
+/// When a local job's first task started and (completed) its last one
+/// finished, from its tasks' `started` / `finished` in `state.json`
+/// (`rows.local_job_rows`); 0 for what they do not say.
+fn local_span(state: Option<&Value>, index: i64, status: Status) -> (i64, i64) {
+    let tasks: &[Value] = state
+        .and_then(|s| s.get("jobs"))
+        .and_then(|j| j.get(index.to_string()))
+        .and_then(|j| j.get("tasks"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice);
+    let times = |key: &str| tasks.iter().map(|t| local_time(&text(t.get(key)))).filter(|t| *t > 0).collect::<Vec<i64>>();
+    let started = times("started").into_iter().min().unwrap_or(0);
+    let finished = if status == Status::Completed { times("finished").into_iter().max().unwrap_or(0) } else { 0 };
+    (started, finished)
 }
 
 /// Every job in the local farm queue at `root` (`rows.local_rows`); a
@@ -562,6 +629,8 @@ mod tests {
             entity: entity.into(),
             status,
             submitted,
+            started: 0,
+            finished: 0,
         }
     }
 
@@ -803,6 +872,48 @@ mod tests {
         assert_eq!(parse_deadline_jobs(r#"{"ok": true, "result": null}"#).unwrap(), Vec::new());
     }
 
+    /// A job's start and finish (#115), Deadline's and the local farm's:
+    /// a finish only once it completed; how long it ran is its span, or
+    /// the time since its start while it renders; and the newest batch's
+    /// job is kept when it has ended, though no clip shows it.
+    #[test]
+    fn a_job_says_how_long_it_ran() {
+        let out = json!({"ok": true, "result": [
+            {"_id": "a", "Stat": 3, "Date": "2026-11-20T10:00:00Z", "DateStart": "2026-11-20T10:05:00Z", "DateComp": "2026-11-20T11:17:30Z",
+             "Props": {"Name": "render", "Batch": "b1", "ExDic": {"TumblePipeProject": "P", "TumblePipeEntity": "entity:/shots/sq0/sh0"}}},
+            {"_id": "b", "Stat": 1, "RenderingChunks": 1, "Date": "2026-11-20T10:00:00Z", "DateStart": "2026-11-20T10:05:00Z",
+             "DateComp": "2026-11-20T10:06:00Z",
+             "Props": {"Name": "render", "Batch": "b2", "ExDic": {"TumblePipeProject": "P", "TumblePipeEntity": "entity:/shots/sq0/sh1"}}},
+            {"_id": "c", "Stat": 1, "Date": "2026-11-20T10:00:00Z", "DateStart": "0001-01-01T00:00:00Z",
+             "Props": {"Name": "render", "Batch": "b3", "ExDic": {"TumblePipeProject": "P", "TumblePipeEntity": "entity:/shots/sq0/sh2"}}}
+        ]});
+        let jobs = parse_deadline_jobs(&out.to_string()).unwrap();
+        let start = deadline_time("2026-11-20T10:05:00Z");
+        assert_eq!((jobs[0].started, jobs[0].finished), (start, start + 72 * 60 + 30));
+        assert_eq!((jobs[1].started, jobs[1].finished), (start, 0), "a finish only once completed");
+        assert_eq!((jobs[2].started, jobs[2].finished), (0, 0), "not started");
+        let shots = ShotJobs::of("P", &jobs);
+        assert_eq!(shots.get("entity:/shots/sq0/sh0"), None, "an ended batch shows no badge");
+        let done = shots.latest("entity:/shots/sq0/sh0").expect("but is kept");
+        assert_eq!(done.ran(start + 999_999), Some(72 * 60 + 30));
+        let rendering = shots.latest("entity:/shots/sq0/sh1").unwrap();
+        assert_eq!(shots.get("entity:/shots/sq0/sh1"), Some(rendering));
+        assert_eq!(rendering.ran(start + 90), Some(90));
+        assert_eq!(shots.latest("entity:/shots/sq0/sh2").unwrap().ran(start), None);
+        // The local farm's, from its tasks.
+        let batch = json!({"version": 1, "id": "l", "name": "P render entity:/shots/sq0/sh0 x", "submitted": "2026-11-20T10:00:00",
+            "jobs": [{"index": 0, "name": "render", "deps": [], "tasks": [[1, 5], [6, 10]]}]});
+        let state = json!({"jobs": {"0": {"tasks": [
+            {"status": "completed", "started": "2026-11-20T10:10:00", "finished": "2026-11-20T10:20:00"},
+            {"status": "completed", "started": "2026-11-20T10:05:00", "finished": "2026-11-20T10:30:00"}]}}});
+        let local = batch_jobs(&batch, Some(&state)).unwrap();
+        let begun = local_time("2026-11-20T10:05:00");
+        assert_eq!((local[0].started, local[0].finished), (begun, begun + 25 * 60));
+        let state = json!({"jobs": {"0": {"tasks": [{"status": "rendering", "started": "2026-11-20T10:05:00"}, {"status": "queued"}]}}});
+        let local = batch_jobs(&batch, Some(&state)).unwrap();
+        assert_eq!((local[0].started, local[0].finished), (begun, 0));
+    }
+
     #[test]
     fn batch_names_carry_their_entity() {
         assert_eq!(name_entity("P render entity:/shots/a/b 2026/11/20"), "entity:/shots/a/b");
@@ -850,6 +961,93 @@ mod tests {
         assert!(farm.local_jobs().unwrap().is_empty());
         if std::env::var_os("DEADLINE_PATH").is_none() {
             assert!(farm.deadline_jobs().is_err());
+        }
+    }
+
+    fn any_status() -> impl Strategy<Value = Status> {
+        prop::sample::select(vec![
+            Status::Rendering,
+            Status::Queued,
+            Status::Pending,
+            Status::Suspended,
+            Status::Failed,
+            Status::Completed,
+            Status::Cancelled,
+            Status::Unknown,
+        ])
+    }
+
+    fn shot_job(status: Status, started: i64, finished: i64) -> ShotJob {
+        ShotJob { source: Source::Deadline, id: "j".into(), name: "render".into(), status, started, finished }
+    }
+
+    /// A local-farm task time, as the queue's state file writes it.
+    fn stamp_at(seconds: i64) -> String {
+        let base = chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        (base + chrono::Duration::seconds(seconds)).format("%Y-%m-%dT%H:%M:%S").to_string()
+    }
+
+    proptest! {
+        /// Clip Details' render time (#115): never negative; unknown
+        /// before the job starts and for an ended job with no finish; a
+        /// finished job's is its finish less its start whatever the time
+        /// now; a rendering job's only grows as time goes on.
+        #[test]
+        fn a_jobs_render_time_is_never_negative_and_only_grows_while_it_renders(
+            status in any_status(),
+            started in -5i64..2_000_000_000,
+            run in -100_000i64..100_000,
+            now in 0i64..2_100_000_000,
+            later in 0i64..100_000,
+        ) {
+            let finished = if run == 0 { 0 } else { started + run };
+            let job = shot_job(status, started, finished);
+            let ran = job.ran(now);
+            if let Some(seconds) = ran {
+                prop_assert!(seconds >= 0, "{job:?} ran {seconds} at {now}");
+            }
+            if started <= 0 {
+                prop_assert_eq!(ran, None);
+            } else if finished >= started {
+                prop_assert_eq!(ran, Some(finished - started));
+                prop_assert_eq!(job.ran(now + later), ran, "a finished job's time does not move");
+            } else if status == Status::Rendering {
+                let more = job.ran(now + later);
+                prop_assert!(ran.is_some() && more >= ran, "{job:?}: {ran:?} then {more:?}");
+            } else {
+                prop_assert_eq!(ran, None);
+            }
+        }
+
+        /// A local batch job's start is its earliest task start and its
+        /// finish its latest task finish, only once completed: so a
+        /// completed job whose tasks each finish after they start never
+        /// reads as finishing before it started.
+        #[test]
+        fn a_local_jobs_span_runs_from_its_first_task_to_its_last(
+            tasks in prop::collection::vec((0i64..86_400, 0i64..7_200, any::<bool>()), 0..6),
+            status in any_status(),
+        ) {
+            let rows: Vec<Value> = tasks
+                .iter()
+                .map(|&(start, took, has_finish)| {
+                    let mut row = json!({"status": "completed", "started": stamp_at(start)});
+                    if has_finish {
+                        row["finished"] = json!(stamp_at(start + took));
+                    }
+                    row
+                })
+                .collect();
+            let state = json!({"jobs": {"0": {"tasks": rows}}});
+            let (started, finished) = local_span(Some(&state), 0, status);
+            let first = tasks.iter().map(|t| local_time(&stamp_at(t.0))).min().unwrap_or(0);
+            prop_assert_eq!(started, first);
+            let last = tasks.iter().filter(|t| t.2).map(|t| local_time(&stamp_at(t.0 + t.1))).max().unwrap_or(0);
+            prop_assert_eq!(finished, if status == Status::Completed { last } else { 0 });
+            if finished > 0 {
+                prop_assert!(finished >= started, "finished {finished} before started {started}");
+                prop_assert!(shot_job(status, started, finished).ran(0).is_some_and(|s| s >= 0));
+            }
         }
     }
 }

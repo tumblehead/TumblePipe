@@ -12,7 +12,7 @@ use crate::editing::BinShot;
 use crate::live::Change as LiveChange;
 use crate::{board, editing};
 
-use super::entries::{EntryState, resolve};
+use super::entries::{EntryState, Resolved, resolve};
 use super::{Editor, LIVE_HUSK_POLLS, Message, NO_DESKTOP, ProjectPaths};
 
 /// The project's shots and media library, for the bins.
@@ -96,7 +96,7 @@ impl Editor {
                     let (paths, source) = (self.paths.clone(), entry.source.clone());
                     commands.push(Command::perform_blocking(
                         move || resolve(&paths, &source, fps, live, show),
-                        move |r| Message::Resolved(index, r),
+                        move |r: Result<Resolved, String>| Message::Resolved(index, r.map(Box::new)),
                     ));
                 }
             }

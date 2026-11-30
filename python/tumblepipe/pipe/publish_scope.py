@@ -38,3 +38,39 @@ def publishes(
     if department not in departments:
         return False
     return department not in disabled(entity_uri)
+
+
+def submitted_from_scene(
+    nodes: Iterable,
+    submitted: Iterable[tuple[object, str]],
+    scene_path,
+    workfile_path: Callable[[object, str], object],
+    disabled: Callable[[object], Iterable[str]],
+) -> list:
+    """The ``nodes`` of the open scene a Farm Submit publish runs.
+
+    ``submitted`` are the ``(entity_uri, department)`` publishes the grid
+    sends. Each one publishes the department's latest finished workfile
+    (``workfile_path(entity_uri, department)``, the one
+    ``batch_submit`` bundles), so only a scene that *is* that workfile
+    (``scene_path``) has nodes it runs, the ones :func:`publishes` picks.
+    An older version left open, or another department's workfile, has
+    none: its nodes are not what was published.
+
+    The workfile is looked up only for a publish the scene has nodes for: a
+    grid of many rows would otherwise search every row's workfiles before
+    the submission starts.
+    """
+    if scene_path is None:
+        return []
+    nodes = list(nodes)
+    picked = []
+    for entity_uri, department in submitted:
+        runs = [
+            node for node in nodes
+            if node not in picked
+            and publishes(node, {entity_uri}, {department}, disabled)
+        ]
+        if runs and workfile_path(entity_uri, department) == scene_path:
+            picked.extend(runs)
+    return picked

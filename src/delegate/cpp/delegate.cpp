@@ -127,8 +127,9 @@ TfToken const _tokShading("th:shading");
 TfToken const _tokAo("th:ao");
 // Where the ambient occlusion comes from: "screen" (screen-space, the
 // default) or "cascades" (TP #109: the GPU's probe gather, radiance cascades
-// as azeroth runs them; the CPU path draws the screen-space one), or from the
-// viewer's Render tab a toggle (on: cascades); unset, TH_PLAYBLAST_AO_METHOD.
+// as azeroth runs them, which in lit and clay shading also bounce light once;
+// the CPU path draws the screen-space one), or from the viewer's Render tab
+// a toggle (on: cascades); unset, TH_PLAYBLAST_AO_METHOD.
 TfToken const _tokAoMethod("th:aoMethod");
 
 // Whether th:aoMethod asks for the GPU's probe gather.

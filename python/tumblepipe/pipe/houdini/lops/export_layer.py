@@ -772,20 +772,26 @@ class ExportLayer(FrameRangeNode, TimeOffsetNode, FarmNode, EntityNode, LayerWri
         # (farm.backend.using).
         from tumblepipe.farm import backend as farm_backend
         backend = farm_backend.selected()
-        where = 'this machine' if backend == farm_backend.LOCAL else 'farm'
-        native = self.native()
-        timestamp = dt.datetime.now()
-        user_name = get_user_name()
-        native.setComment(
-            f'{where} export submitted:\n'
-            f'{timestamp.strftime("%Y-%m-%d %H:%M:%S")}\n'
-            f'by {user_name}\n'
-            f'downstream: {", ".join(downstream_deps) if downstream_deps else "None"}'
-        )
-        native.setGenericFlag(hou.nodeFlag.DisplayComment, True)
+        self.mark_submitted(backend, downstream_deps)
         # No dialog per export: the publish dialog that runs this says where
         # the run's jobs went and opens the Farm Manager. One modal per
         # channel used to stop the run until each was dismissed.
+
+    def mark_submitted(self, backend: str, downstream_deps=()) -> None:
+        """Say on the node that its export went to ``backend``
+        (``farm.backend``): its own Submit, and Farm Submit's grid
+        publishing the workfile this node is in (Auguu, 2026-11-21: the
+        label still read the export of the day before)."""
+        from tumblepipe.farm import backend as farm_backend
+        where = 'this machine' if backend == farm_backend.LOCAL else 'farm'
+        timestamp = dt.datetime.now()
+        ns.set_node_comment(
+            self.native(),
+            f'{where} export submitted:\n'
+            f'{timestamp.strftime("%Y-%m-%d %H:%M:%S")}\n'
+            f'by {get_user_name()}\n'
+            f'downstream: {", ".join(downstream_deps) if downstream_deps else "None"}'
+        )
 
     def open_location(self):
         """Open the latest export's folder in the OS file browser."""

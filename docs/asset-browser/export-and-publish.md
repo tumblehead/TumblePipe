@@ -271,7 +271,8 @@ only where they run differs:
   lookdev's stale one, or none at all, which failed the task. It needs a pool and a priority (the node's **Pool** /
   **Priority** parms, used wherever the job runs). The node's comment reads
   `farm export submitted` (or `this machine export submitted`) with the
-  downstream departments. A submission error fails the task with
+  downstream departments; a [Farm Submit](submit-jobs.md#submit) publish of
+  the open workfile writes the same. A submission error fails the task with
   `Failed to submit farm job: …` in the Error Report.
 
 When the run finishes, the status line says where the jobs went

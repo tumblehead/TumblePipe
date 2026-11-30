@@ -111,7 +111,7 @@ impl Viewer {
                 review: Some(review),
                 ..Resolved::nothing("")
             };
-            drop(editor.update(Message::Resolved(index, Ok(resolved))));
+            drop(editor.update(Message::Resolved(index, Ok(Box::new(resolved)))));
         }
         let mut viewer = Viewer { editor, store: StateStore::new(), clipboard: Kept::default(), frame, _prefs: prefs };
         if !viewer.editor.engine.layers(viewer.editor.position).is_empty() {

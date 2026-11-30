@@ -166,7 +166,22 @@ impl Editor {
             self.reshow = false;
             self.frames_shown += 1;
             self.shown = Some(Shown { layers: wanted, picture: Picture { id: self.frames_shown, frame, lut }, source: top });
+        } else if self.not_rendered_yet().is_some() {
+            // A frame of a version still rendering that is not written
+            // yet (#114): the card says so, not the frame before it.
+            self.shown = None;
         }
+    }
+
+    /// The frame number under the playhead that the version still rendering
+    /// its top clip plays has not written yet (#114), with the clip's
+    /// source: its frame did not read, and the render has not listed it.
+    pub(super) fn not_rendered_yet(&self) -> Option<(i64, usize)> {
+        let key = self.engine.layers(self.position).last()?.key;
+        self.engine.failure(key)?;
+        let coming = self.entry_of_engine(key.source)?.resolved()?.playing_coming()?;
+        let frame = *coming.expected.get(key.index)?;
+        coming.there.binary_search(&frame).is_err().then_some((frame, key.source))
     }
 
     fn lut_of(&self, source: usize) -> Option<Arc<Lut>> {
@@ -205,6 +220,9 @@ impl Editor {
         let at = self.position as EditFrame;
         let clip = self.doc.edit.video.iter().rev().flat_map(|t| t.clips.iter()).find(|c| c.at <= at && at < c.at + c.duration)?;
         let entry = &self.entries[self.entry_of(&clip.source)?];
+        if let Some((frame, _)) = self.not_rendered_yet() {
+            return Some(format!("{}: frame {frame} is not rendered yet", source_name(&clip.source)));
+        }
         match (&entry.state, &clip.source) {
             (_, Source::Slug { text }) => Some(text.clone()),
             (EntryState::Ready { resolved, .. }, _) if resolved.media.is_some() => None,

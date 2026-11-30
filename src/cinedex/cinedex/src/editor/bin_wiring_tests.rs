@@ -1092,6 +1092,8 @@ fn clips_show_their_shots_farm_job_and_offer_it() {
         entity: shot.into(),
         status,
         submitted: 1,
+        started: 0,
+        finished: 0,
     };
     let jobs = [job("6720aa", &project, shots[0], Status::Rendering), job("6720bb", "Other", shots[1], Status::Failed)];
     bench.send(Message::FarmJobs(ShotJobs::of(&project, &jobs)));

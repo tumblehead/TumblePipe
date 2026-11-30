@@ -512,7 +512,7 @@ pub(crate) fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + 
     })
 }
 
-fn exr_media(layer: &str, aov: &Aov, range: &BlockRange) -> Media {
+pub(crate) fn exr_media(layer: &str, aov: &Aov, range: &BlockRange) -> Media {
     Media::Exr {
         layer: layer.to_string(),
         frames: Frames {

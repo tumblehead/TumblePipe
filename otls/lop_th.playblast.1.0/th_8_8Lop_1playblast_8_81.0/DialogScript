@@ -261,7 +261,7 @@
             label   "Occlusion Method"
             type    string
             default { "screen" }
-            help    "Where the ambient occlusion comes from. Screen Space: from the depth and normals the camera sees. Radiance Cascades (GPU): a probe gather on the GPU, which also darkens what is blocked off screen; a CPU render draws screen space. TumbleView only."
+            help    "Where the ambient occlusion comes from. Screen Space: from the depth and normals the camera sees. Radiance Cascades (GPU): a probe gather on the GPU reaching further from each surface, so corners and the floor under furniture darken broadly, and light bounces off what is near; a CPU render draws screen space. TumbleView only."
             disablewhen "{ ambient_occlusion == 0 }"
             hidewhen "{ renderer != viewport }"
             menu {

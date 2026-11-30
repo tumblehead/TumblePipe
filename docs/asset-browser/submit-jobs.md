@@ -480,7 +480,7 @@ worker could take from the same pools.
 | **Culling**: `off` / `back` (every mesh's back faces left out) | `playblast.cull` | `off` |
 | **Transparency**: `on` (see-through surfaces show what is behind them) / `off` (every surface drawn solid) | `playblast.transparency` | `on` |
 | **Occlusion**: Ambient occlusion (creases and contact darkened) | `playblast.ao` | on |
-| **Occlusion method**: `Screen space` / `Radiance cascades (GPU)` (a probe gather reaching further from each surface, so corners and the floor under furniture darken broadly, as in Karma; GPU only: a worker rendering on the CPU, the farm's default, draws screen space, one with `TH_PLAYBLAST_GPU=1` draws the cascades). Enabled while Occlusion is not off; an entity without the property plays screen space | `playblast.ao_method` (`screen` / `cascades`) | `screen` |
+| **Occlusion method**: `Screen space` / `Radiance cascades (GPU)` (a probe gather reaching further from each surface, so corners and the floor under furniture darken broadly and light bounces off what is near, a red wall tinting the floor beside it, as in Karma; GPU only: a worker rendering on the CPU, the farm's default, draws screen space, one with `TH_PLAYBLAST_GPU=1` draws the cascades). Enabled while Occlusion is not off; an entity without the property plays screen space | `playblast.ao_method` (`screen` / `cascades`) | `screen` |
 | **Shadows**: the scene's lights cast shadows (the camera lights cast none) | `playblast.shadows` | on |
 | **Blur**: Motion blur, Depth of field, blur samples | `playblast.motion_blur` / `playblast.dof` / `playblast.blur_samples` | off, on, 16 |
 | **Light** | `playblast.light` | `dome` |
@@ -936,6 +936,19 @@ snapshotting staged stages and talking to Deadline all happen in that
 process, so Houdini is not locked for the length of the submission, however
 many shots it covers. The process keeps going if the dialog or Houdini is
 closed, or Houdini crashes, afterwards.
+
+Just before that process starts, a publish of the workfile you have open
+says so on its export nodes: each live `th::export_layer` the publish runs
+gets the comment `farm export submitted` (or `this machine export
+submitted`) with the time and your name, the same as the node's own Submit
+writes. Only the very version the publish bundles is marked (an older
+version left open is not), and a clean scene stays clean: it is saved again
+in place with its time kept, so it neither asks to be saved nor turns the
+department stale. A scene with unsaved changes is never saved for you.
+Publishes of workfiles you don't have open, and submits from TumbleTrove
+Desktop, leave their nodes as they were. Up to the release after 1.135.0
+the grid wrote nothing on the open scene, so the node still read its last
+in-session export.
 
 ### Clean up old jobs
 

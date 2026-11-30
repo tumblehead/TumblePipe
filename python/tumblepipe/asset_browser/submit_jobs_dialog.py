@@ -2355,8 +2355,9 @@ class _ContextPane(QWidget):
             "Screen space: from what the camera sees, as before.\n"
             "Radiance cascades (GPU): a probe gather on the GPU reaching "
             "further from each surface, so corners and the floor under "
-            "furniture darken broadly, as in Karma. A worker rendering on "
-            "the CPU (the farm's default) draws screen space."
+            "furniture darken broadly, and light bounces off what is near "
+            "(a red wall tints the floor beside it), as in Karma. A worker "
+            "rendering on the CPU (the farm's default) draws screen space."
         )
         ao_method_row = self._row(
             self._pb_ao_method, revert=('pb_ao_method',))
@@ -3940,6 +3941,7 @@ class SubmitJobsDialog(QDialog):
         ``steps`` (``{uri: [(kind, label)]}``) labels each row with what it
         submits. Retry submits the failed rows the same way.
         """
+        _mark_scene_publishes(configs, self.backend())
         try:
             plan_path, process = start_submission(
                 configs, backend=self.backend(), cleanup=self._cleanup.isChecked(),
@@ -4036,6 +4038,21 @@ def _scene_comps() -> dict:
     except Exception:
         log.warning("Could not read the open workfile's comps", exc_info=True)
         return {}
+
+
+def _mark_scene_publishes(configs: list[dict], backend: str) -> None:
+    """Tell the open workfile's export nodes their publish was submitted
+    (``farm_submit.mark_scene_publishes``); nothing outside Houdini
+    (TumbleTrove Desktop's Farm Submit). Upkeep: a failure is logged and
+    the submission goes ahead."""
+    import sys
+    if 'hou' not in sys.modules:
+        return
+    try:
+        from tumblepipe.pipe.houdini.ui import farm_submit
+        farm_submit.mark_scene_publishes(configs, backend)
+    except Exception:
+        log.warning("Could not mark the open workfile's export nodes", exc_info=True)
 
 
 def _snapshot_scene_comps(configs: list[dict], directory: Path) -> list[dict]:

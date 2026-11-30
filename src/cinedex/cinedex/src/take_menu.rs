@@ -9,8 +9,92 @@
 //! available by default; the clip's name says which layer plays and how
 //! many others there are ([`layer_note`]).
 
-use th_edit::document::{Rule, Version, VersionRule};
+use th_edit::document::{Rule, TakeKind, Version, VersionRule};
+use th_pipe::unfinished::Unfinished;
 use th_playlist::{Kind, Stream, Take};
+
+/// A take as the menu groups it: a playblast still rendering (#114), its
+/// frames played as a live playblast's are, is a version of the
+/// department's playblasts like any movie.
+trait MenuTake {
+    fn menu_kind(&self) -> Kind;
+    fn menu_stream(&self) -> Stream<'_>;
+}
+
+impl MenuTake for Take {
+    fn menu_kind(&self) -> Kind {
+        match self.kind() {
+            Kind::Live => Kind::Movie,
+            kind => kind,
+        }
+    }
+
+    fn menu_stream(&self) -> Stream<'_> {
+        (self.menu_kind(), &self.department, self.layer())
+    }
+}
+
+/// What a Version row does: pin a take of the shot's, or pin the version
+/// still rendering (#114), which no take is until it is finished.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VersionPick {
+    Take(usize),
+    Rendering(Rule),
+}
+
+/// The rule that pins `coming`: its department, kind, layer (a render's)
+/// and version. None for a version not named as one.
+pub fn rendering_rule(coming: &Unfinished) -> Option<Rule> {
+    Some(Rule {
+        department: Some(coming.department.clone()),
+        kind: Some(if coming.playblast { TakeKind::Playblast } else { TakeKind::Render }),
+        layer: (!coming.playblast).then(|| coming.layer.clone()),
+        version: VersionRule::Pinned(Version::try_from(coming.version.clone()).ok()?),
+    })
+}
+
+/// The Version submenu with the version still rendering among its rows
+/// (#114). `rows` are [`submenus`]' Version rows (none when the clip shows
+/// no take); `coming` the render the shot waits for; `playing` its take
+/// among `takes` when the clip pins and plays it. The coming version is
+/// offered in the Preview panel's words (`v0002 · 73 of 120 frames`),
+/// ticked when it plays, in version order: when it is of the stream shown
+/// (or nothing is), and no finished take is that version (then it is done,
+/// and the take's own row is the one).
+pub fn version_rows(
+    takes: &[Take],
+    shown: Option<usize>,
+    rows: Vec<(usize, String)>,
+    coming: Option<&Unfinished>,
+    playing: Option<usize>,
+) -> Vec<(VersionPick, String)> {
+    let mut out: Vec<(VersionPick, String)> = rows.into_iter().map(|(t, label)| (VersionPick::Take(t), label)).collect();
+    let Some((coming, rule)) = coming.and_then(|c| Some((c, rendering_rule(c)?))) else { return out };
+    let of_it =
+        |t: &Take| Some(th_edit::takes::kind_of(t)) == rule.kind && t.department == coming.department && t.layer() == rule.layer.as_deref();
+    if shown.and_then(|s| takes.get(s)).is_some_and(|t| !of_it(t)) {
+        return out;
+    }
+    let finished = (0..takes.len()).any(|i| Some(i) != playing && of_it(&takes[i]) && takes[i].version == coming.version);
+    if finished {
+        return out;
+    }
+    let label = marked_row(&coming.version_row().label(), playing.is_some() && shown == playing);
+    if let Some(row) = playing.and_then(|p| out.iter_mut().find(|(pick, _)| *pick == VersionPick::Take(p))) {
+        row.1 = label;
+        return out;
+    }
+    let key = th_pipe::naming::version_key(&coming.version);
+    let at = out
+        .iter()
+        .position(|(pick, _)| match pick {
+            VersionPick::Take(t) => takes.get(*t).is_some_and(|t| th_pipe::naming::version_key(&t.version) < key),
+            VersionPick::Rendering(_) => false,
+        })
+        .unwrap_or(out.len());
+    out.insert(at, (VersionPick::Rendering(rule), label));
+    out
+}
 
 /// One of the take menu's submenus: its label, its rows, each a take (by
 /// index) and the row's label, and whether choosing a row pins its version.
@@ -81,48 +165,48 @@ pub fn submenus(takes: &[Take], shown: usize, of_kind: impl Fn(Kind) -> Option<u
 
     let mut kinds: Vec<Kind> = Vec::new();
     for take in takes {
-        if !kinds.contains(&take.kind()) {
-            kinds.push(take.kind());
+        if !kinds.contains(&take.menu_kind()) {
+            kinds.push(take.menu_kind());
         }
     }
     let sources = kinds
         .into_iter()
         .filter_map(|kind| {
-            let target = if kind == current.kind() { Some(shown) } else { of_kind(kind) }?;
-            Some((target, marked_row(kind_word(kind), kind == current.kind())))
+            let target = if kind == current.menu_kind() { Some(shown) } else { of_kind(kind) }?;
+            Some((target, marked_row(kind_word(kind), kind == current.menu_kind())))
         })
         .collect();
 
     // The streams of the shown kind, in playlist order, each going to its
     // newest version.
     let mut streams: Vec<Stream> = Vec::new();
-    for take in takes.iter().filter(|t| t.kind() == current.kind()) {
-        if !streams.contains(&take.stream()) {
-            streams.push(take.stream());
+    for take in takes.iter().filter(|t| t.menu_kind() == current.menu_kind()) {
+        if !streams.contains(&take.menu_stream()) {
+            streams.push(take.menu_stream());
         }
     }
     let departments = streams
         .iter()
         .map(|&s| {
-            let newest = (0..takes.len()).rev().find(|&t| takes[t].stream() == s).expect("a stream has a take");
+            let newest = (0..takes.len()).rev().find(|&t| takes[t].menu_stream() == s).expect("a stream has a take");
             let layers = streams.iter().filter(|o| o.1 == s.1).count();
             let name = match s.2 {
                 Some(layer) if layers > 1 => format!("{} ({layer})", s.1),
                 _ => s.1.to_owned(),
             };
-            (newest, marked_row(&name, s == current.stream()))
+            (newest, marked_row(&name, s == current.menu_stream()))
         })
         .collect();
 
     // The versions of the shown stream, newest first.
     let versions = (0..takes.len())
         .rev()
-        .filter(|&t| takes[t].stream() == current.stream())
+        .filter(|&t| takes[t].menu_stream() == current.menu_stream())
         .map(|t| (t, marked_row(&format!("{}{}", takes[t].version, version_note(&takes[t])), t == shown)))
         .collect();
 
     vec![
-        Submenu { label: format!("Source: {}", kind_word(current.kind())), rows: sources, pins: false },
+        Submenu { label: format!("Source: {}", kind_word(current.menu_kind())), rows: sources, pins: false },
         Submenu { label: format!("Department: {}", current.department), rows: departments, pins: false },
         Submenu { label: format!("Version: {}", current.version), rows: versions, pins: true },
     ]
@@ -139,7 +223,7 @@ pub fn layers<'a>(takes: &'a [Take], shown: usize, rule: &Rule) -> Vec<&'a str> 
     };
     let mut layers: Vec<&str> = Vec::new();
     for take in takes {
-        let in_scope = take.kind() == current.kind() && rule.department.as_ref().is_none_or(|d| &take.department == d);
+        let in_scope = take.menu_kind() == current.menu_kind() && rule.department.as_ref().is_none_or(|d| &take.department == d);
         if let Some(layer) = take.layer().filter(|_| in_scope)
             && !layers.contains(&layer)
         {
@@ -229,29 +313,29 @@ pub fn step(takes: &[Take], shown: usize, axis: TakeAxis, delta: i8, of_kind: im
     let neighbour = |len: usize, at: usize| at.checked_add_signed(isize::from(delta)).filter(|&j| j < len && j != at);
     match axis {
         TakeAxis::Version => {
-            let same: Vec<usize> = (0..takes.len()).filter(|&t| takes[t].stream() == current.stream()).collect();
+            let same: Vec<usize> = (0..takes.len()).filter(|&t| takes[t].menu_stream() == current.menu_stream()).collect();
             let at = same.iter().position(|&t| t == shown)?;
             neighbour(same.len(), at).map(|j| (same[j], true))
         }
         TakeAxis::Department => {
             let mut streams: Vec<Stream> = Vec::new();
-            for take in takes.iter().filter(|t| t.kind() == current.kind()) {
-                if !streams.contains(&take.stream()) {
-                    streams.push(take.stream());
+            for take in takes.iter().filter(|t| t.menu_kind() == current.menu_kind()) {
+                if !streams.contains(&take.menu_stream()) {
+                    streams.push(take.menu_stream());
                 }
             }
-            let at = streams.iter().position(|&s| s == current.stream())?;
+            let at = streams.iter().position(|&s| s == current.menu_stream())?;
             let to = streams[neighbour(streams.len(), at)?];
-            (0..takes.len()).rev().find(|&t| takes[t].stream() == to).map(|t| (t, false))
+            (0..takes.len()).rev().find(|&t| takes[t].menu_stream() == to).map(|t| (t, false))
         }
         TakeAxis::Source => {
             let mut kinds: Vec<Kind> = Vec::new();
             for take in takes {
-                if !kinds.contains(&take.kind()) {
-                    kinds.push(take.kind());
+                if !kinds.contains(&take.menu_kind()) {
+                    kinds.push(take.menu_kind());
                 }
             }
-            let at = kinds.iter().position(|&k| k == current.kind())?;
+            let at = kinds.iter().position(|&k| k == current.menu_kind())?;
             of_kind(kinds[neighbour(kinds.len(), at)?]).map(|t| (t, false))
         }
     }
@@ -349,6 +433,125 @@ mod tests {
         assert_eq!(rows.last().unwrap(), &(Some("default".to_string()), "default  (not ready)".to_string()));
         assert_eq!(layer_note(&takes, 0, &best), None, "a playblast movie has no layer");
         assert_eq!(layer_submenu(&takes[..1], 0, &best), None);
+    }
+
+    /// `department` `version` still rendering: of `layer`, or a playblast
+    /// for None; frames 1001 to 1006, `there` of them on disk.
+    fn coming(department: &str, layer: Option<&str>, version: &str, there: usize) -> Unfinished {
+        let expected: Vec<i64> = (1001..=1006).collect();
+        Unfinished {
+            department: department.into(),
+            layer: layer.unwrap_or_default().into(),
+            version: version.into(),
+            aov: th_pipe::discovery::Aov { path: "nowhere".into(), name: "beauty".into(), suffix: "exr".into() },
+            there: expected[..there].to_vec(),
+            expected,
+            playblast: layer.is_none(),
+        }
+    }
+
+    /// The Version rows with the shot's render on its way among them (#114).
+    fn version_menu(
+        takes: &[Take],
+        shown: Option<usize>,
+        coming: Option<&Unfinished>,
+        playing: Option<usize>,
+    ) -> Vec<(VersionPick, String)> {
+        let rows = match shown {
+            Some(shown) => submenus(takes, shown, last_of(takes)).swap_remove(2).rows,
+            None => Vec::new(),
+        };
+        version_rows(takes, shown, rows, coming, playing)
+    }
+
+    #[test]
+    fn the_version_menu_offers_the_render_on_its_way() {
+        let mut takes = vec![
+            take(Kind::Movie, "animation", None, "v0002"),
+            take(Kind::Exr, "light", Some("default"), "v0001"),
+            take(Kind::Exr, "light", Some("default"), "v0003"),
+        ];
+        let v4 = coming("light", Some("default"), "v0004", 3);
+        let rule = rendering_rule(&v4).unwrap();
+        assert_eq!(
+            (rule.department.as_deref(), rule.kind, rule.layer.as_deref()),
+            (Some("light"), Some(TakeKind::Render), Some("default"))
+        );
+        assert_eq!(rule.version, VersionRule::Pinned(Version::try_from("v0004".to_string()).unwrap()));
+        let words = |rows: &[(VersionPick, String)]| rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>();
+        // Today's Version menu of v0003 lists only the finished versions.
+        assert_eq!(words(&version_menu(&takes, Some(2), None, None)), ["\u{2713} v0003", "v0001"]);
+        let rows = version_menu(&takes, Some(2), Some(&v4), None);
+        assert_eq!(words(&rows), ["v0004 \u{b7} 3 of 6 frames", "\u{2713} v0003", "v0001"]);
+        assert_eq!(rows[0].0, VersionPick::Rendering(rule.clone()));
+        // Not on the playblast's menu, another stream.
+        assert_eq!(words(&version_menu(&takes, Some(0), Some(&v4), None)), ["\u{2713} v0002"]);
+        // A shot showing nothing yet is offered it alone.
+        assert_eq!(words(&version_menu(&takes, None, Some(&v4), None)), ["v0004 \u{b7} 3 of 6 frames"]);
+        // Picked, the clip plays its take: the row is that take's, ticked.
+        takes.push(v4.take().unwrap());
+        let rows = version_menu(&takes, Some(3), Some(&v4), Some(3));
+        assert_eq!(words(&rows), ["\u{2713} v0004 \u{b7} 3 of 6 frames", "v0003", "v0001"]);
+        assert_eq!(rows[0].0, VersionPick::Take(3));
+        // Finished, its take is an ordinary one, and so is its row.
+        takes.pop();
+        takes.push(take(Kind::Exr, "light", Some("default"), "v0004"));
+        assert_eq!(words(&version_menu(&takes, Some(3), Some(&v4), None)), ["\u{2713} v0004", "v0003", "v0001"]);
+        // A playblast on its way: its frames play as a live take's, and
+        // its menu is the department's playblasts.
+        let mut takes = vec![take(Kind::Movie, "animation", None, "v0002")];
+        let p3 = coming("animation", None, "v0003", 1);
+        assert_eq!(words(&version_menu(&takes, Some(0), Some(&p3), None)), ["v0003 \u{b7} 1 frame, not finished", "\u{2713} v0002"]);
+        takes.push(p3.take().unwrap());
+        assert_eq!(takes[1].kind(), Kind::Live);
+        let menu = submenus(&takes, 1, last_of(&takes));
+        assert_eq!(menu[0].label, "Source: Playblast");
+        let rows = version_rows(&takes, Some(1), menu[2].rows.clone(), Some(&p3), Some(1));
+        assert_eq!(words(&rows), ["\u{2713} v0003 \u{b7} 1 frame, not finished", "v0002"]);
+    }
+
+    proptest! {
+        /// Whatever the takes: the Version rows are the menu's own, in
+        /// order, with the render on its way added once, in version order,
+        /// exactly when it is of the stream shown (or nothing is) and no
+        /// finished take is that version; a row added pins it.
+        #[test]
+        fn the_render_on_its_way_is_offered_once_where_it_belongs(
+            takes in prop::collection::vec(arb_take(), 0..20),
+            at in any::<prop::sample::Index>(),
+            nothing in any::<bool>(),
+            department in prop::sample::select(vec!["animation", "light", "comp"]),
+            layer in prop::option::of(prop::sample::select(vec!["default", "slapcomp"])),
+            version in prop::sample::select(vec!["v0001", "v0002", "v0003"]),
+            there in 0usize..6,
+        ) {
+            let shown = (!takes.is_empty() && !nothing).then(|| at.index(takes.len()));
+            let c = coming(department, layer, version, there);
+            let base = version_menu(&takes, shown, None, None);
+            let rows = version_menu(&takes, shown, Some(&c), None);
+            let of_it = |t: &Take| t.department == department && t.layer() == layer
+                && th_edit::takes::kind_of(t) == if layer.is_some() { TakeKind::Render } else { TakeKind::Playblast };
+            let belongs = shown.is_none_or(|s| of_it(&takes[s]));
+            let finished = takes.iter().any(|t| of_it(t) && t.version == version);
+            let added: Vec<&(VersionPick, String)> = rows.iter().filter(|r| matches!(r.0, VersionPick::Rendering(_))).collect();
+            prop_assert_eq!(added.len(), usize::from(belongs && !finished));
+            let kept: Vec<&(VersionPick, String)> = rows.iter().filter(|r| matches!(r.0, VersionPick::Take(_))).collect();
+            prop_assert_eq!(kept, base.iter().collect::<Vec<_>>());
+            if let Some((VersionPick::Rendering(rule), label)) = added.first().copied() {
+                prop_assert_eq!(label, &c.version_row().label());
+                prop_assert_eq!(Some(rule.clone()), rendering_rule(&c));
+                // Before the first older version listed (the menu lists
+                // newest first).
+                let key = th_pipe::naming::version_key(version);
+                let at = rows.iter().position(|r| matches!(r.0, VersionPick::Rendering(_))).unwrap();
+                let key_of = |r: &(VersionPick, String)| match &r.0 {
+                    VersionPick::Take(t) => th_pipe::naming::version_key(&takes[*t].version),
+                    VersionPick::Rendering(_) => key,
+                };
+                prop_assert!(rows[..at].iter().all(|r| key_of(r) >= key));
+                prop_assert!(rows.get(at + 1).is_none_or(|r| key_of(r) < key));
+            }
+        }
     }
 
     fn arb_take() -> impl Strategy<Value = Take> {

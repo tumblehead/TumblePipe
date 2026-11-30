@@ -190,7 +190,7 @@ mod tests {
         /// and name that job; the Farm Manager row only where it can open.
         #[test]
         fn rows_only_for_a_clip_with_a_job(id in "[0-9a-f]{24}", status in status(), manager in any::<bool>(), has in any::<bool>()) {
-            let job = ShotJob { source: th_pipe::farm_jobs::Source::Deadline, id: id.clone(), name: "render".into(), status };
+            let job = ShotJob { source: th_pipe::farm_jobs::Source::Deadline, id: id.clone(), name: "render".into(), status, started: 0, finished: 0 };
             let rows = menu_rows(has.then_some(&job), manager);
             if !has {
                 prop_assert!(rows.is_empty());

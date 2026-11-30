@@ -531,6 +531,21 @@ def finish_row_settings(settings: dict, publish_departments: Sequence[str]) -> d
     return out
 
 
+def submitted_publishes(configs: Sequence[dict]) -> list[tuple[str, str]]:
+    """``(entity uri, department)`` of every publish the plan rows
+    (``ResolvedRow.job_config``) send, in row and pool order: what the open
+    scene's export nodes are told was submitted
+    (``pipe.houdini.ui.farm_submit.mark_scene_publishes``)."""
+    out = []
+    for config in configs:
+        settings = config.get('settings') or {}
+        if not settings.get('publish'):
+            continue
+        uri = config['entity']['uri']
+        out.extend((uri, name) for name in settings.get('pub_departments') or ())
+    return out
+
+
 def breakdown(
     uris: Sequence[str],
     columns: Sequence[Column],

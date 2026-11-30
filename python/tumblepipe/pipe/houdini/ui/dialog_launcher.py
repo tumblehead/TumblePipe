@@ -38,6 +38,10 @@ class SaveAroundRun:
     workfile saved after its last export (``farm.submit.grid.publish_state``),
     and the run's own bookkeeping must not make the department it just
     published read as stale.
+
+    Farm Submit's grid writes its bookkeeping without a pre-run save (it
+    publishes the workfile as last saved): it calls :meth:`watch` instead of
+    ``before``, and ``after`` the same way.
     """
 
     def __init__(self, hip_file=None, stat=os.stat, utime=os.utime):
@@ -54,7 +58,13 @@ class SaveAroundRun:
         self._clean_before = False
         self._saved = None
         self._hip_file.save()
+        self.watch()
+
+    def watch(self) -> None:
+        """Note whether the scene is clean now, and its file's time, without
+        saving: ``after`` then saves only a scene that was clean here."""
         self._clean_before = not self._hip_file.hasUnsavedChanges()
+        self._saved = None
         if self._clean_before:
             path = self._hip_file.path()
             try:

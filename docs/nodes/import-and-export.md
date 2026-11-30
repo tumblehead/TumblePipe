@@ -386,7 +386,10 @@ the ones that came in through an imported shot layer; for a shot export,
 except the ones that came in only through a later department's layer and
 that no import node in the workfile brings in) —
 [Department exports and staged files](../composition.md#department-exports-and-staged-files).
-The node's comment then reads *last export: v#### / time / user*.
+The node's comment then reads *last export: v#### / time / user*. A
+farm or this-machine export, from the node or from
+[Farm Submit](../asset-browser/submit-jobs.md#submit) with this workfile
+open, reads *farm export submitted / time / user / downstream* instead.
 
 Aborts you can hit, in the order they are checked:
 

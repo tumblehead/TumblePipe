@@ -12,6 +12,45 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.135.0 — 2026-11-29
+
+### Features
+- feat(tumbleview): ambient occlusion from radiance cascades (TP #109 phase 2) (`044b8204`)
+- feat(tumbleview): a surface shines by its material's own highlight (TP #112) (`aac931ec`)
+- feat(tumbleview): the scene lights cast shadows (TP #109 phase 1) (`524aaf4b`)
+- feat(tumbleview): Ambient Occlusion is a playblast setting (on / off) (`7c1bd895`)
+- feat(tumbleview): a Blinn highlight from every light (`6307264d`)
+
+### Fixes
+- fix(tumbleview): draw in OCIO's scene_linear; the settings on the viewer's Render tab (`5e8b3ba3`)
+- fix(cleanup): a partial purge's failure also stays on screen over the follow-up scan (`00ff7a89`)
+- fix(farm-launcher): Desktop-launched windows load the USD resolver again (`8aed79f0`)
+- fix(cleanup): the purge's result stays on screen during the scan that follows it (`c8a5ee9f`)
+
+### Documentation
+- docs(tumbleview): what radiance cascade occlusion reaches, and GPU farm workers (`c1fd5280`)
+- docs(tumbleview): material highlights, and the ThMeshView ABI change in upgrading (`cfa79411`)
+- docs(tumbleview): colour spaces and the Render tab (`e1781b0f`)
+- docs: the purge's outcome over the follow-up scan; Desktop Farm Submit and package conditions (`2bd05253`)
+- docs(tumbleview): the shadows in the developer docs; pin gpu_data to post.wgsl (`1ff19e44`)
+
+### Tests
+- test(tumbleview): the column allowance scales with the frame's brightness (`495af68f`)
+- test(tumbleview): the post pass reads any normal and highlight; a GeomSubset's own highlight (`5324328f`)
+- test(tumbleview): the rig reference squares as release powi does, in debug too (`585d5150`)
+- test(tumbleview): material highlight properties; husk check of the shim's material reading (`96c047a2`)
+- test(tumbleview): colour-space properties; husk checks of texture spaces and the Render tab (`021b90ae`)
+- test(cleanup): keep the purge-outcome property's shrunk cases (`60472aeb`)
+- test(farm-launcher): drawn package conditions; an empty prepend adds no blank path (`3eab54f9`)
+- test(tumbleview): shadow properties for light order, the ABI, instancing and the farm worker (`5806849c`)
+- test(farm-submit): refresh the grid record for the playblast look's ao (`0b358a38`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.134.1 (`6f575287`)
+
+### Other Changes
+- style(cleanup): rustfmt the failure notice's link (`51ffb13c`)
+
 ## v1.134.1 — 2026-11-26
 
 ### Fixes

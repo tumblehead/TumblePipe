@@ -56,7 +56,7 @@ name, and the title, gain a `*` while there are edits not applied.
 | **Multis** | both | The Multis the entity belongs to. Double-click to change them; see [Multis](#multis). |
 | **Layers** | Shots | The shot's render layers, bottom to top: `characters: /CHAR/*; fx: /FX/*`. Double-click to edit them; see [Render layers](#render-layers). |
 | **Departments off** | Shots | The departments turned off on the shot (`disabled_departments`): `effects, cfx`. Empty means every department of the pool is on. Double-click to tick them; see [Departments turned off on a shot](#departments-turned-off-on-a-shot). |
-| **Assets** | Shots | What the shot imports: its Root's assets, then the Root's parents'. Empty for a shot with no Root. See [Which assets a shot imports](#which-assets-a-shot-imports). |
+| **Assets** | Shots | What the shot imports: its Root's assets, then the Root's parents'. Grey when the Root comes from the sequence. Empty for a shot with no Root. On a sequence's row: the assets its shots with no Root of their own import, picked the same way. See [Which assets a shot imports](#which-assets-a-shot-imports). |
 
 One row across the top holds the tabs, then the tab's dropdown (one
 category or sequence, or all of them) and **Filter** (rows whose names
@@ -72,11 +72,25 @@ after Apply and a reload.
 
 **Columns.** Drag a column's header to move it, and right-click any header
 for a tick per column to show or hide it, and **Reset Columns** (every
-column back, in its first order and width). The category or sequence and
+column back, in its first order and width). The menu stays open while you
+tick, so several columns can be shown or hidden in one go; a click outside
+it, Esc, or **Reset Columns** closes it. The category or sequence and
 the name always stay first and shown. Copy and a pasted block follow the
 columns as you arranged them, hidden ones left out. Each tab keeps its own
 arrangement, and the editor remembers it, with the side panel's width and
 whether Details is on, for the next time it opens.
+
+**Column presets.** To switch quickly between ways of looking at a tab,
+arrange its columns, then right-click a header → **Save Columns as…** and
+name the set: the preset keeps the columns shown and their order (not
+their widths). Saved presets are listed in the same menu, the one that
+matches what shows in bold; choosing one shows its columns in its order and
+hides the rest (a column added to the editor since stays hidden until you
+tick it). Saving under a name already taken replaces that preset. **Delete
+Column Preset** lists them to drop one; **Reset Columns** still puts every
+column back. Presets belong to you, not the project: they are kept with
+the rest of the remembered layout in your own asset browser preferences
+(`pipeline_prefs.json`), each tab with its own.
 
 **Side panel.** On the Shots tab, [Render settings](#render-settings) sit
 right of the table; on the Multis tab, the selected Multi's workfiles. Drag
@@ -111,6 +125,15 @@ unless the shot sets its own:
   and so does their **Assets** cell. A shot that needs something else keeps
   (or gets) its own Root. **Add Shots…**' **Inherit from the sequence**
   entry names the Root the sequence gives.
+- Or pick the assets straight on the sequence row: double-click its
+  **Assets** cell (or right-click → **Edit Assets…**) for the same dialog a
+  shot has. It changes the sequence's Root's list, or **Give *sequence* its
+  own Root** makes one (named after the sequence, editable) holding the
+  ticked assets; a sequence with no Root gets one that way. Its shots with
+  no Root of their own inherit the list, shown grey (tinted while a change
+  waits for Apply); a shot overrides it by getting its own Root in its own
+  **Assets** cell, and **Inherit** in its **Root** cell (or Delete) puts it
+  back to the sequence's.
 - A frame range, rolls or fps set there works the same way, as does
   **Animatable** on a category row.
 
@@ -193,6 +216,11 @@ assets and set instance counts:
   here; change that Root to change them.
 - A shot with no Root imports nothing. Ticking assets for it gives it its
   own Root.
+- A shot with no Root of its own uses its sequence's (or, failing that, all
+  shots'), so it imports the assets set on the sequence row; the cell is
+  grey and its tooltip names where the Root comes from. The pipeline
+  resolves it the same way (the shot's `scene`, else its sequence's), so
+  the shot's builds and imports get the same list.
 
 Root changes are tinted like any other edit and are written on Apply. A new
 Root no shot uses is not created. Apply then brings the shots up to date

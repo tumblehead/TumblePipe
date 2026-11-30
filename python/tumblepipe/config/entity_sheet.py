@@ -43,7 +43,12 @@ that needs its own list gets its own Root (:meth:`Sheet.add_root`).
 A sequence or category holds values too, which its entities inherit unless
 they pin their own (a sequence's Root is every shot's in it that has none
 of its own). They are edited with :meth:`Sheet.set_value` on a :class:`GroupKey`, and an
-entity shows what its group will hold once applied.
+entity shows what its group will hold once applied. A sequence's Assets are
+its Root's, as a shot's are (#117): picking assets on a sequence edits its
+Root's list, or gives the sequence a Root of its own
+(:meth:`Sheet.give_own_root`), and its shots with no Root of their own
+inherit them. Nothing new is stored: the pipeline already resolves a shot's
+Root up the entity tree (``config.scene.get_inherited_scene_ref``).
 
 Retiring an entity is the browser's Delete: it leaves the database and its
 folders move to ``_deleted/`` (``pipe.entity_files.delete_entity``).
@@ -80,7 +85,8 @@ LENGTH = 'length'
 #: The names, editable as cells too (a stored entity's group is not).
 GROUP = 'group'
 NAME = 'name'
-#: Not stored on the shot: the assets its Root imports.
+#: Not stored on the shot or sequence: the assets its Root (own or
+#: inherited) imports.
 ASSETS = 'assets'
 #: Not stored on the entity: the Multis that list it as a member.
 MULTIS = 'multis'
@@ -1187,11 +1193,7 @@ class Sheet:
         if name == LENGTH:
             return _length_state(self.state(row, FRAME_START), self.state(row, FRAME_END))
         if name == ASSETS:
-            root = self.value(row, ROOT)
-            if isinstance(root, str) and self.root_pending(root):
-                return SET
-            state = self.state(row, ROOT)
-            return INHERITED if state == CLEARED else state
+            return self._assets_state(row.id)
         if name == MULTIS:
             if self.membership_pending(row):
                 return SET
@@ -1226,9 +1228,22 @@ class Sheet:
             return self.base.for_everyone
         return self.inherited(self._by_id[target])
 
+    def _assets_state(self, target: Target) -> str:
+        """A shot's or a sequence's Assets follow its Root (#117): SET
+        while that Root's list is pending, else the Root cell's state (a
+        Root put back to inheriting brings the inherited Root's assets)."""
+        root = self._value(target, ROOT)
+        if isinstance(root, str) and self.root_pending(root):
+            return SET
+        state = self._state(target, ROOT)
+        return INHERITED if state == CLEARED else state
+
     def _value(self, target: Target, name: str) -> object:
         if isinstance(target, int):
             return self.value(self._by_id[target], name)
+        if name == ASSETS:
+            # A sequence's assets: its Root's, own or inherited (#117).
+            return self.root_assets(self._value(target, ROOT))
         if name == LENGTH:
             return _length(self._value(target, FRAME_START), self._value(target, FRAME_END))
         held = self._level(target).held(name)
@@ -1237,6 +1252,8 @@ class Sheet:
     def _state(self, target: Target, name: str) -> str:
         if isinstance(target, int):
             return self.state(self._by_id[target], name)
+        if name == ASSETS:
+            return self._assets_state(target)
         if name == LENGTH:
             return _length_state(
                 self._state(target, FRAME_START), self._state(target, FRAME_END))
@@ -1245,6 +1262,8 @@ class Sheet:
     def _source(self, target: Target, name: str) -> str:
         if isinstance(target, int):
             return self.source(self._by_id[target], name)
+        if name == ASSETS:
+            name = ROOT
         return self._parent(target).sources.get(name, '')
 
     def cell(self, target: Target, name: str) -> Cell:
@@ -1419,6 +1438,23 @@ class Sheet:
         uri = root_uri('/'.join(s.strip() for s in path.split('/')))
         self._changing()
         self._new_roots[uri] = tuple(assets)
+        return uri
+
+    def give_own_root(self, target: Target, path: str, assets: Iterable[RootAsset]) -> str:
+        """A new Root at ``path`` holding ``assets``, made ``target``'s
+        Root, as one undo step; its URI string. ``target`` is a shot, or a
+        sequence (#117): every shot in it with no Root of its own then
+        imports ``assets``. Raises ValueError as :meth:`add_root` and
+        :meth:`set_value` do, changing nothing."""
+        if isinstance(target, EveryoneKey) or ROOT not in self.kind.fields:
+            raise ValueError(f'{self.kind.everyone.capitalize()} take no Root here')
+        if isinstance(target, GroupKey) and target.name not in self.groups():
+            raise ValueError(f"No {self.kind.group} named '{target.name}'")
+        if isinstance(target, int) and self._by_id[target].retire:
+            raise ValueError(f'A {self.kind.item} being retired takes no Root')
+        with self.batch():
+            uri = self.add_root(path, assets)
+            self.set_value(target, ROOT, uri)
         return uri
 
     def revert_root(self, uri: str) -> bool:

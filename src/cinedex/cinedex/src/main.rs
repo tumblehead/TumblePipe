@@ -45,6 +45,7 @@ mod board;
 mod burnin;
 mod burnin_raster;
 mod by_width;
+mod clip_details;
 mod colour;
 mod convert_shot;
 mod display;

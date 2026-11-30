@@ -12,7 +12,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QBrush, QColor, QFont, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFrame, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QComboBox, QFrame, QHeaderView, QLabel, QLineEdit, QMenu,
     QPushButton, QScrollArea, QStyle,
     QStyledItemDelegate, QStyleOptionViewItem, QTableView,
     QWidget,
@@ -134,6 +134,34 @@ def root_label(value) -> str:
 
 def _short(names: list[str], limit: int = 6) -> str:
     return ', '.join(names[:limit]) + (f' and {len(names) - limit} more' if len(names) > limit else '')
+
+
+def keeps_menu_open(action) -> bool:
+    """Whether choosing ``action`` toggles it and leaves its menu open
+    (#116): an enabled tick box, such as a column's in the header menu.
+    Anything else (Reset Columns, a preset) closes the menu as usual."""
+    return action is not None and action.isEnabled() and action.isCheckable() \
+        and action.menu() is None and not action.isSeparator()
+
+
+class StayOpenMenu(QMenu):
+    """A menu whose tick boxes toggle without closing it, so several
+    columns can be shown or hidden in one go (#116). A click on any other
+    entry, a click outside, or Esc closes it as a menu does."""
+
+    def mouseReleaseEvent(self, event) -> None:
+        action = self.actionAt(event.position().toPoint())
+        if keeps_menu_open(action):
+            action.trigger()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) \
+                and keeps_menu_open(self.activeAction()):
+            self.activeAction().trigger()
+            return
+        super().keyPressEvent(event)
 
 
 class _Table(QTableView):

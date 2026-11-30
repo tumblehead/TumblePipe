@@ -72,7 +72,7 @@ from tumbletrove.asset_browser.core.theme import (
     ACCENT, ACCENT_HOVER, BG_DARK, BUTTON_GHOST_STYLE, COMBO_STYLE, TEXT_DIM,
     TEXT_PRIMARY, WARNING, scaled,
 )
-from .entity_editor_widgets import INHERIT, STATUS, _AMBER, _BOLD, _BUTTON_ADD_STYLE, _BUTTON_DANGER_STYLE, _Delegate, _GREEN, _HINT_STYLE, _INHERITED, _NEW, _OVERRIDE, _PENDING, _RED, _STRUCK, _Table, _brush, _button, _font, _hint, _plural, _plurals, _side_panel, root_label
+from .entity_editor_widgets import INHERIT, STATUS, StayOpenMenu, _AMBER, _BOLD, _BUTTON_ADD_STYLE, _BUTTON_DANGER_STYLE, _Delegate, _GREEN, _HINT_STYLE, _INHERITED, _NEW, _OVERRIDE, _PENDING, _RED, _STRUCK, _Table, _brush, _button, _font, _hint, _plural, _plurals, _side_panel, root_label
 from .entity_editor_dialogs import AddAssetsDialog, AddShotsDialog, DepartmentsOffDialog, LayersDialog, MultiMembershipDialog, NewGroupDialog, NewMultiDialog, NewRootDialog, RootAssetsDialog
 from .entity_editor_render import _RenderSettings
 from .entity_editor_multis import MultiPane
@@ -371,9 +371,10 @@ class _SheetModel(QAbstractTableModel):
         if column == es.RENDER_PINS:
             return False    # a summary: the Render settings panel edits them
         if isinstance(row, GroupKey):
-            # A group's values, and the Multis listing it whole; its name
-            # and entities are edited elsewhere.
-            return column in self._pane.values_columns or column == es.MULTIS
+            # A group's values, the Multis listing it whole, and a
+            # sequence's Assets (its Root's, #117); its name and entities
+            # are edited elsewhere.
+            return column in self._pane.values_columns or column in (es.MULTIS, es.ASSETS)
         if row.retire or column == STATUS:
             return False
         if column == es.GROUP:
@@ -475,7 +476,7 @@ class _SheetModel(QAbstractTableModel):
             if column == es.MULTIS:
                 return cell_text([m.name for m in sheet.group_multis(group)], column)
             if column == es.ASSETS:
-                return assets_label(sheet.root_assets(sheet.cell(GroupKey(group), es.ROOT).value))
+                return assets_label(sheet.cell(GroupKey(group), es.ASSETS).value)
             value = sheet.cell(GroupKey(group), column).value
             if role == Qt.EditRole and column == es.ROOT:
                 return value if isinstance(value, str) else ''
@@ -488,7 +489,7 @@ class _SheetModel(QAbstractTableModel):
             return f'{tooltip}\n\n{extra}' if extra else tooltip
         if column == STATUS:
             return self.group_status(group)[1] if role == Qt.ForegroundRole else None
-        valued = column in self._pane.values_columns
+        valued = column in self._pane.values_columns or column == es.ASSETS
         state = sheet.cell(GroupKey(group), column).state if valued else None
         if role == Qt.ForegroundRole:
             if column == es.NAME or state in (es.INHERITED, es.CLEARED):
@@ -532,18 +533,29 @@ class _SheetModel(QAbstractTableModel):
             )
             return f'{listed}Click to choose the Multis that list {what} whole.'
         if column == es.ASSETS:
-            root = sheet.cell(GroupKey(group), es.ROOT).value
+            cell = sheet.cell(GroupKey(group), es.ROOT)
+            root = cell.value
             if not isinstance(root, str):
                 return (
-                    f'{what.capitalize()} has no Root. Give it one in the Root '
-                    f'column and its {kind.item}s with none of their own import '
-                    'its assets.'
+                    f'{what.capitalize()} has no Root, so its {kind.item}s with '
+                    'none of their own import no assets. Double-click to pick '
+                    f'assets: that gives {what} a Root of its own.'
                 )
-            return (
-                f'The assets of Root {root_label(root)}, which the {kind.item}s '
-                f'of {what} with no Root of their own import. Change the list '
-                f'from one of those {kind.item}s\' Assets cell.'
+            lines = [
+                f'The assets of Root {root_label(root)}'
+                + (f', inherited from {cell.source or "the project"}'
+                   if cell.state in (es.INHERITED, es.CLEARED) else '')
+                + f', which the {kind.item}s of {what} with no Root of their '
+                'own inherit:',
+                '  ' + (assets_label(sheet.cell(GroupKey(group), es.ASSETS).value) or 'none'),
+            ]
+            if sheet.root_pending(root):
+                lines.append('Changed; saved on Apply.')
+            lines.append(
+                f'Double-click to change. A {kind.item} picks its own in its '
+                'Assets cell.'
             )
+            return '\n'.join(lines)
         state = sheet.cell(GroupKey(group), column).state
         text = cell_text(sheet.cell(GroupKey(group), column).value, column) or 'nothing'
         source = sheet.cell(GroupKey(group), column).source or 'the project'
@@ -727,7 +739,14 @@ class _SheetModel(QAbstractTableModel):
                 'No Root: the shot imports no assets. Double-click to pick '
                 'assets; that gives it a Root of its own.'
             )
-        lines = [f'The assets of Root {root_label(root)}:']
+        if sheet.state(row, es.ROOT) in (es.INHERITED, es.CLEARED):
+            # Inherited (#117): the sequence's, or all shots', Root.
+            lines = [
+                f'Inherited from {sheet.source(row, es.ROOT) or "the project"}: '
+                f'the assets of Root {root_label(root)}:'
+            ]
+        else:
+            lines = [f'The assets of Root {root_label(root)}:']
         own = sheet.root_own(root)
         lines.append('  ' + (assets_label(own) or 'none of its own'))
         for parent in es._root_parents(root):
@@ -741,6 +760,13 @@ class _SheetModel(QAbstractTableModel):
             lines.append('Changed; saved on Apply.')
         lines.append('Double-click to change.')
         return '\n'.join(lines)
+
+
+def _shown_columns(layout: tuple[list[str], set[str]]) -> list[str]:
+    """The shown columns of a column layout, left to right: what a column
+    preset is (where hidden ones sit makes no difference)."""
+    order, hidden = layout
+    return [c for c in order if c not in hidden]
 
 
 def index_of_proxy(pane: '_SheetPane', source_index):
@@ -1078,8 +1104,11 @@ class _SheetPane(QWidget):
 
     def header_menu(self) -> QMenu:
         """The header's right-click menu: a tick per column (the frozen
-        group and name always shown), then Reset Columns."""
-        menu = QMenu(self)
+        group and name always shown), the saved column presets, Save
+        Columns as…, Delete Column Preset, then Reset Columns. Ticking a
+        column leaves the menu open for the next (#116); a click outside,
+        Esc or any other entry closes it."""
+        menu = StayOpenMenu(self)
         order, hidden = self.column_layout()
         for name in order:
             if self._flat_hidden(name):
@@ -1090,12 +1119,103 @@ class _SheetPane(QWidget):
             action.setChecked(name not in hidden)
             action.setEnabled(name not in self.locked_columns)
             action.setData(name)
-            action.toggled.connect(lambda on, n=name: self.set_column_shown(n, on))
+            action.toggled.connect(
+                lambda on, n=name, m=menu: self._menu_column_shown(m, n, on))
+        menu.addSeparator()
+        # Saved column presets (#118): the artist's own, per tab.
+        names = self.preset_names()
+        current = _shown_columns(self.column_layout())
+        for name in names:
+            action = menu.addAction(name)
+            action.setProperty('preset', name)
+            action.setToolTip(f'Show the columns saved as {name}, in their order.')
+            found = self.preset_layout(name)
+            if found is not None and _shown_columns(found) == current:
+                font = action.font()
+                font.setBold(True)
+                action.setFont(font)
+            action.triggered.connect(lambda _on=False, n=name: self.use_preset(n))
+        save = menu.addAction('Save Columns as…')
+        save.setToolTip(
+            'Keep the columns shown now, in their order, under a name of your '
+            'choosing, to switch back to from this menu.')
+        save.triggered.connect(self._save_preset_dialog)
+        delete = menu.addMenu('Delete Column Preset')
+        delete.setEnabled(bool(names))
+        for name in names:
+            action = delete.addAction(name)
+            action.setProperty('delete_preset', name)
+            action.triggered.connect(lambda _on=False, n=name: self.delete_preset(n))
         menu.addSeparator()
         reset = menu.addAction('Reset Columns')
         reset.setToolTip('Every column shown, in the order and widths it started with.')
         reset.triggered.connect(self.reset_columns)
         return menu
+
+    # ── Column presets (#118) ────────────────────────────
+
+    def preset_names(self) -> list[str]:
+        return layout_prefs.preset_names(self.window_.layout_data, self.kind.key)
+
+    def preset_layout(self, name: str) -> tuple[list[str], set[str]] | None:
+        found = layout_prefs.preset_layout(
+            self.columns, self.window_.layout_data, self.kind.key, name, self.locked_columns,
+        )
+        if found is None:
+            return None
+        order, hidden = found
+        return order, {c for c in hidden if not self._flat_hidden(c)}
+
+    def use_preset(self, name: str) -> None:
+        """Show the columns preset ``name`` holds, in its order."""
+        found = self.preset_layout(name)
+        if found is None:
+            self.say(f'No column preset named {name}.', warn=True)
+            return
+        self.set_column_layout(*found)
+        self.window_.remember_columns(self)
+        self.say(f'Columns as saved in {name}.')
+
+    def save_preset(self, name: str) -> bool:
+        """Keep the columns shown now, in their order, as preset ``name``
+        (one of that name is replaced); False when the name is refused."""
+        problem = layout_prefs.preset_name_problem(name)
+        if problem:
+            self.say(problem, warn=True)
+            return False
+        name = layout_prefs.preset_name(name)
+        replaced = name in self.preset_names()
+        order, hidden = self.column_layout()
+        self.window_.remember_preset(self, name, order, hidden)
+        self.say(f'{"Replaced" if replaced else "Saved"} column preset {name}.')
+        return True
+
+    def delete_preset(self, name: str) -> None:
+        if name not in self.preset_names():
+            return
+        self.window_.forget_preset(self, name)
+        self.say(f'Column preset {name} deleted.')
+
+    def _save_preset_dialog(self) -> None:
+        name, ok = QInputDialog.getText(
+            self, 'Save Columns as', 'Name of the column preset:',
+            QLineEdit.Normal, '',
+        )
+        if ok:
+            self.save_preset(name)
+
+    def _menu_column_shown(self, menu: QMenu, name: str, shown: bool) -> None:
+        """A column ticked in the open header menu: shown or hidden, then
+        every tick matches the table again (a refused untick, the last
+        column besides the names, springs back on while the menu stays)."""
+        self.set_column_shown(name, shown)
+        _order, hidden = self.column_layout()
+        for action in menu.actions():
+            column = action.data()
+            if action.isCheckable() and column in self.columns:
+                blocked = action.blockSignals(True)
+                action.setChecked(column not in hidden)
+                action.blockSignals(blocked)
 
     def set_column_shown(self, name: str, shown: bool) -> None:
         if name in self.locked_columns:
@@ -1491,26 +1611,32 @@ class _SheetPane(QWidget):
         return created[0] if created else None
 
     def edit_assets(self, index) -> None:
-        """The Assets cell of ``index``'s shot: its Root's list, ticked."""
-        if not index.isValid() or isinstance(self._row_id(index), GroupKey):
+        """The Assets cell of ``index``'s shot, or of a sequence's own row
+        (#117): its Root's list, ticked."""
+        if not index.isValid() or es.ROOT not in self.columns:
             return
-        row = self.sheet.row(self._row_id(index))
-        if row.retire:
-            return
-        dialog = RootAssetsDialog(self, row)
+        key = self._row_id(index)
+        if isinstance(key, GroupKey):
+            target = key
+        else:
+            target = self.sheet.row(key)
+            if target.retire:
+                return
+        dialog = RootAssetsDialog(self, target)
         if dialog.exec() != QDialog.Accepted or dialog.action is None:
             return
-        self.apply_assets_action(row.id, dialog.action)
+        self.apply_assets_action(key, dialog.action)
 
-    def apply_assets_action(self, row_id: int, action: tuple) -> None:
+    def apply_assets_action(self, key: es.Target, action: tuple) -> None:
+        """``RootAssetsDialog.action`` on a shot's row id or a sequence's
+        :class:`GroupKey`."""
         what, target, assets = action
 
         def change():
             if what == 'root':
                 self.sheet.set_root_assets(target, assets)
             else:
-                uri = self.sheet.add_root(target, assets)
-                self.sheet.set_value(row_id, es.ROOT, uri)
+                self.sheet.give_own_root(key, target, assets)
         self.edit(change)
 
     def _target_rows(self, index) -> list[int]:
@@ -1922,6 +2048,19 @@ class EntityEditorWindow(QDialog):
             self._remember(reset_columns=pane.kind.key)
         else:
             self._remember(columns=(pane.kind.key, *pane.column_layout()))
+
+    @property
+    def layout_data(self) -> dict:
+        """The remembered layout as last read or written (column presets
+        included); read only."""
+        return self._layout
+
+    def remember_preset(self, pane: '_SheetPane', name: str, order, hidden) -> None:
+        """Keep ``pane``'s columns as shown now under preset ``name``."""
+        self._remember(save_preset=(pane.kind.key, name, order, hidden, pane.locked_columns))
+
+    def forget_preset(self, pane: '_SheetPane', name: str) -> None:
+        self._remember(delete_preset=(pane.kind.key, name))
 
     def remember_splitters(self) -> None:
         """Keep each side panel's width (as the artist dragged it)."""

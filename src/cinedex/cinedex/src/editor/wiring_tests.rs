@@ -1324,7 +1324,7 @@ proptest! {
         drop(bench.editor.changed());
         let last = 1001 + head + duration - 1 + tail;
         let resolved = Resolved { available: Some(Available::Frames(1001, last)), ..Resolved::nothing("a test's source") };
-        bench.send(Message::Resolved(0, Ok(resolved)));
+        bench.send(Message::Resolved(0, Ok(Box::new(resolved))));
         let rows = bench.editor.rows();
         let shown = rows.iter().find(|r| !r.spare).unwrap();
         prop_assert_eq!(shown.clips[0].room, Some(Room { head, tail }));
@@ -1646,6 +1646,7 @@ mod flip_and_menus;
 mod picks;
 mod placement;
 mod range_shot;
+mod rendering_versions;
 
 mod track_menu;
 mod view;

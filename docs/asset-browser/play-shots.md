@@ -257,11 +257,28 @@ the render. It is not the frame cache, which is the strip under the ruler
 
 The clip goes on playing what its rule picks of the finished takes (the
 playblast, or the render before), or stays hatched when the shot has
-nothing else: an unfinished render is never played in the cut, so no frame
-is ever missing from playback or from **Export Movie**. When its last frame
-lands the count and the strip go and the clip changes to the render by
-itself, as with any new take. To look at the frames that are there
-meanwhile, use **Preview in Cinedex** on its job in the Farm Manager, or
+nothing else: an unfinished render is never played by a rule of its own
+accord, so no frame goes missing from playback or from **Export Movie**
+unless you ask for it. When its last frame lands the count and the strip
+go and the clip changes to the render by itself, as with any new take.
+
+To watch the render in the cut meanwhile, pick it: the clip's right-click
+**Version** submenu lists it above the finished versions, in the words
+[the preview window](#the-preview-window) uses, `v0007 · 34 of 120 frames`
+(a playblast's `v0005 · 34 frames, not finished`). A shot that has nothing
+finished yet shows a **Version** submenu with only that row. Choosing it
+pins that version on the clip (and on the other selected clips of the
+shot), and the clip plays the frames written so far; at a frame not
+written yet the viewer says `<shot>: frame 1042 is not rendered yet`
+instead of a picture, and the strip along the clip shows which frames are
+there. The frames fill in as they land (the editor reads each new frame
+again when its five-second listing sees it), and when the last one lands
+the clip is resolved again and plays the finished render, still pinned to
+that version. The row is ticked while the clip plays it. Only the render
+the shot is counted as waiting for is offered (the one the strip shows);
+an edit saved or exported meanwhile has the missing frames missing, so
+pick it to look, not to deliver. To look at the frames without changing
+the cut, use **Preview in Cinedex** on its job in the Farm Manager, or
 `cinedex --frames <folder>`: [the preview window](#the-preview-window)
 shows the frames not rendered yet as gaps.
 
@@ -407,6 +424,35 @@ Right-click a clip with a job:
 - **Copy Farm Job ID** puts the job's id on the clipboard.
 
 No farm reachable shows no badges, and no error.
+
+### Clip details
+
+Right-click a shot's clip, or a media item's, and choose **Details…** to
+see what Cinedex knows of the media behind it, in a dialog:
+
+| Row | What it says |
+|---|---|
+| **Version** | the version that plays (`v0007`) |
+| **Source** | **Playblast**, **Render** or **Media** |
+| **Department**, **Layer** | the department that made it and, for a render, its layer |
+| **Rendering** | for a [version still rendering](#renders-on-their-way): `34 of 120 frames written, not finished` |
+| **Written**, **Written by** | when it was written (a movie's file time, a render's last frame's) and the user its version's `context.json` names |
+| **Render time** | how long the shot's newest farm job ran, with the job's name (`1 h 12 min (farm job render lighting)`, or `12 min so far (…, rendering)`), from Deadline's or the local farm's start and finish |
+| **Resolution** | the size of its frames, once one has been decoded |
+| **Frames** | its frame range and count (`1001–1120 (120 frames)`) |
+| **Frame rate** | the rate it plays at (`24 fps`, `23.976 fps`) |
+| **Colour space**, **Display** | the colour space a render says it is in (`ACEScg`) and the OCIO display and view it is shown through |
+| **File** | the movie, or the frames as a pattern (`…/beauty/SH010_default_beauty_v0007.####.exr`) |
+
+Only what is known is shown: a row whose fact Cinedex does not have is
+left out, never guessed (a playblast movie says no colour space; a render
+whose `context.json` names no user has no **Written by**; a clip not
+played yet has no **Resolution**; a shot no farm job is known for has no
+**Render time**). The render time is the shot's newest submission's, so
+check its job name: it is not always the job that made the version shown.
+The dialog opens at once with what the editor has at hand, and says
+*Reading when it was written…* while it asks the file server for the rest.
+Close (or Enter, or Escape) closes it.
 
 ### Live view
 
@@ -801,7 +847,8 @@ clip being dragged.
     playhead there.
 
   A shot's clip keeps its own rows above these, as before (its takes,
-  **Reveal folder**, **Open in Houdini** and the rest); a clip that is not
+  **Reveal folder**, **Open in Houdini** and the rest), and a shot's or
+  media item's clip **Details…** (see [Clip details](#clip-details)); a clip that is not
   a shot offers **Convert to Shot…** above them, and a converted clip its
   swap row (see [An animatic clip made a shot](#the-master-edit)). A
   published edit, which cannot change, offers of these only the two Go to

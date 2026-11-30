@@ -24,10 +24,11 @@
 
 use std::collections::BTreeMap;
 
-use th_edit::document::{Frame as EditFrame, Source, TrackRef};
+use th_edit::document::{Frame as EditFrame, Rule, Source, TakeKind, TrackRef, VersionRule};
 use th_pipe::Project;
 pub use th_pipe::unfinished::Unfinished;
 use th_pipe::unfinished::find;
+use th_playlist::Take;
 
 /// Shots looked at for an unfinished render per poll.
 pub const LOOKS_AT_ONCE: usize = 2;
@@ -91,6 +92,52 @@ pub fn bars(strip: &Strip, x: impl Fn(EditFrame) -> f32) -> Vec<(f32, f32, bool)
         (x0, (x1 - x0 - 1.0).max(1.0), there)
     };
     strip.expected.iter().map(|run| bar(run, false)).chain(strip.there.iter().map(|run| bar(run, true))).collect()
+}
+
+/// What to look for when a clip's `rule` pins a version that no take of
+/// `takes` is (#114): its department, its layer (a render's; None for a
+/// playblast) and the version. None when the rule pins nothing, does not
+/// say its department and kind (and a render's layer), or a take is it.
+pub fn pinned_not_taken(takes: &[Take], rule: &Rule) -> Option<(String, Option<String>, String)> {
+    let VersionRule::Pinned(version) = &rule.version else { return None };
+    let department = rule.department.clone()?;
+    let layer = match rule.kind? {
+        TakeKind::Render => Some(rule.layer.clone()?),
+        TakeKind::Playblast => None,
+    };
+    th_edit::takes::pick(takes, rule).is_none().then(|| (department, layer, version.as_str().to_owned()))
+}
+
+/// What a clip playing a version still rendering (#114) does after a
+/// poll of the render watch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Landed {
+    /// Nothing new.
+    Nothing,
+    /// These frames of it landed: its media indices, to read again.
+    Frames(Vec<usize>),
+    /// It is finished (or gone): resolve the clip again, so it plays the
+    /// finished take.
+    Resolve,
+}
+
+/// What `playing` (the version a clip plays, as last listed) comes to,
+/// given what the watch found for its shot: `found` None (nothing on its
+/// way any more), another render (it is no longer the one waited for:
+/// nothing to follow), or it listed again.
+pub fn landed(playing: &Unfinished, found: Option<&Unfinished>) -> Landed {
+    let Some(found) = found else { return Landed::Resolve };
+    let same = (&found.department, &found.layer, &found.version, found.playblast)
+        == (&playing.department, &playing.layer, &playing.version, playing.playblast);
+    if !same {
+        return Landed::Nothing;
+    }
+    if found.complete() {
+        return Landed::Resolve;
+    }
+    let new: Vec<usize> =
+        found.there.iter().filter(|f| playing.there.binary_search(f).is_err()).filter_map(|f| playing.index_of(*f)).collect();
+    if new.is_empty() { Landed::Nothing } else { Landed::Frames(new) }
 }
 
 /// The distinct shots among `sources`, in order of first use.
@@ -407,5 +454,76 @@ mod tests {
             prop_assert!(watch.of(&shots[shots.len() - 1]).is_none());
             prop_assert!(!watch.shots.contains_key(&shots[shots.len() - 1]));
         }
+
+        /// Following a version a clip plays (#114): the frames that landed
+        /// since it was listed are read again, each by its own media
+        /// index, and no other; a finished render, or nothing on its way
+        /// any more, resolves the clip; another render is not followed.
+        #[test]
+        fn a_clip_playing_a_render_on_its_way_reads_the_frames_that_land(
+            (expected, before) in frames(),
+            more in prop::collection::vec(any::<bool>(), 60),
+            other in any::<bool>(),
+            gone in any::<bool>(),
+        ) {
+            let playing = unfinished(expected.clone(), before.clone());
+            let mut now: Vec<i64> = expected.iter().zip(&more).filter(|(f, on)| **on || before.contains(f)).map(|(f, _)| *f).collect();
+            now.dedup();
+            let found = Unfinished { version: if other { "v0008".into() } else { "v0007".into() }, ..unfinished(expected.clone(), now.clone()) };
+            let got = landed(&playing, (!gone).then_some(&found));
+            let new: Vec<usize> = now.iter().filter(|f| !before.contains(f)).map(|f| expected.iter().position(|e| e == f).unwrap()).collect();
+            let want = match (gone, other) {
+                (true, _) => Landed::Resolve,
+                (false, true) => Landed::Nothing,
+                (false, false) if now.len() == expected.len() => Landed::Resolve,
+                (false, false) if new.is_empty() => Landed::Nothing,
+                (false, false) => Landed::Frames(new),
+            };
+            prop_assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn a_pinned_version_no_take_is_is_looked_for() {
+        use th_edit::document::Version;
+        use th_playlist::{Frames, Media};
+        let exr = |version: &str| {
+            th_edit::takes::take(
+                "lighting",
+                version,
+                Media::Exr {
+                    layer: "default".into(),
+                    frames: Frames {
+                        directory: String::new(),
+                        prefix: String::new(),
+                        suffix: String::new(),
+                        padding: 4,
+                        first: 1,
+                        last: 1,
+                        step: 1,
+                    },
+                },
+            )
+        };
+        let takes = [exr("v0001"), exr("v0003")];
+        let pinned = |department: Option<&str>, kind: Option<TakeKind>, layer: Option<&str>, version: &str| Rule {
+            department: department.map(str::to_owned),
+            kind,
+            layer: layer.map(str::to_owned),
+            version: VersionRule::Pinned(Version::try_from(version.to_owned()).unwrap()),
+        };
+        let render = Some(TakeKind::Render);
+        assert_eq!(
+            pinned_not_taken(&takes, &pinned(Some("lighting"), render, Some("default"), "v0004")),
+            Some(("lighting".into(), Some("default".into()), "v0004".into()))
+        );
+        assert_eq!(pinned_not_taken(&takes, &pinned(Some("lighting"), render, Some("default"), "v0003")), None, "a take is it");
+        assert_eq!(pinned_not_taken(&takes, &pinned(Some("lighting"), render, None, "v0004")), None, "no layer said");
+        assert_eq!(pinned_not_taken(&takes, &pinned(None, render, Some("default"), "v0004")), None, "no department said");
+        assert_eq!(
+            pinned_not_taken(&takes, &pinned(Some("animation"), Some(TakeKind::Playblast), None, "v0002")),
+            Some(("animation".into(), None, "v0002".into()))
+        );
+        assert_eq!(pinned_not_taken(&takes, &Rule::best()), None);
     }
 }

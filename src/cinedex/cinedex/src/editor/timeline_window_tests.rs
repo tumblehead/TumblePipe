@@ -235,7 +235,7 @@ fn an_audio_clip_shows_its_waveform_once_its_sound_is_read() {
     resolved.nothing = None;
     resolved.peaks = Some(Arc::new(Peaks::of(&sound)));
     resolved.sound = Some(Arc::new(sound));
-    drop(window.editor.update(Message::Resolved(index, Ok(resolved))));
+    drop(window.editor.update(Message::Resolved(index, Ok(Box::new(resolved)))));
     window.draw(Point::new(0.0, 0.0));
     let Some(Wave::Ready(placed)) = window.editor.clip_wave(track, 0) else { panic!("no waveform once the sound is read") };
     assert_eq!((placed.at, placed.duration), (24, 96));
@@ -245,6 +245,6 @@ fn an_audio_clip_shows_its_waveform_once_its_sound_is_read() {
 
     let mut silent = Resolved::nothing("");
     silent.nothing = None;
-    drop(window.editor.update(Message::Resolved(index, Ok(silent))));
+    drop(window.editor.update(Message::Resolved(index, Ok(Box::new(silent)))));
     assert!(window.editor.clip_wave(track, 0).is_none(), "a source with no sound drew a waveform");
 }

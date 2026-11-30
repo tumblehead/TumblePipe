@@ -23,10 +23,16 @@
 //! newest version of each layer; [`Unfinished::relisted`] is one listing of
 //! one folder, for following a render already found.
 
+use th_playlist::{Frames, Media, Take};
+
 use crate::Project;
 use crate::departments::{SLAPCOMP, department_names};
-use crate::discovery::{Aov, RenderVersion, get_render, movie_versions, playblast_dir, playblast_stem, version_of_movie};
+use crate::discovery::{
+    Aov, FRAME_PADDING, RenderVersion, exr_media, get_render, movie_versions, playblast_dir, playblast_stem, version_of_movie,
+};
 use crate::naming::version_key;
+use crate::preview_place::{VersionRow, render_state};
+use crate::storage::slashed;
 use crate::timeline::BlockRange;
 use crate::uri::Uri;
 
@@ -75,6 +81,72 @@ impl Unfinished {
         let (done, total) = self.counts();
         let what = if self.playblast { " playblast" } else { "" };
         format!("{} {}{what}: {done}/{total} rendered", self.department, self.version)
+    }
+
+    /// Its row as the Preview panel's version dropdown lists it
+    /// (`preview_place::versions`), so a clip's Version menu says it in the
+    /// same words (#114): a render's `v0007 · 34 of 120 frames` (its
+    /// `context.json` records the range), a playblast's `v0003 · 34
+    /// frames, not finished` (its frames folder is all there is of it).
+    pub fn version_row(&self) -> VersionRow {
+        let expected = (!self.playblast).then_some(self.expected.len());
+        VersionRow {
+            version: self.version.clone(),
+            path: self.aov.path.clone(),
+            state: render_state(self.there.len(), !self.playblast, expected),
+            check: false,
+        }
+    }
+
+    /// The frames it is to have as one run: first, last and step. None
+    /// for no frames.
+    pub fn span(&self) -> Option<(i64, i64, i64)> {
+        let first = *self.expected.first()?;
+        let last = *self.expected.last()?;
+        let step = match self.expected.get(1) {
+            Some(second) => (second - first).max(1),
+            None => 1,
+        };
+        Some((first, last, step))
+    }
+
+    /// The media index of frame `frame` of its run; None for a frame it is
+    /// not to have.
+    pub fn index_of(&self, frame: i64) -> Option<usize> {
+        self.expected.binary_search(&frame).ok()
+    }
+
+    /// It as a take a clip can pin and play (#114): every frame it is to
+    /// have, those not written yet failing to read until they are. A
+    /// render's frames are its shown AOV's EXRs, a playblast's the JPGs its
+    /// worker copies into the frames folder (played as a live playblast's
+    /// are). None when it is to have no frames.
+    pub fn take(&self) -> Option<Take> {
+        let (first, last, step) = self.span()?;
+        let media = if self.playblast {
+            Media::Live {
+                frames: Frames {
+                    directory: slashed(&self.aov.path),
+                    prefix: format!("{}.", PLAYBLAST_FRAME.0),
+                    suffix: format!(".{}", PLAYBLAST_FRAME.1),
+                    padding: FRAME_PADDING,
+                    first,
+                    last,
+                    step,
+                },
+            }
+        } else {
+            exr_media(&self.layer, &self.aov, &BlockRange::new(first, last, step).ok()?)
+        };
+        let what = if self.playblast { "playblast".to_owned() } else { self.layer.clone() };
+        Some(Take {
+            label: format!("{} {} {what}, not finished", self.department, self.version),
+            department: self.department.clone(),
+            version: self.version.clone(),
+            media,
+            multi_range: false,
+            check: false,
+        })
     }
 
     /// The same with its frames folder listed again (one listing). A
@@ -181,16 +253,57 @@ pub fn find_playblast(project: &Project, shot: &Uri) -> Option<Unfinished> {
         let keys: Vec<u64> = rendering.iter().map(|r| r.0).collect();
         let Some(newest) = playblast_waited_for(&movies, &keys) else { continue };
         let Some((_, version, path)) = rendering.into_iter().find(|r| r.0 == newest) else { continue };
-        let Ok(info) = crate::io::load_json(&path.join(PLAYBLAST_FRAMES_INFO)) else { continue };
-        let number = |key: &str| info.get(key).and_then(serde_json::Value::as_i64);
-        let (Some(first), Some(last), Some(step)) = (number("first_frame"), number("last_frame"), number("step_size")) else { continue };
-        let Ok(range) = BlockRange::new(first, last, step) else { continue };
-        let aov = Aov { path, name: PLAYBLAST_FRAME.0.into(), suffix: PLAYBLAST_FRAME.1.into() };
-        let expected: Vec<i64> = range.frames().collect();
-        let there = present(&expected, &aov.frames().unwrap_or_default());
-        return Some(Unfinished { department: department.clone(), layer: String::new(), version, aov, expected, there, playblast: true });
+        let Some(found) = playblast_frames(department, version, path) else { continue };
+        return Some(found);
     }
     None
+}
+
+/// The playblast `department` `version` being rendered into the frames
+/// folder `path`, read from its `frames.json` and one listing; None when
+/// that does not say its range.
+fn playblast_frames(department: &str, version: String, path: std::path::PathBuf) -> Option<Unfinished> {
+    let info = crate::io::load_json(&path.join(PLAYBLAST_FRAMES_INFO)).ok()?;
+    let number = |key: &str| info.get(key).and_then(serde_json::Value::as_i64);
+    let range = BlockRange::new(number("first_frame")?, number("last_frame")?, number("step_size")?).ok()?;
+    let aov = Aov { path, name: PLAYBLAST_FRAME.0.into(), suffix: PLAYBLAST_FRAME.1.into() };
+    let expected: Vec<i64> = range.frames().collect();
+    let there = present(&expected, &aov.frames().unwrap_or_default());
+    Some(Unfinished { department: department.to_owned(), layer: String::new(), version, aov, expected, there, playblast: true })
+}
+
+/// The version of `shot` a clip pins that is still rendering (#114): the
+/// render `department`/`layer`/`version` when it records its range, is
+/// published and lacks frames, or (`layer` None) the playblast `version`
+/// of `department` being rendered, its movie not written yet. None when
+/// it is finished, never was, or is not laid out so. Read only when a
+/// clip pins a version no take has: a listing of the department's render
+/// folders (or one of its playblast folder) and one of the version's
+/// frames.
+pub fn find_version(project: &Project, shot: &Uri, department: &str, layer: Option<&str>, version: &str) -> Option<Unfinished> {
+    let Some(layer) = layer else {
+        let directory = playblast_dir(project, shot, department, None).ok()?;
+        let stem = playblast_stem(shot, department, None);
+        let movie = directory.join(format!("{stem}_{version}.mp4"));
+        if movie.is_file() {
+            return None;
+        }
+        let frames = movie.with_file_name(format!("{stem}_{version}.mp4{PLAYBLAST_FRAMES_SUFFIX}"));
+        return playblast_frames(department, version.to_owned(), frames);
+    };
+    let layers = get_render(project, shot, department).ok()??;
+    let (_, versions) = layers.into_iter().find(|(name, _)| name == layer)?;
+    let found = versions.into_iter().find(|v| v.version == version)?;
+    let (state, expected, there) = standing(&found);
+    (state == State::Unfinished).then(|| Unfinished {
+        department: department.to_owned(),
+        layer: layer.to_owned(),
+        version: version.to_owned(),
+        aov: found.shown().0,
+        expected,
+        there,
+        playblast: false,
+    })
 }
 
 /// What `shot` waits for, if anything: its unfinished render
@@ -506,5 +619,88 @@ mod tests {
         assert!(comp.relisted().complete());
         // Complete, comp no longer waits; lighting v0004 still does.
         assert_eq!(find(&project, &entity).map(|u| u.department), Some("lighting".to_owned()));
+    }
+
+    proptest! {
+        /// A version still rendering reads in the Preview panel's words
+        /// (#114), and its take has a slot for every frame it is to have,
+        /// each named as its frames are, in order; a frame it is not to
+        /// have has no slot.
+        #[test]
+        fn an_unfinished_version_reads_as_the_preview_says_and_plays_its_frames(
+            first in 990i64..1010, count in 1usize..60, step in 1i64..4,
+            picks in prop::collection::vec(any::<bool>(), 60), playblast in any::<bool>(),
+        ) {
+            let expected: Vec<i64> = (0..count as i64).map(|i| first + i * step).collect();
+            let there: Vec<i64> = expected.iter().zip(&picks).filter(|(_, on)| **on).map(|(f, _)| *f).collect();
+            let layer = if playblast { String::new() } else { "default".to_owned() };
+            let u = Unfinished { playblast, layer, ..unfinished(expected.clone(), there.clone()) };
+            let words = match (playblast, there.len()) {
+                (_, 0) => "v0007 \u{b7} no frames".to_owned(),
+                (false, n) if n == count => "v0007".to_owned(),
+                (false, n) => format!("v0007 \u{b7} {n} of {count} frames"),
+                (true, 1) => "v0007 \u{b7} 1 frame, not finished".to_owned(),
+                (true, n) => format!("v0007 \u{b7} {n} frames, not finished"),
+            };
+            prop_assert_eq!(u.version_row().label(), words);
+            let take = u.take().expect("it is to have frames");
+            prop_assert_eq!(take.version.as_str(), "v0007");
+            prop_assert!(take.label.ends_with("not finished"));
+            let (frames, suffix) = match &take.media {
+                Media::Live { frames } if playblast => (frames, "jpg"),
+                Media::Exr { frames, layer } if !playblast => {
+                    prop_assert_eq!(layer.as_str(), "default");
+                    (frames, "exr")
+                }
+                other => return Err(TestCaseError::fail(format!("{other:?}"))),
+            };
+            prop_assert_eq!(frames.count(), count);
+            let name = if playblast { "playblast" } else { "sh010_default_beauty_v0007" };
+            for (index, frame) in expected.iter().enumerate() {
+                prop_assert_eq!(frames.number(index), *frame);
+                prop_assert_eq!(u.index_of(*frame), Some(index));
+                prop_assert_eq!(frames.path(index), PathBuf::from("nowhere").join(format!("{name}.{frame:04}.{suffix}")));
+            }
+            prop_assert_eq!(u.index_of(first - 1), None);
+            if step > 1 {
+                prop_assert_eq!(u.index_of(first + 1), None);
+            }
+        }
+    }
+
+    /// In a project: the version a clip pins is found while it renders,
+    /// a render's by its layer and a playblast's by its frames folder, and
+    /// not once it is finished, nor when it is a check render, never was,
+    /// or is of another layer.
+    #[test]
+    fn a_pinned_version_still_rendering_is_found() {
+        let (_dir, root, project) = project();
+        let entity = Uri::parse_address("entity:/shots/S/010").unwrap();
+        let range = || Some(json!({"first_frame": 1001, "last_frame": 1006, "step_size": 1}));
+        write_version(&root, &entity, "lighting", "default", 1, &[1001, 1002, 1003, 1004, 1005, 1006], range());
+        write_version(&root, &entity, "lighting", "default", 2, &[1001, 1003], range());
+        let check = json!({"first_frame": 1001, "last_frame": 1006, "step_size": 1, "published": false});
+        write_version(&root, &entity, "lighting", "default", 3, &[1001], Some(check));
+        let found = find_version(&project, &entity, "lighting", Some("default"), "v0002").expect("v0002 renders");
+        assert_eq!((found.expected.clone(), found.there.clone(), found.playblast), ((1001..=1006).collect(), vec![1001, 1003], false));
+        assert_eq!(found.version_row().label(), "v0002 \u{b7} 2 of 6 frames");
+        for (layer, version) in [("default", "v0001"), ("default", "v0003"), ("default", "v0009"), ("chars", "v0002")] {
+            assert_eq!(find_version(&project, &entity, "lighting", Some(layer), version), None, "{layer} {version}");
+        }
+        assert_eq!(find_version(&project, &entity, "comp", Some("default"), "v0002"), None);
+        // A playblast being rendered, then written.
+        let folder = root.parent().unwrap().join("Show_render/playblast/shots/S/010/animation");
+        let stem = entity_stem(&entity.segments, &["animation"]);
+        let frames = folder.join(format!("{stem}_v0004.mp4{PLAYBLAST_FRAMES_SUFFIX}"));
+        std::fs::create_dir_all(&frames).unwrap();
+        let info = json!({"first_frame": 1001, "last_frame": 1003, "step_size": 1});
+        std::fs::write(frames.join(PLAYBLAST_FRAMES_INFO), info.to_string()).unwrap();
+        std::fs::write(frames.join("playblast.1001.jpg"), b"").unwrap();
+        let found = find_version(&project, &entity, "animation", None, "v0004").expect("v0004 renders");
+        assert_eq!((found.there.clone(), found.playblast), (vec![1001], true));
+        assert_eq!(found.version_row().label(), "v0004 \u{b7} 1 frame, not finished");
+        assert_eq!(find_version(&project, &entity, "animation", None, "v0005"), None);
+        std::fs::write(folder.join(format!("{stem}_v0004.mp4")), b"").unwrap();
+        assert_eq!(find_version(&project, &entity, "animation", None, "v0004"), None, "its movie is written");
     }
 }

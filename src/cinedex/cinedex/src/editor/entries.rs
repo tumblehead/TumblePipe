@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use primer::prelude::*;
 use serde_json::json;
-use th_edit::document::{Frame as EditFrame, Source, TakeKind};
+use th_edit::document::{Frame as EditFrame, Rule, Source, TakeKind};
 use th_edit::ops::{Available, Sources as _};
 use th_media::sound::Sound;
 use th_media::{ExrView, Media};
 use th_pipe::edits::EditSources;
+use th_pipe::unfinished::Unfinished;
 use th_playlist::Take;
 
 use crate::colour::Lut;
@@ -57,9 +58,20 @@ pub struct Resolved {
     /// None while nothing does, or a live playblast does (it keeps no
     /// frames to review).
     pub(crate) review: Option<std::path::PathBuf>,
+    /// The version still rendering the clip's rule pins (#114), played as
+    /// its take (by index): the frames written so far show, the rest are
+    /// not rendered yet (`th_pipe::unfinished::find_version`). Kept up
+    /// to date as frames land (`Editor::follow_coming`).
+    pub(crate) coming: Option<(usize, Box<Unfinished>)>,
 }
 
 impl Resolved {
+    /// The version still rendering (#114) when the clip plays it (View >
+    /// Show may show another take).
+    pub(crate) fn playing_coming(&self) -> Option<&Unfinished> {
+        self.coming.as_ref().filter(|(t, _)| self.take == Some(*t)).map(|(_, u)| &**u)
+    }
+
     /// What a burn-in says of it: the take it shows, or why nothing plays
     /// (`Entry::detail` of a source with no live playblast over it).
     pub(crate) fn take_label(&self) -> String {
@@ -86,6 +98,7 @@ impl Resolved {
             // A slug and a planned shot have any frame.
             available: Some(Available::Any),
             review: None,
+            coming: None,
         }
     }
 }
@@ -130,7 +143,13 @@ pub(crate) fn resolve(paths: &ProjectPaths, source: &Source, fps: u32, live: boo
                 });
             }
             let available = Some(EditSources::new(&project, fps).available(source));
-            let takes = EditSources::new(&project, fps).takes(shot)?;
+            let mut takes = EditSources::new(&project, fps).takes(shot)?;
+            // A version the rule pins that no take is may be still
+            // rendering (#114): then it plays as its take, frames missing.
+            let coming = coming_take(&project, &uri, &takes, rule).and_then(|u| {
+                takes.push(u.take()?);
+                Some((takes.len() - 1, Box::new(u)))
+            });
             let (picked, none) = th_edit::takes::pick_shown(&takes, rule, show);
             let lacks = show.filter(|_| none);
             let (watch, live_take) = if live && show != Some(TakeKind::Render) {
@@ -197,6 +216,7 @@ pub(crate) fn resolve(paths: &ProjectPaths, source: &Source, fps: u32, live: boo
                 lacks,
                 available,
                 review,
+                coming,
             })
         }
         Source::Media { item, version } => {
@@ -235,6 +255,7 @@ pub(crate) fn resolve(paths: &ProjectPaths, source: &Source, fps: u32, live: boo
                 lacks: None,
                 available,
                 review,
+                coming: None,
             })
         }
     }
@@ -243,6 +264,14 @@ pub(crate) fn resolve(paths: &ProjectPaths, source: &Source, fps: u32, live: boo
 /// A project rate as media take it.
 fn rate_of(fps: u32) -> (i32, i32) {
     (fps as i32, 1)
+}
+
+/// The version still rendering that `rule` pins, when no take of
+/// `takes` is that version (#114): looked for only then, a listing or
+/// two of its folders.
+fn coming_take(project: &th_pipe::Project, shot: &th_pipe::Uri, takes: &[Take], rule: &Rule) -> Option<Unfinished> {
+    let (department, layer, version) = crate::rendering::pinned_not_taken(takes, rule)?;
+    th_pipe::unfinished::find_version(project, shot, &department, layer.as_deref(), &version)
 }
 
 /// A source of the edit, as far as the editor has it.
@@ -381,8 +410,10 @@ impl Editor {
             let timeline = Timeline::new(self.timeline.clips.clone());
             self.timeline = self.engine.replace_source(index + 1, Content::none(), timeline);
             let (paths, live, show) = (self.paths.clone(), self.show_live, self.show);
-            commands
-                .push(Command::perform_blocking(move || resolve(&paths, &source, fps, live, show), move |r| Message::Resolved(index, r)));
+            commands.push(Command::perform_blocking(
+                move || resolve(&paths, &source, fps, live, show),
+                move |r: Result<Resolved, String>| Message::Resolved(index, r.map(Box::new)),
+            ));
         }
         Command::batch(commands)
     }
@@ -454,7 +485,7 @@ impl Editor {
                 let (paths, source, live, show) = (self.paths.clone(), entry.source.clone(), self.show_live, self.show);
                 commands.push(Command::perform_blocking(
                     move || resolve(&paths, &source, fps, live, show),
-                    move |r| Message::Resolved(index, r),
+                    move |r: Result<Resolved, String>| Message::Resolved(index, r.map(Box::new)),
                 ));
             }
         }
@@ -498,6 +529,9 @@ impl Editor {
         }
         entry.refreshing = true;
         let (paths, source, fps, live, show) = (self.paths.clone(), entry.source.clone(), self.fps(), self.show_live, self.show);
-        Command::perform_blocking(move || resolve(&paths, &source, fps, live, show), move |r| Message::Resolved(index, r))
+        Command::perform_blocking(
+            move || resolve(&paths, &source, fps, live, show),
+            move |r: Result<Resolved, String>| Message::Resolved(index, r.map(Box::new)),
+        )
     }
 }
