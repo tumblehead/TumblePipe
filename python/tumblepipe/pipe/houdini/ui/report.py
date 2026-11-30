@@ -12,6 +12,7 @@ boundary.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Callable, TypeVar
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,124 @@ def run_on_main_thread(func: Callable, *args, **kwargs) -> None:
         gui_dispatch(lambda: func(*args, **kwargs))
     else:
         gui_dispatch(func)
+
+
+#: How long a scene swap waits for Houdini to return to its own event loop
+#: (a viewport pick to unwind, a modal script to finish) before giving up.
+SCENE_SWAP_WAIT_SECONDS = 10.0
+
+#: The scene viewer state a HOM selection (``selectSceneGraph``,
+#: ``selectGeometry``, a LOP parm's prim-pick arrow ...) waits in.
+_PICK_STATE = "scriptselect"
+
+
+def _nested_python() -> bool:
+    """True when Python code is still running *under* this event-loop tick.
+
+    ``hou.ui`` event-loop callbacks also fire from the nested event loops
+    Houdini runs while a script waits: a viewport pick
+    (``SceneViewer.selectSceneGraph``) pumps events until the artist
+    presses Enter or Esc, and a dispatched callback then runs inside it,
+    with the waiting script on the stack below. A tick from Houdini's own
+    event loop has nothing below the dispatcher's frames.
+    """
+    import sys
+    here = __file__.replace("\\", "/")
+    frame = sys._getframe(1)
+    while frame is not None:
+        name = frame.f_code.co_filename.replace("\\", "/")
+        if name != here and not name.endswith("tumbletrove/common/gui.py"):
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _picking_viewers() -> list:
+    """Scene viewers waiting in a HOM selection (a pending viewport pick).
+
+    A pane that cannot say what state it is in (closed under us, or any
+    other ``hou.Error``) is not counted: one broken pane must not cost the
+    swap, and a script still waiting on it is seen by
+    :func:`_nested_python` all the same.
+    """
+    import hou
+    viewers = []
+    for pane in hou.ui.paneTabs():
+        if isinstance(pane, hou.SceneViewer):
+            try:
+                if pane.currentState() == _PICK_STATE:
+                    viewers.append(pane)
+            except hou.Error as exc:
+                log.debug("Reading a scene viewer's state: %s", exc)
+    return viewers
+
+
+#: The clock a scene swap's deadline reads (a test stands in its own).
+_clock = time.monotonic
+
+
+def scene_swap(
+    action: str, func: Callable[[], object],
+    on_skip: Callable[[], object] | None = None,
+) -> Callable[[], None]:
+    """Wrap a scene swap (``hou.hipFile.load`` / ``clear``) so that, given
+    to :func:`run_on_main_thread`, it runs from Houdini's own event loop only.
+
+    A plain main-thread tick can land inside a viewport pick a parm button
+    started (the arrow beside a LOP primitive pattern): the pick's
+    ``selectSceneGraph`` pumps events while it waits, so a load there tears
+    the scene down under a selection, a viewer and a parm dialog that still
+    point into it - a crash in Houdini (``DM_UVMenu`` reading a deleted node
+    during ``clearNetwork``, crash report cr_b6781a991e0c823d). The wrapped
+    tick cancels a pending pick first, as Esc would, and runs ``func`` only
+    once no script is waiting below it. If Houdini does not get back to its
+    event loop within :data:`SCENE_SWAP_WAIT_SECONDS` of the first tick (a
+    modal script still open), ``func`` is not run, the artist is told why,
+    and ``on_skip`` runs instead: what ``func`` would have settled on its
+    way out (a refresh, an answer a caller waits for) is settled there. The
+    wait starts at the first tick, not here: a tick late to arrive has not
+    waited for anything yet. Without a UI (hython, tests) there is no pick
+    to wait for and ``func`` runs as is.
+
+    Usage: ``run_on_main_thread(scene_swap("Opening x.hip", _do_load))``.
+    """
+    deadline: float | None = None
+
+    def _tick() -> None:
+        nonlocal deadline
+        import hou
+        if not hou.isUIAvailable():
+            func()
+            return
+        if deadline is None:
+            deadline = _clock() + SCENE_SWAP_WAIT_SECONDS
+        picking = _picking_viewers()
+        if picking or _nested_python():
+            if _clock() > deadline:
+                log.warning("%s: Houdini stayed busy, not run", action)
+                hou.ui.setStatusMessage(
+                    f"{action}: not done - finish or cancel the viewport "
+                    "selection (or close the open dialog), then try again.",
+                    severity=hou.severityType.Warning,
+                )
+                if on_skip is not None:
+                    try:
+                        on_skip()
+                    except Exception as exc:  # noqa: BLE001  its own boundary
+                        report_failure(action, exc)
+                return
+            # Re-arm before cancelling: leaving the pick state can raise
+            # hou.OperationInterrupted into this tick.
+            run_on_main_thread(_tick)
+            for viewer in picking:
+                try:
+                    viewer.enterViewState()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("Cancelling the viewport pick: %s", exc)
+            return
+        func()
+
+    return _tick
 
 
 def run_in_background(

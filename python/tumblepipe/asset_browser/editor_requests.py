@@ -46,8 +46,20 @@ def open_workfile(path: str, entity: str, department: str) -> str:
     return _catalog()._workfiles.open_for_editor(Path(path), entity, department)
 
 
+def _as_scene_swap(run) -> None:
+    """``pipe.houdini_link``'s main thread: an open from the editor loads a
+    scene, so it runs as a scene swap (``report.scene_swap``), never inside
+    a pending viewport pick (cr_b6781a991e0c823d). If Houdini stays busy
+    past the swap's wait, the open is not run and the editor is answered
+    ``cancelled`` at once (``run(skipped=True)``), not after
+    ``houdini_link.ANSWER_WITHIN``."""
+    from tumblepipe.pipe.houdini.ui.report import run_on_main_thread, scene_swap
+    run_on_main_thread(scene_swap(
+        "Opening from Cinedex", run, on_skip=lambda: run(skipped=True),
+    ))
+
+
 def register() -> None:
     """Answer the editors this session starts (graphical sessions only)."""
     from tumblepipe.pipe import houdini_link
-    from tumblepipe.pipe.houdini.ui.report import run_on_main_thread
-    houdini_link.register(open_workfile, run_on_main_thread)
+    houdini_link.register(open_workfile, _as_scene_swap)

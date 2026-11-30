@@ -346,6 +346,12 @@ background.
 Recover never moves, renames or deletes a crash file or a workfile. Crash
 files stay in the temp folder until you or Windows clean it up.
 
+If a viewport selection is still waiting (the arrow beside a LOP primitive
+pattern, say), Recover and Open As Is cancel it first, as Esc would, and
+then open the crash file. If a script dialog stays open for more than 10
+seconds, nothing is opened or saved and the status bar says why; the
+window stays open, so close the dialog and try again.
+
 When Houdini starts and finds a crash file from the last 7 days that holds
 work its department has not saved since, it offers to recover it (or, for
 several, to show the list). Each crash file is offered once; the list in

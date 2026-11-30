@@ -5,6 +5,35 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.139.0
+
+### Opening a workfile while a viewport pick is waiting
+
+Opening a workfile while a LOP primitive pick is still waiting (the arrow
+beside a primitive pattern, or any other viewport selection a script
+started) no longer crashes Houdini. The pick is cancelled first, as Esc
+would, and then the workfile opens. The same goes for Create from
+template, Reload Scene, the department jump (Radial, Asset Layer dialog,
+menus), Cinedex's Open in Houdini, Generate Master, and Recover Crashed
+Workfile (Recover and Open As Is in its window, and Recover in the notice
+at start-up): the recovered version is saved only once the crash file is
+open.
+
+If a script dialog stays open for more than 10 seconds, the workfile is
+not opened and the status bar says why: close the dialog or finish the
+selection, then open it again. Cinedex's Open in Houdini answers
+"cancelled" in that case.
+
+`pipe.houdini.crash_recovery.recover` and `open_as_is` now return True
+once the open is on its way (False when Recover was declined at the
+saved-since question) instead of the path; pass `done=` to hear the saved
+or opened path, or None when cancelled or Houdini stayed busy.
+
+Scripts that load or clear the scene from a `run_on_main_thread` tick
+should wrap it in `report.scene_swap(action, func)` (see
+docs/development.md); `tests/test_scene_swap_guards.py` fails on a
+`hou.hipFile` load, clear or merge in TumblePipe that does not.
+
 ## v1.138.0
 
 ### TumbleView: materials shade as in Karma

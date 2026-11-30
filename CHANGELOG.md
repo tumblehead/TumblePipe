@@ -12,6 +12,20 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.138.0 — 2026-11-30
+
+### Features
+- feat(tumbleview): energy-conserving materials, as Karma shades them (`4eed838e`)
+
+### Fixes
+- fix(tumbleview): orthographic views shade as seen along the camera (`ba5f3f65`)
+
+### Documentation
+- docs(tumbleview): the lights and bounce sections follow the material model (`29e5a29e`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.137.0 (`24df9064`)
+
 ## v1.137.0 — 2026-11-30
 
 ### Features

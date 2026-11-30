@@ -22,7 +22,9 @@ from . import uris as uris
 from . import containers
 from .containers import GroupContainer
 from .houdini import session_nc_type
-from tumblepipe.pipe.houdini.ui.report import report_failure, run_on_main_thread
+from tumblepipe.pipe.houdini.ui.report import (
+    report_failure, run_on_main_thread, scene_swap,
+)
 
 if TYPE_CHECKING:
     from .houdini import ProjectActivator
@@ -253,7 +255,9 @@ class SceneManager:
             finally:
                 _settle()
 
-        run_on_main_thread(_do_reload)
+        # Given up on (Houdini stayed in a pick or a modal script): nothing
+        # reloads, and the caller still settles.
+        run_on_main_thread(scene_swap("Reload Scene", _do_reload, on_skip=_settle))
 
     def get_scene_asset_id(self) -> str | None:
         """Return the asset_id (``PROJECT/CATEGORY/Name``) for the

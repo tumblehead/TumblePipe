@@ -24,6 +24,7 @@ from tumbletrove.asset_browser.api.types import (
 
 from tumblepipe.pipe.houdini.ui.report import (
     report_failure, reporting, run_in_background, run_on_main_thread,
+    scene_swap,
 )
 
 from tumblepipe.config import flat_entities, shot_batch
@@ -1462,7 +1463,8 @@ class EntityOps:
     def generate_master_scene(self, asset_id: str) -> None:
         """Build the entity's master scene (``pipe.houdini.master_scene``):
         every department's latest workfile merged into one hip, once the
-        artist confirms — it replaces the open scene."""
+        artist confirms — it replaces the open scene, so it is built as a
+        scene swap (``report.scene_swap``), on a later main-thread tick."""
         import hou
         from tumblepipe.pipe.houdini import master_scene
 
@@ -1492,21 +1494,36 @@ class EntityOps:
         )
         if choice != 0:
             return
-        failed = master_scene.build_master_scene(master_hip, workfiles, name)
-        if failed:
-            # The master then ships without them, and "saved" alone would
-            # read as if everything landed.
-            hou.ui.displayMessage(
-                f"Master scene saved: {master_hip}\n\nBut these departments "
-                f"could not be merged and are missing from it: "
-                f"{', '.join(failed)}. See the log for why.",
-                severity=hou.severityType.Warning,
-            )
-        else:
-            hou.ui.setStatusMessage(
-                f"Master scene saved: {master_hip}",
-                severity=hou.severityType.Message,
-            )
+        action = f"Generating the master scene for {name}"
+
+        def _build() -> None:
+            try:
+                # Again in the deferred tick: nothing may have moved the
+                # active project between the confirm and the build.
+                self._activator.activate(proj)
+                failed = master_scene.build_master_scene(master_hip, workfiles, name)
+            except Exception as exc:  # noqa: BLE001  the deferred build's boundary
+                report_failure(action, exc)
+                return
+            if failed:
+                # The master then ships without them, and "saved" alone would
+                # read as if everything landed.
+                hou.ui.displayMessage(
+                    f"Master scene saved: {master_hip}\n\nBut these departments "
+                    f"could not be merged and are missing from it: "
+                    f"{', '.join(failed)}. See the log for why.",
+                    severity=hou.severityType.Warning,
+                )
+            else:
+                hou.ui.setStatusMessage(
+                    f"Master scene saved: {master_hip}",
+                    severity=hou.severityType.Message,
+                )
+
+        # Building clears and loads the scene: a scene swap, never from the
+        # menu handler itself, which can run inside a pending viewport
+        # pick's nested event loop (cr_b6781a991e0c823d).
+        run_on_main_thread(scene_swap(action, _build))
 
     def editor_applied(self) -> None:
         """The Entity Editor wrote the database: drop what the browser

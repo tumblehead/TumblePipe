@@ -28,7 +28,9 @@ from tumblepipe.pipe.paths.naming import entity_stem
 from tumblepipe.util import desktop
 
 from .houdini import session_nc_type
-from tumblepipe.pipe.houdini.ui.report import report_failure, run_on_main_thread
+from tumblepipe.pipe.houdini.ui.report import (
+    report_failure, run_on_main_thread, scene_swap,
+)
 from .types import workfile_for_version
 from . import containers
 from . import uris as uris
@@ -491,7 +493,9 @@ class WorkfileManager:
 
         ``hou.hipFile.load`` off the GUI thread crashes Houdini, so the swap
         is deferred there - and is therefore its own failure boundary: the
-        action that scheduled it has already returned.
+        action that scheduled it has already returned. It runs as a scene
+        swap, never inside a pending viewport pick, where the load crashed
+        Houdini (cr_b6781a991e0c823d).
         """
 
         def _do_load() -> None:
@@ -500,7 +504,7 @@ class WorkfileManager:
             except Exception as exc:
                 report_failure(f"Opening {path}", exc)
 
-        run_on_main_thread(_do_load)
+        run_on_main_thread(scene_swap(f"Opening {path.name}", _do_load))
 
     def _load_now(self, path: Path, proj, asset_id: str, refresh_cb=None) -> bool:
         """Swap this session to the workfile at ``path``: the unsaved-
@@ -633,7 +637,8 @@ class WorkfileManager:
         (next = v(N+1)). A department with no template saves an empty
         scene and says so; a template that raises is reported, as is
         everything else that fails here. ``refresh_cb`` is called once it
-        is over, made or not.
+        is over, made or not - and when the swap is given up on
+        (``report.scene_swap``), with nothing made.
         """
 
         def _do_create() -> None:
@@ -776,7 +781,12 @@ class WorkfileManager:
                 if callable(refresh_cb):
                     refresh_cb()
 
-        run_on_main_thread(_do_create)
+        # Given up on (Houdini stayed in a pick or a modal script), nothing
+        # is made, and refresh_cb still runs, as it does once it is over.
+        run_on_main_thread(scene_swap(
+            "Creating a workfile", _do_create,
+            on_skip=refresh_cb if callable(refresh_cb) else None,
+        ))
 
     @_action("Creating a workfile")
     def new_from_template(

@@ -18,6 +18,12 @@ Workfile**, and a notice when Houdini starts (:func:`notice_on_start`) for a
 crash file holding work its department has not saved since.
 
 Crash files and workfiles are never moved, overwritten or deleted.
+
+The crash file loads as a scene swap (``report.scene_swap``): from a later
+main-thread tick, never inside a pending viewport pick, where a load
+crashed Houdini (cr_b6781a991e0c823d). The start-up notice answers from a
+background job's main-thread callback and the window's buttons from a Qt
+click, and either can run inside a pick's nested event loop.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import hou
 
@@ -67,9 +73,10 @@ def _when(mtime: float) -> str:
     return datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
 
 
-def _load(path: Path) -> bool:
+def _load_crash_file(path: Path) -> bool:
     """Load ``path`` with Houdini's own prompt for unsaved changes. True
-    when it is the open scene afterwards; False when the artist cancelled."""
+    when it is the open scene afterwards; False when the artist cancelled.
+    Only ever from :func:`_swap_in`'s scene swap."""
     from tumblepipe.pipe import houdini_link
     from tumblepipe.pipe.houdini import playbar
 
@@ -105,19 +112,63 @@ def _confirm_over_newer(row: CrashRow) -> bool:
     return choice == 0
 
 
-def recover(row: CrashRow) -> Optional[Path]:
+#: What a recovery hands its ``done`` once it is over: the path it opened
+#: or saved, or None (cancelled, Houdini stayed busy, or it failed).
+Done = Optional[Callable[[Optional[Path]], object]]
+
+RECOVER_ACTION = "Recovering the crashed workfile"
+OPEN_ACTION = "Opening the crash file"
+
+
+def _swap_in(
+    action: str, path: Path,
+    then: Callable[[bool], Optional[Path]], done: Done,
+) -> None:
+    """Load the crash file at ``path`` as a scene swap, from a later
+    main-thread tick once no viewport pick or script is waiting
+    (``report.scene_swap``), then ``then(loaded)``; ``done`` gets what
+    ``then`` returned. When Houdini stays busy past the wait, nothing is
+    loaded or saved, the status bar says so, and ``done`` gets None. The
+    tick is its own failure boundary: a raise is reported as ``action``."""
+    from tumblepipe.pipe.houdini.ui.report import (
+        report_failure, run_on_main_thread, scene_swap,
+    )
+
+    def _finish(result: Optional[Path]) -> None:
+        if done is None:
+            return
+        try:
+            done(result)
+        except Exception as exc:  # noqa: BLE001  the deferred tick's boundary
+            report_failure(action, exc)
+
+    def _swap() -> None:
+        try:
+            result = then(_load_crash_file(path))
+        except Exception as exc:  # noqa: BLE001  the deferred tick's boundary
+            report_failure(action, exc)
+            result = None
+        _finish(result)
+
+    run_on_main_thread(scene_swap(action, _swap, on_skip=lambda: _finish(None)))
+
+
+def recover(row: CrashRow, done: Done = None) -> bool:
     """Open ``row``'s crash file and save it as the next version of its
-    workfile's department. The saved path; None when the artist cancelled
-    (at the unsaved-changes prompt or the saved-since question).
+    workfile's department.
+
+    True when the recovery is on its way: the crash file loads from a later
+    tick (:func:`_swap_in`), and the version is saved only once it is the
+    open scene; ``done`` then gets the saved path, or None when the artist
+    cancelled at the unsaved-changes prompt or Houdini stayed busy. False
+    when the artist answered Cancel to the saved-since question: nothing is
+    loaded and ``done`` is not called.
 
     On the main thread. The new version comes from
     ``commit_next_workfile``: a version number no file has, reserved
     before the save, with the crashed version as its predecessor. Raises
     for a crash file that is no workfile of the project.
     """
-    from tumblepipe.asset_browser.houdini import session_nc_type
-    from tumblepipe.pipe.houdini.workfile_save import commit_next_workfile
-
     workfile = row.workfile
     if workfile is None:
         raise ValueError(
@@ -125,40 +176,55 @@ def recover(row: CrashRow) -> Optional[Path]:
             f"use Open As Is"
         )
     if not _confirm_over_newer(row):
-        return None
-    if not _load(row.crash.path):
+        return False
+
+    def _save(loaded: bool) -> Optional[Path]:
+        from tumblepipe.asset_browser.houdini import session_nc_type
+        from tumblepipe.pipe.houdini.workfile_save import commit_next_workfile
+
+        if not loaded:
+            hou.ui.setStatusMessage(
+                "Recovering cancelled: nothing was opened or saved.",
+                severity=hou.severityType.Message,
+            )
+            return None
+        path = Path(commit_next_workfile(
+            workfile.entity_uri, workfile.department,
+            prev_context=workfile.context, nc_type=session_nc_type(),
+            note=(
+                f"Recovered from Houdini's crash file of {workfile.version} "
+                f"({row.crash.path.name}, {_when(row.crash.mtime)})"
+            ),
+        ))
+        logger.info("Recovered %s as %s", row.crash.path, path)
         hou.ui.setStatusMessage(
-            "Recovering cancelled: nothing was opened or saved.",
+            f"Recovered {workfile.version}'s crash file as {path.name}",
             severity=hou.severityType.Message,
         )
-        return None
-    path = Path(commit_next_workfile(
-        workfile.entity_uri, workfile.department,
-        prev_context=workfile.context, nc_type=session_nc_type(),
-        note=(
-            f"Recovered from Houdini's crash file of {workfile.version} "
-            f"({row.crash.path.name}, {_when(row.crash.mtime)})"
-        ),
-    ))
-    logger.info("Recovered %s as %s", row.crash.path, path)
-    hou.ui.setStatusMessage(
-        f"Recovered {workfile.version}'s crash file as {path.name}",
-        severity=hou.severityType.Message,
-    )
-    return path
+        return path
+
+    _swap_in(RECOVER_ACTION, row.crash.path, _save, done)
+    return True
 
 
-def open_as_is(row: CrashRow) -> Optional[Path]:
-    """Open ``row``'s crash file without saving anything. Its path; None
-    when the artist cancelled at the unsaved-changes prompt."""
-    if not _load(row.crash.path):
-        return None
-    hou.ui.setStatusMessage(
-        f"Opened {row.crash.path.name}. Save it as a workfile with New from "
-        f"Current in the Asset Browser.",
-        severity=hou.severityType.Message,
-    )
-    return row.crash.path
+def open_as_is(row: CrashRow, done: Done = None) -> bool:
+    """Open ``row``'s crash file without saving anything, from a later
+    tick (:func:`_swap_in`). True: the open is on its way; ``done`` then
+    gets the crash file's path, or None when the artist cancelled at the
+    unsaved-changes prompt or Houdini stayed busy."""
+
+    def _opened(loaded: bool) -> Optional[Path]:
+        if not loaded:
+            return None
+        hou.ui.setStatusMessage(
+            f"Opened {row.crash.path.name}. Save it as a workfile with New from "
+            f"Current in the Asset Browser.",
+            severity=hou.severityType.Message,
+        )
+        return row.crash.path
+
+    _swap_in(OPEN_ACTION, row.crash.path, _opened, done)
+    return True
 
 
 def show_in_folder(row: CrashRow) -> Path:
@@ -194,12 +260,22 @@ def show_dialog() -> None:
             return outcome[0] if outcome else None
         return run
 
+    def swapping(action, fn):
+        # Recover and Open As Is load from a later tick (a scene swap), so
+        # at the click the window cannot know whether the scene will change:
+        # it stays open (None) and closes from ``done`` once the crash file
+        # is the open scene. Cancelled, or Houdini stayed busy: it stays.
+        def run(row):
+            reporting(action, lambda: fn(row, done=_close_when_opened))()
+            return None
+        return run
+
     directory = crash_dir()
     window = CrashRecoveryDialog(
         scan=lambda: find_rows(directory),
         actions=Actions(
-            recover=boundary("Recovering the crashed workfile", recover),
-            open_as_is=boundary("Opening the crash file", open_as_is),
+            recover=swapping(RECOVER_ACTION, recover),
+            open_as_is=swapping(OPEN_ACTION, open_as_is),
             show_in_folder=boundary("Showing the crash file", show_in_folder),
         ),
         folder=str(directory),
@@ -213,6 +289,17 @@ def show_dialog() -> None:
 def _forget(*_args) -> None:
     global _WINDOW
     _WINDOW = None
+
+
+def _close_when_opened(result: Optional[Path]) -> None:
+    """A Recover / Open As Is from the window is over: close the window
+    when the crash file was opened (it has done its job)."""
+    if result is None or _WINDOW is None:
+        return
+    try:
+        _WINDOW.close()
+    except RuntimeError:
+        pass  # deleted on close already
 
 
 # ── the start-up notice ──────────────────────────────────────────────────

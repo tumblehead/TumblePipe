@@ -70,7 +70,8 @@ MAX_LINE = 64 * 1024
 
 #: ``opener(path, entity, department) -> outcome``, run on the main thread.
 Opener = Callable[[str, str, str], str]
-#: Runs a function on the main thread, soon (it returns at once).
+#: Runs a function on the main thread, soon (it returns at once); one that
+#: gives up on it calls it with ``skipped=True`` instead (:func:`on_main_thread`).
 MainThread = Callable[[Callable[[], None]], None]
 
 
@@ -135,14 +136,20 @@ def answer_line(line: str, token: str, open_workfile: Callable[[str, str, str], 
 
 def on_main_thread(main_thread: MainThread, func: Callable[[], str], within: float = ANSWER_WITHIN) -> Callable[[], str]:
     """``func`` as a call that runs it with ``main_thread`` and waits up
-    to ``within`` seconds for what it returns or raises."""
+    to ``within`` seconds for what it returns or raises.
+
+    ``main_thread`` is handed ``run``. A main thread that gives up on it
+    without running ``func`` (a scene swap Houdini stayed too busy for,
+    ``editor_requests._as_scene_swap``) calls ``run(skipped=True)``: the
+    call then answers :data:`CANCELLED` at once instead of leaving the
+    editor waiting out ``within``."""
     def call() -> str:
         done = threading.Event()
         box: dict = {}
 
-        def run() -> None:
+        def run(skipped: bool = False) -> None:
             try:
-                box['value'] = func()
+                box['value'] = CANCELLED if skipped else func()
             except BaseException as exc:  # noqa: BLE001 - raised again below
                 box['error'] = exc
             finally:

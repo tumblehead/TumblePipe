@@ -663,6 +663,25 @@ The rules that follow:
   marshals itself). A handler reachable from both the card menu (GUI thread)
   and the catalog's `execute_action` (a worker) checks `is_main_thread()`
   and re-dispatches itself, rather than trusting each call site.
+- **Swap the scene only through `report.scene_swap`.** Houdini runs
+  `hou.ui` event-loop callbacks inside nested event loops too, for example
+  `SceneViewer.selectSceneGraph` waiting for a LOP prim pick. A
+  `hou.hipFile.load`/`clear`/`merge` in such a callback tears the scene
+  down under the pick, and Houdini crashes (`DM_UVMenu::updateMenus`, TP
+  #125). Pass the swap as `run_on_main_thread(scene_swap(action, func,
+  on_skip=...))`:
+  - The tick cancels pending picks and re-queues while a script is still
+    waiting below it.
+  - After `SCENE_SWAP_WAIT_SECONDS` it gives up, puts a message in the
+    status bar and calls `on_skip`, so anything waiting on the result is
+    answered.
+  - `workfiles.open_workfile_in_session` therefore *queues* the load and
+    returns True. Callers must not use the new scene right after it
+    returns.
+  - `tests/test_scene_swap_guards.py` scans every load/clear/merge in the
+    package and fails on one that is not reached through `scene_swap`.
+    Headless code (farm workers, `rebuild_worker`, `duplicate_workfiles`)
+    is listed in its `HEADLESS` allowlist, with the reason.
 - **Parent every Qt object.** A parentless object is Python-owned; trapped in
   a reference cycle, it is freed by the cyclic collector on whichever thread
   crosses the allocation threshold — and workers allocate constantly.
