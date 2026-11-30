@@ -29,7 +29,7 @@
 //! alpha (an edge pixel half covered by white is 0.5, 0.5, 0.5, 0.5) and
 //! alpha goes through the same samples, motion blur and depth of field as
 //! the colour. The surfaces' own shading and occlusion are unchanged.
-//! Without it every pixel is opaque (alpha 1) over the backdrop gradient,
+//! Without it every pixel is opaque (alpha 1) over the black backdrop,
 //! bit for bit as before the option existed. What the delegate hands husk
 //! is this premultiplied linear RGBA. husk writes it to an EXR unchanged
 //! (premultiplied, linear); to a PNG it converts the premultiplied colour
@@ -92,10 +92,12 @@ impl Shading {
     }
 }
 
-/// Display-referred backdrop, top and bottom (Houdini's light viewport
-/// gradient); linearised when drawn, since the image husk receives is linear.
-pub(crate) const BACKDROP_TOP: f32 = 0.70;
-pub(crate) const BACKDROP_BOTTOM: f32 = 0.52;
+/// Display-referred backdrop, top and bottom, linearised when drawn, since
+/// the image husk receives is linear: black, as Karma draws what nothing
+/// covers (it was Houdini's light-grey viewport gradient, 0.70 to 0.52, up
+/// to v1.136).
+pub(crate) const BACKDROP_TOP: f32 = 0.0;
+pub(crate) const BACKDROP_BOTTOM: f32 = 0.0;
 /// The fixed rig ([`crate::lights::Lighting::rig`]): camera space (x right,
 /// y up, z towards the camera), each pointing from the surface towards the
 /// light, with its intensity.
@@ -685,15 +687,23 @@ pub(crate) fn light_seen(
     let (sky, ground) = (lighting.sky, lighting.ground);
     let up = 0.5 + 0.5 * n[1];
     let mut k = [0, 1, 2].map(|c| ground[c] + (sky[c] - ground[c]) * up);
+    for dome in &lighting.domes[..lighting.dome_count] {
+        k = math::add(k, dome.at(n));
+    }
     let mut spec = [0.0f32; 3];
     for (i, lamp) in lighting.lamps[..lighting.count].iter().enumerate() {
-        let (l, e) = lamp.toward(p);
-        let cos = math::dot(n, l).max(0.0);
+        let (l, e, cos) = lamp.lit(p, n);
         if cos <= 0.0 {
             continue;
         }
         let e = math::scale(e, seen(i, l));
-        let s = if highlight.strength > 0.0 { highlight.strength * blinn_to(n, l, v, highlight.exponent) } else { 0.0 };
+        // No highlight from a lamp whose light comes from below the horizon.
+        let s = if highlight.strength > 0.0 && math::dot(n, l) > 0.0 {
+            highlight.strength * blinn_to(n, l, v, highlight.exponent)
+        } else {
+            0.0
+        };
+        let (cos, s) = (cos * lamp.diffuse, s * lamp.specular);
         for c in 0..3 {
             k[c] += e[c] * cos;
             spec[c] += e[c] * s;

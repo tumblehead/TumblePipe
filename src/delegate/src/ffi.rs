@@ -6,11 +6,13 @@
 
 use crate::blur::{self, Blur, Lens};
 use crate::composite::Shading;
-use crate::lights::{LightShape, SceneLight, SceneLights};
+use crate::dome::Dome;
+use crate::lights::{LightShape, SceneLight, SceneLights, Shaping};
 use crate::math::{Mat4, Vec3};
 use crate::raster::{self, Frame, Mesh, MeshKey};
 use crate::texture::Texture;
 use crate::{ffi_guard, TH_CANCELLED, TH_ERR_ARGS, TH_OK};
+use std::ffi::c_char;
 use std::slice;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -282,7 +284,7 @@ pub struct ThLight {
     pub point: u32,
     /// inputs:color, linear.
     pub color: [f32; 3],
-    /// inputs:intensity x 2^inputs:exposure x inputs:diffuse.
+    /// inputs:intensity x 2^inputs:exposure.
     pub intensity: f32,
     /// inputs:colorTemperature in kelvin when enableColorTemperature is
     /// on, else 0.
@@ -295,6 +297,25 @@ pub struct ThLight {
     pub length: f32,
     /// Nonzero: it casts no shadows (inputs:shadow:enable off). 0 casts.
     pub no_shadow: u32,
+    /// inputs:diffuse: scales the light's Lambert share only.
+    pub diffuse: f32,
+    /// inputs:specular: scales its highlight only.
+    pub specular: f32,
+    /// inputs:shaping:cone:angle (degrees; 90, the default, or 180 and over:
+    /// no cone), cone:softness, focus and focusTint (linear).
+    pub cone_angle: f32,
+    pub cone_softness: f32,
+    pub focus: f32,
+    pub focus_tint: [f32; 3],
+    /// inputs:shaping:ies:file, resolved, NUL-terminated UTF-8; null or
+    /// empty: none. Valid for the call only.
+    pub ies_file: *const c_char,
+    /// inputs:shaping:ies:angleScale (0: unscaled) and normalize.
+    pub ies_angle_scale: f32,
+    pub ies_normalize: u32,
+    /// A dome light's texture ([`th_dome_create`]); null: none, the dome
+    /// lights evenly.
+    pub dome: *const Dome,
 }
 
 // The layout the header asserts too (64-bit targets only): a field added,
@@ -305,7 +326,7 @@ const _: () = {
     assert!(size_of::<ThTextureTile>() == 16 && offset_of!(ThTextureTile, texture) == 8);
     assert!(size_of::<ThMeshView>() == 168 && offset_of!(ThMeshView, roughness) == 160);
     assert!(size_of::<ThCurvesView>() == 128 && offset_of!(ThCurvesView, no_shadow) == 124);
-    assert!(size_of::<ThLight>() == 184 && offset_of!(ThLight, no_shadow) == 180);
+    assert!(size_of::<ThLight>() == 240 && offset_of!(ThLight, dome) == 232);
     assert!(size_of::<ThFrame>() == 888 && offset_of!(ThFrame, rec709_to_scene) == 848);
 };
 
@@ -331,6 +352,12 @@ pub(crate) unsafe fn scene_lights(f: &ThFrame) -> SceneLights {
                 [1.0; 3]
             };
             let radiance = [0, 1, 2].map(|c| l.color[c] * tint[c] * l.intensity);
+            // SAFETY: `ies_file` null or NUL-terminated, valid for the call (the contract).
+            let ies = (!l.ies_file.is_null() && !matches!(shape, LightShape::Distant | LightShape::Dome))
+                .then(|| unsafe { std::ffi::CStr::from_ptr(l.ies_file) }.to_string_lossy().into_owned())
+                .filter(|path| !path.is_empty())
+                .and_then(|path| crate::ies::load(&path, l.ies_normalize != 0))
+                .map(|table| crate::ies::Ies::new(table, l.ies_angle_scale));
             Some(SceneLight::placed(
                 shape,
                 radiance,
@@ -340,7 +367,22 @@ pub(crate) unsafe fn scene_lights(f: &ThFrame) -> SceneLights {
                 [l.radius, l.width, l.height, l.length],
                 &l.transform,
             ))
-            .map(|s| SceneLight { shadow: l.no_shadow == 0, ..s })
+            .map(|s| SceneLight {
+                shadow: l.no_shadow == 0,
+                diffuse: if l.diffuse.is_finite() { l.diffuse.max(0.0) } else { 0.0 },
+                specular: if l.specular.is_finite() { l.specular.max(0.0) } else { 0.0 },
+                shaping: Shaping::new(
+                    // Karma ignores the cone when the light has a profile.
+                    if ies.is_some() { 90.0 } else { l.cone_angle },
+                    l.cone_softness,
+                    l.focus,
+                    l.focus_tint,
+                ),
+                ies,
+                // SAFETY: `dome` null or from th_dome_create, which keeps it for the process.
+                dome: (shape == LightShape::Dome && !l.dome.is_null()).then(|| unsafe { &*l.dome }),
+                ..s
+            })
         })
         .collect();
     SceneLights::new(&lights)
@@ -542,6 +584,29 @@ pub unsafe extern "C" fn th_texture_free(texture: *mut Texture) {
             TH_OK
         });
     }
+}
+
+/// A dome light's texture made its light ([`Dome::new`]): `pixels` is
+/// `width * height` linear RGBA floats, row 0 at the top of the image.
+/// Kept for the process (never freed: 24 KB each, one per texture file);
+/// null on bad input.
+///
+/// # Safety
+/// `pixels` must be valid for reads of `width * height * 4` floats.
+#[no_mangle]
+pub unsafe extern "C" fn th_dome_create(pixels: *const f32, width: u32, height: u32) -> *const Dome {
+    let mut out: *const Dome = std::ptr::null();
+    ffi_guard(|| {
+        if pixels.is_null() || width == 0 || height == 0 {
+            return TH_ERR_ARGS;
+        }
+        let (w, h) = (width as usize, height as usize);
+        // SAFETY: `width * height` rgba texels at `pixels` (the contract).
+        let texels = unsafe { view(pixels.cast::<[f32; 4]>(), w * h) };
+        out = crate::dome::intern(Dome::new(texels, w, h));
+        TH_OK
+    });
+    out
 }
 
 /// [`ThFrame::ao`] read: whether the frame has ambient occlusion, and
@@ -1016,6 +1081,8 @@ mod tests {
                 "f32" => "float".into(),
                 "f64" => "double".into(),
                 "Texture" => "ThTexture".into(),
+                "Dome" => "ThDome".into(),
+                "c_char" => "char".into(),
                 other => other.into(),
             }
         };
@@ -1054,7 +1121,7 @@ mod tests {
             .filter(|s| s.starts_with("th_"))
             .map(|s| s.split('(').next().unwrap())
             .collect();
-        assert_eq!(declared.len(), 7, "{declared:?}");
+        assert_eq!(declared.len(), 8, "{declared:?}");
         assert_eq!(declared, exported);
     }
 
@@ -1080,7 +1147,7 @@ mod tests {
             ("ThTextureTile", "texture", size_of::<ThTextureTile>(), offset_of!(ThTextureTile, texture)),
             ("ThMeshView", "roughness", size_of::<ThMeshView>(), offset_of!(ThMeshView, roughness)),
             ("ThCurvesView", "no_shadow", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, no_shadow)),
-            ("ThLight", "no_shadow", size_of::<ThLight>(), offset_of!(ThLight, no_shadow)),
+            ("ThLight", "dome", size_of::<ThLight>(), offset_of!(ThLight, dome)),
             ("ThFrame", "rec709_to_scene", size_of::<ThFrame>(), offset_of!(ThFrame, rec709_to_scene)),
         ];
         assert_eq!(header.matches("static_assert(sizeof(Th").count(), layouts.len(), "one layout assert per struct");
@@ -1144,7 +1211,7 @@ mod tests {
             );
         }
         assert!(depth.iter().all(|&d| d == 1.0));
-        assert!(color.chunks(4).all(|p| p[3] == 1.0 && p[0] > 0.1));
+        assert!(color.chunks(4).all(|p| p == [0.0, 0.0, 0.0, 1.0]), "the backdrop: black, opaque");
     }
 
     #[test]

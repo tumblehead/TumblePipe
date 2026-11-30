@@ -284,7 +284,16 @@ impl WizardApp {
         match plan {
             Plan::Use(path) => self.finish(ctx, path),
             Plan::Create { target, name } => match scaffold_project(&self.template_dir, &target, &name, self.new_fps) {
-                Ok(()) => self.finish(ctx, target),
+                Ok(()) => {
+                    // Explorer icons on the new top folders (#124, Windows
+                    // only). Never fatal: tt_prepare tries again each launch.
+                    for (folder, outcome) in th_project_core::folder_icons::apply(&target) {
+                        if let th_project_core::folder_icons::Outcome::Failed(why) = outcome {
+                            eprintln!("tt_setup: no folder icon on {folder}: {why}");
+                        }
+                    }
+                    self.finish(ctx, target)
+                }
                 Err(err) => self.error = Some(format!("Could not create the project:\n\n{err}")),
             },
             Plan::Invalid { .. } => {}

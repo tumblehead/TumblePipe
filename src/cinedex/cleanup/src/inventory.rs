@@ -478,6 +478,9 @@ mod tests {
         assert!(is_noise(&p("a/x.bak7")));
         assert!(!is_noise(&p("a/x.bakery")));
         assert!(is_noise(&p("__pycache__/x.py")));
+        // tt_prepare's Explorer folder icons (#124) are never a project file.
+        assert!(is_noise(&p("export/desktop.ini")));
+        assert!(is_noise(&p("desktop.ini")));
         assert_eq!(file_version("010_sh020_anim_v0003.mp4").as_deref(), Some("v0003"));
         assert_eq!(file_version("v0003.mp4").as_deref(), Some("v0003"));
         assert_eq!(file_version("x.mp4"), None);

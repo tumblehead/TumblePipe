@@ -289,6 +289,124 @@ def get_entity_departments_in(store: JsonConfigStore, entity_uri: Uri) -> list[s
     return list(properties.get('departments') or [])
 
 
+def entity_departments_source_in(store: JsonConfigStore, entity_uri: Uri) -> Uri | None:
+    """Where the entity's department assignment comes from.
+
+    The entity itself or the nearest ancestor (a category, a sequence, the
+    context root) whose own properties hold the list
+    ``get_entity_departments_in`` resolves to; None when it resolves to no
+    list, i.e. the context's whole pool. An empty list stored nearer the
+    entity than a scoped ancestor means "the whole pool" and hides it, as
+    the merge does.
+    """
+    if not get_entity_departments_in(store, entity_uri):
+        return None
+    segments = list(entity_uri.segments)
+    while True:
+        uri = Uri(entity_uri.purpose, segments)
+        own = store.get_own_properties(uri) or {}
+        if 'departments' in own:
+            return uri if own['departments'] else None
+        if not segments:
+            return None
+        segments.pop()
+
+
+def entity_kind(entity_uri: Uri) -> str:
+    """'asset' or 'shot' for an entity URI (the context, singular)."""
+    context = entity_uri.segments[0] if entity_uri.segments else ''
+    return {'assets': 'asset', 'shots': 'shot'}.get(context, 'entity')
+
+
+def departments_source_text(entity_uri: Uri, source: Uri | None) -> str:
+    """The departments dialog's line saying where its ticks come from.
+
+    ``source`` is ``config.department.entity_departments_source_in``: None
+    for the context's whole pool, the entity for its own choice, or the
+    ancestor (a category, a sequence) it inherits from, named by its path.
+    """
+    kind = entity_kind(entity_uri)
+    context = entity_uri.segments[0] if entity_uri.segments else 'project'
+    if source is None:
+        return (f"This {kind} uses the project's whole {context} pool "
+                "(Settings > Projects), including departments added later.")
+    if tuple(source.segments) == tuple(entity_uri.segments):
+        return f"Chosen on this {kind}."
+    where = '/'.join(source.segments[1:]) or f'all {context}'
+    return (f"Inherited from {where}. Changing the ticks sets them on this "
+            f"{kind} itself.")
+
+
+def departments_value(pool, names, kept=()) -> list[str]:
+    """An assignment as it is stored: ``[]`` when ``names`` cover the whole
+    ``pool`` (the entity follows the pool, departments added to it later
+    included), else the pool's departments ``names`` lists, in pool order,
+    then those of ``kept`` it lists (names the pool no longer has, kept as
+    stored rather than lost on the next edit)."""
+    pool = list(pool)
+    wanted = list(dict.fromkeys(names or ()))
+    if set(pool) <= set(wanted):
+        return []
+    extra = set(kept or ())
+    return [n for n in pool if n in set(wanted)] + [
+        n for n in wanted if n not in pool and n in extra]
+
+
+def same_departments(pool, a, b) -> bool:
+    """Whether assignments ``a`` and ``b`` scope an entity alike. None and
+    ``[]`` both mean the whole pool; order does not count."""
+    def norm(names):
+        return departments_value(pool, names or pool, names or ())
+    return norm(a) == norm(b)
+
+
+def departments_to_write(pool, ticked, inherited, own) -> list[str] | None:
+    """What the departments dialog's Apply stores on an entity: the list to
+    write, or None to write nothing.
+
+    ``ticked`` are the departments ticked, ``inherited`` what the entity
+    inherits from its category or sequence (None or ``[]``: the whole
+    pool), ``own`` its own stored list (None: it stores none). An entity
+    storing none and ticked as it inherits writes nothing, so it keeps
+    following its category: a copy pinned on it would stop doing so. Every
+    department ticked otherwise stores ``[]``, the whole pool, which is how
+    an asset uses every department although its category leaves some out.
+    """
+    value = departments_value(pool, ticked, own or ())
+    if own is None and same_departments(pool, value, inherited):
+        return None
+    return value
+
+
+def own_entity_departments_in(store: JsonConfigStore, entity_uri: Uri) -> list[str] | None:
+    """The assignment stored on the entity itself; None when it stores
+    none and so inherits its category's or sequence's."""
+    own = store.get_own_properties(entity_uri) or {}
+    if 'departments' not in own:
+        return None
+    return list(own['departments'] or [])
+
+
+def inherited_entity_departments_in(store: JsonConfigStore, entity_uri: Uri) -> list[str]:
+    """What the entity's department assignment would be without its own:
+    its category's, sequence's or the context's ([] : the whole pool)."""
+    properties = store.get_inherited_properties(entity_uri) or {}
+    return list(properties.get('departments') or [])
+
+
+def clear_entity_departments_in(store: JsonConfigStore, entity_uri: Uri) -> bool:
+    """Drop the entity's own assignment, so it inherits its category's or
+    sequence's again (Inherit); False when it stored none."""
+    own = store.get_own_properties(entity_uri)
+    if own is None:
+        raise ValueError(f'Entity not found: {entity_uri}')
+    if 'departments' not in own:
+        return False
+    del own['departments']
+    store.set_own_properties(entity_uri, own)
+    return True
+
+
 def list_entity_departments_in(
     store: JsonConfigStore,
     entity_uri: Uri,
@@ -331,7 +449,12 @@ def list_entity_department_names_in(
 
 
 def set_entity_departments_in(store: JsonConfigStore, entity_uri: Uri, names: list[str]):
-    """Scope an entity to ``names``; an empty list restores "inherit the pool".
+    """Scope an entity to ``names``; an empty list is the whole pool.
+
+    The list is pinned on the entity, ``[]`` included: an asset storing
+    ``[]`` uses the whole pool even when its category scopes it. To have it
+    follow its category again, drop its own list
+    (:func:`clear_entity_departments_in`).
 
     Stored in pool order so the JSON reads like the pipeline, and rejected if
     it names a department the pool doesn't have.

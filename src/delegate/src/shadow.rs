@@ -14,12 +14,24 @@
 //!   view frustum, so its size does not change as the camera turns, and its
 //!   centre is snapped to whole texels counted from the world origin, so
 //!   its texels stay put on the world as the camera moves (no shimmer).
-//! - **Rect and disk**: one perspective map along the light's facing, wide
+//! - **Rect and disk**: a perspective map along the light's facing (one per
+//!   point it casts from, below), wide
 //!   enough for the scene (at most [`MAX_HALF_ANGLE`] off its axis; past it,
 //!   unshadowed).
 //! - **Sphere and cylinder** (points): one map layer holding six 90 degree
 //!   faces (a cube about the light, along the world axes) for each of the
 //!   [`MAX_CUBES`] nearest the camera; the rest cast none.
+//!
+//! A light with a size (a rect, disk, sphere but treatAsPoint, or
+//! cylinder) casts from [`AREA_POINTS`] points spread over it
+//! ([`casting_points`]: its quarters' centres, a sphere's tetrahedron), a
+//! map or cube each, while the layers last (every light that casts keeps
+//! at least one, from its centre). A surface point is lit by the points'
+//! visibilities weighted by the light each gives it (its cosine at the
+//! surface over the squared distance, a rect's or disk's own cosine too),
+//! so a big light near a surface lights the part of it its centre cannot
+//! see, as Karma does: the ball under a rect light, lit below its equator
+//! by the light's far edges.
 //!
 //! The camera's headlight rig casts nothing, nor a light whose
 //! `inputs:shadow:enable` is off ([`crate::lights::SceneLight::shadow`]),
@@ -81,6 +93,8 @@ pub(crate) const PCSS_RADIUS: (f32, f32) = (2.5, 6.0);
 pub(crate) const MAX_LAYERS: usize = 16;
 /// Point lights (sphere, cylinder) with maps, the nearest the camera.
 pub(crate) const MAX_CUBES: usize = 4;
+/// How many points a light with a size casts its shadow from.
+pub(crate) const AREA_POINTS: usize = 4;
 /// A map's view is this many texels wider on each side than what it must
 /// hold, so the widest filter round a point inside never leaves it.
 pub(crate) const GUARD: f32 = 8.0;
@@ -160,6 +174,9 @@ pub(crate) struct View {
     pub texel: f32,
     /// Its right, up and back (towards the light) axes, camera space.
     pub axes: [Vec3; 3],
+    /// Where it is drawn from, camera space (a perspective view's light
+    /// point; an orthographic view's is unused).
+    pub eye: Vec3,
 }
 
 impl View {
@@ -186,12 +203,16 @@ impl View {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LampShadow {
     /// [`KIND_NONE`], [`KIND_CASCADES`] (CASCADES views from `first`),
-    /// [`KIND_SINGLE`] (view `first`) or [`KIND_CUBE`] (six from `first`).
+    /// [`KIND_SINGLE`] (`points` views from `first`) or [`KIND_CUBE`] (six
+    /// for each of its `points` from `first`).
     pub kind: u32,
     pub first: usize,
     /// What sizes its soft shadows: a distant light's tan of its angular
-    /// diameter, a local light's width (scene units).
+    /// diameter, a local light's width (scene units; each point's share of
+    /// it when it casts from several).
     pub softness: f32,
+    /// How many points it casts from: 1, or [`AREA_POINTS`].
+    pub points: usize,
     /// Cascades: the near end of cascade 0 and the far end of each, as
     /// depth in front of the camera. The one place the boundaries are
     /// kept: the GPU reads them from here.
@@ -201,7 +222,7 @@ pub(crate) struct LampShadow {
 impl Default for LampShadow {
     /// Not shadowed.
     fn default() -> Self {
-        LampShadow { kind: KIND_NONE, first: 0, softness: 0.0, bounds: [0.0; CASCADES + 1] }
+        LampShadow { kind: KIND_NONE, first: 0, softness: 0.0, points: 1, bounds: [0.0; CASCADES + 1] }
     }
 }
 
@@ -294,6 +315,11 @@ impl Camera {
         self.axes.map(|a| dot64(d, a) as f32)
     }
 
+    /// World point `p` in camera space.
+    fn point(&self, p: [f64; 3]) -> Vec3 {
+        self.direction(sub64(p, self.eye))
+    }
+
     /// Depth in front of the camera of world point `p`.
     fn depth(&self, p: [f64; 3]) -> f64 {
         -dot64(sub64(p, self.eye), self.axes[2])
@@ -337,6 +363,7 @@ impl Camera {
         far: f32,
         texel: f32,
         axes: [[f64; 3]; 3],
+        eye: Vec3,
     ) -> View {
         let m = math::mul(&self.view_to_world, &world_to_clip);
         let row = |r: usize| [m[r * 4] as f32, m[r * 4 + 1] as f32, m[r * 4 + 2] as f32, m[r * 4 + 3] as f32];
@@ -350,6 +377,7 @@ impl Camera {
             far,
             texel,
             axes: axes.map(|a| self.direction(a)),
+            eye,
         }
     }
 }
@@ -455,6 +483,36 @@ impl Plan {
             (zn, zf)
         });
 
+        // The layers each lamp needs at least (casting from its centre), so a
+        // light casting from several points never leaves a later one none.
+        let least: Vec<usize> = lamps
+            .iter()
+            .enumerate()
+            .take(MAX_LIGHTS)
+            .map(|(i, l)| match l.shape {
+                _ if !l.shadow => 0,
+                LightShape::Distant => match range {
+                    Some((zn, zf)) if zf > zn => CASCADES,
+                    _ => 0,
+                },
+                LightShape::Rect | LightShape::Disk if !seen_corners.is_empty() => 1,
+                LightShape::Sphere | LightShape::Cylinder if !seen_corners.is_empty() && points.contains(&i) => 1,
+                _ => 0,
+            })
+            .collect();
+        // The layers left over go to the lights with a size nearest the
+        // camera (ties by the lights themselves, so their order in the
+        // scene changes nothing), AREA_POINTS - 1 more each.
+        let mut left = MAX_LAYERS.saturating_sub(least.iter().sum());
+        let mut sized: Vec<usize> = (0..least.len()).filter(|&i| least[i] == 1 && has_size(lamps[i])).collect();
+        sized.sort_by(|&a, &b| away(a).total_cmp(&away(b)).then_with(|| format!("{:?}", lamps[a]).cmp(&format!("{:?}", lamps[b]))));
+        let mut spread = [1usize; MAX_LIGHTS];
+        for i in sized {
+            if left >= AREA_POINTS - 1 {
+                spread[i] = AREA_POINTS;
+                left -= AREA_POINTS - 1;
+            }
+        }
         let mut plan = Plan { size, layers: 0, lamps: [LampShadow::default(); MAX_LIGHTS], views: Vec::new() };
         for (i, l) in lamps.iter().enumerate().take(MAX_LIGHTS) {
             if !l.shadow {
@@ -475,7 +533,10 @@ impl Plan {
                     if seen_corners.is_empty() {
                         continue;
                     }
-                    plan.lamps[i] = plan.single(&camera, l, &seen_corners);
+                    if plan.layers + spread[i] > MAX_LAYERS {
+                        continue;
+                    }
+                    plan.lamps[i] = plan.single(&camera, l, &seen_corners, spread[i]);
                 }
                 LightShape::Sphere | LightShape::Cylinder => {
                     if !points.contains(&i) || plan.layers + 1 > MAX_LAYERS {
@@ -484,7 +545,10 @@ impl Plan {
                     if seen_corners.is_empty() {
                         continue;
                     }
-                    plan.lamps[i] = plan.cube(&camera, l, &seen_corners);
+                    if plan.layers + spread[i] > MAX_LAYERS {
+                        continue;
+                    }
+                    plan.lamps[i] = plan.cube(&camera, l, &seen_corners, spread[i]);
                 }
                 LightShape::Dome => {}
             }
@@ -535,12 +599,12 @@ impl Plan {
             m[13] = -cy / extent;
             m[14] = 2.0 * ztop / depth - 1.0;
             m[15] = 1.0;
-            let view = camera.view(m, self.layers, [0, 0, self.size], false, 0.0, depth as f32, texel as f32, axes);
+            let view = camera.view(m, self.layers, [0, 0, self.size], false, 0.0, depth as f32, texel as f32, axes, [0.0; 3]);
             self.views.push(view);
             self.layers += 1;
         }
         let a = (l.angle.abs() as f64).to_radians().min(std::f64::consts::FRAC_PI_2 * 0.99);
-        LampShadow { kind: KIND_CASCADES, first, softness: a.tan() as f32, bounds: bounds.map(|v| v as f32) }
+        LampShadow { kind: KIND_CASCADES, first, softness: a.tan() as f32, points: 1, bounds: bounds.map(|v| v as f32) }
     }
 
     /// A perspective view from `at` down `forward`, its half-angle's tan
@@ -574,7 +638,7 @@ impl Plan {
         m[14] = -dot64(at, b) * a + k;
         m[15] = dot64(at, b);
         let texel = 2.0 * tan / rect[2] as f64;
-        camera.view(m, self.layers, rect, true, n as f32, f as f32, texel as f32, [r, u, b])
+        camera.view(m, self.layers, rect, true, n as f32, f as f32, texel as f32, [r, u, b], camera.point(at))
     }
 
     /// The near and far planes of a local light at `at` for the seen
@@ -584,9 +648,19 @@ impl Plan {
         (far * 1e-3, far)
     }
 
-    /// A rect or disk light's map, in the next layer.
-    fn single(&mut self, camera: &Camera, l: &SceneLight, seen: &[[f64; 3]]) -> LampShadow {
-        let at = d3(l.position);
+    /// A rect or disk light's maps, one from each of its `points`
+    /// ([`casting_points`]) in the next layers.
+    fn single(&mut self, camera: &Camera, l: &SceneLight, seen: &[[f64; 3]], points: usize) -> LampShadow {
+        let first = self.views.len();
+        for at in casting_points(l, points) {
+            self.single_from(camera, l, seen, at);
+        }
+        let width = if l.shape == LightShape::Rect { (l.width * l.height).abs().sqrt() } else { 2.0 * l.radius };
+        LampShadow { kind: KIND_SINGLE, first, softness: width / points_across(points), points, bounds: [0.0; CASCADES + 1] }
+    }
+
+    /// One map of a rect or disk light, from `at`, in the next layer.
+    fn single_from(&mut self, camera: &Camera, l: &SceneLight, seen: &[[f64; 3]], at: [f64; 3]) {
         let forward = normalize64(d3(l.facing));
         // As wide as the seen corners need; one beside or behind the light
         // takes it to the widest.
@@ -601,18 +675,30 @@ impl Plan {
         let tan = half.min(MAX_HALF_ANGLE.to_radians()).tan() * side / (side - 2.0 * GUARD as f64);
         let (near, far) = Plan::reach(at, seen);
         let up = if forward[1].abs() < 0.99 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
-        let first = self.views.len();
         let view = self.perspective(camera, at, forward, up, tan, near, far, [0, 0, self.size]);
         self.views.push(view);
         self.layers += 1;
-        let width = if l.shape == LightShape::Rect { (l.width * l.height).abs().sqrt() } else { 2.0 * l.radius };
-        LampShadow { kind: KIND_SINGLE, first, softness: width, bounds: [0.0; CASCADES + 1] }
     }
 
     /// A point light's six faces (+X, -X, +Y, -Y, +Z, -Z), three by two in
-    /// the next layer.
-    fn cube(&mut self, camera: &Camera, l: &SceneLight, seen: &[[f64; 3]]) -> LampShadow {
-        let at = d3(l.position);
+    /// the next layer, from each of its `points` ([`casting_points`]).
+    fn cube(&mut self, camera: &Camera, l: &SceneLight, seen: &[[f64; 3]], points: usize) -> LampShadow {
+        let first = self.views.len();
+        for at in casting_points(l, points) {
+            self.cube_from(camera, seen, at);
+        }
+        // A treatAsPoint light is a point, as in Karma: hard. A cylinder's
+        // points are along its length, so each keeps its whole width.
+        let softness = match l.shape {
+            LightShape::Sphere if l.point => 0.0,
+            LightShape::Sphere => 2.0 * l.radius / points_across(points),
+            _ => 2.0 * l.radius,
+        };
+        LampShadow { kind: KIND_CUBE, first, softness, points, bounds: [0.0; CASCADES + 1] }
+    }
+
+    /// One cube of six faces from `at`, in the next layer.
+    fn cube_from(&mut self, camera: &Camera, seen: &[[f64; 3]], at: [f64; 3]) {
         let tile = self.size / 3;
         let side = tile as f64;
         let tan = side / (side - 2.0 * GUARD as f64);
@@ -625,14 +711,70 @@ impl Plan {
             ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
             ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
         ];
-        let first = self.views.len();
         for (f, (forward, up)) in faces.iter().enumerate() {
             let rect = [(f % 3) * tile, (f / 3) * tile, tile];
             let view = self.perspective(camera, at, *forward, *up, tan, near, far, rect);
             self.views.push(view);
         }
         self.layers += 1;
-        LampShadow { kind: KIND_CUBE, first, softness: 2.0 * l.radius, bounds: [0.0; CASCADES + 1] }
+    }
+}
+
+/// Whether light `l` has a size to cast from several points over: a rect,
+/// disk, sphere (not treatAsPoint) or cylinder of some size.
+fn has_size(l: &SceneLight) -> bool {
+    match l.shape {
+        LightShape::Rect => l.width.abs() * l.height.abs() > 0.0,
+        LightShape::Disk => l.radius > 0.0,
+        LightShape::Sphere => !l.point && l.radius > 0.0,
+        LightShape::Cylinder => l.length.abs() > 0.0,
+        _ => false,
+    }
+}
+
+/// How many of `points` there are across a light: its softness's divisor.
+fn points_across(points: usize) -> f32 {
+    if points > 1 {
+        2.0
+    } else {
+        1.0
+    }
+}
+
+/// The world points light `l` casts its shadow from: its centre alone, or
+/// ([`AREA_POINTS`]) a rect's or disk's quarters' centres, a cylinder's
+/// along its length (its quarters' centres), a sphere's tetrahedron at
+/// 0.6 of its radius (a quarter disk's centroid is 0.6 of the radius from
+/// its centre).
+pub(crate) fn casting_points(l: &SceneLight, points: usize) -> Vec<[f64; 3]> {
+    let at = d3(l.position);
+    if points <= 1 {
+        return vec![at];
+    }
+    let z = scale64(normalize64(d3(l.facing)), -1.0);
+    let x = normalize64(d3(l.axis));
+    let y = cross64(z, x);
+    let on = |a: f64, b: f64| add64(at, add64(scale64(x, a), scale64(y, b)));
+    match l.shape {
+        LightShape::Rect => {
+            let (a, b) = (0.25 * l.width.abs() as f64, 0.25 * l.height.abs() as f64);
+            vec![on(a, b), on(-a, b), on(-a, -b), on(a, -b)]
+        }
+        LightShape::Disk => {
+            let a = 0.6 * l.radius as f64 / std::f64::consts::SQRT_2;
+            vec![on(a, a), on(-a, a), on(-a, -a), on(a, -a)]
+        }
+        LightShape::Cylinder => {
+            let h = 0.5 * l.length.abs() as f64;
+            [-0.75, -0.25, 0.25, 0.75].iter().map(|&t| on(t * h, 0.0)).collect()
+        }
+        _ => {
+            let r = 0.6 * l.radius as f64 / 3f64.sqrt();
+            [[1.0, 1.0, 1.0], [1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, -1.0, 1.0]]
+                .iter()
+                .map(|d: &[f64; 3]| add64(at, scale64(*d, r)))
+                .collect()
+        }
     }
 }
 
@@ -996,23 +1138,62 @@ impl Lookup<'_> {
                 }
                 v
             }
-            KIND_SINGLE => self.sample(&self.plan.views[s.first], p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot),
-            KIND_CUBE => {
-                // The face the point is most in front of.
-                let views = &self.plan.views[s.first..s.first + 6];
-                let mut best = 0;
-                let mut most = f32::NEG_INFINITY;
-                for (f, v) in views.iter().enumerate() {
-                    let c = v.clip(p);
-                    if c[3] > most {
-                        most = c[3];
-                        best = f;
+            KIND_SINGLE | KIND_CUBE => {
+                let stride = if s.kind == KIND_CUBE { 6 } else { 1 };
+                let view = |j: usize| {
+                    let views = &self.plan.views[s.first + j * stride..s.first + (j + 1) * stride];
+                    if stride == 1 {
+                        &views[0]
+                    } else {
+                        Self::facing(views, p)
                     }
+                };
+                if s.points <= 1 {
+                    return self.sample(view(0), p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot);
                 }
-                self.sample(&views[best], p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot)
+                // Each point's visibility, weighted by the light it gives.
+                let (mut sum, mut total) = (0.0f32, 0.0f32);
+                for j in 0..s.points {
+                    let v = view(j);
+                    let d = math::sub(v.eye, p);
+                    let dd = math::dot(d, d);
+                    if dd <= 0.0 {
+                        continue;
+                    }
+                    let lj = math::scale(d, 1.0 / dd.sqrt());
+                    let mut w = math::dot(n, lj).max(0.0) / dd;
+                    if stride == 1 {
+                        w *= math::dot(v.axes[2], lj).max(0.0);
+                    }
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let slope = 1.0 / math::dot(n, lj).clamp(MIN_NL, 1.0);
+                    sum += w * self.sample(v, p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot);
+                    total += w;
+                }
+                if total > 0.0 {
+                    sum / total
+                } else {
+                    1.0
+                }
             }
             _ => 1.0,
         }
+    }
+
+    /// The face of a cube the point is most in front of.
+    fn facing(views: &[View], p: Vec3) -> &View {
+        let mut best = 0;
+        let mut most = f32::NEG_INFINITY;
+        for (f, v) in views.iter().enumerate() {
+            let c = v.clip(p);
+            if c[3] > most {
+                most = c[3];
+                best = f;
+            }
+        }
+        &views[best]
     }
 
     /// [`Lookup::visibility`] of a distant lamp through cascade `c` alone.
@@ -1127,15 +1308,15 @@ const _: () = assert!(CASCADES + 1 == 4);
 
 /// A view's share of [`gpu_data`], in vec4s (`post.wgsl`'s `ShadowView`):
 /// camera to clip (4), its viewport (left, top, side, layer), near, far,
-/// texel and 1 for perspective (1), and its axes (3).
+/// texel and 1 for perspective (1), its axes (3) and its eye (1).
 #[cfg(feature = "gpu")]
-pub(crate) const GPU_VIEW: usize = 9;
+pub(crate) const GPU_VIEW: usize = 10;
 
 /// What `post.wgsl` looks shadows up with (its `Shadows`, vec4 by vec4): a
 /// head (map size, 1 = on, cascades, noise side), the constants (normal
 /// offset, least N.L, filter radius, cascade blend; PCSS's least and
-/// greatest radius; the depth biases), each lamp's kind, first view and
-/// softness and its cascade boundaries, the Poisson disc and the blocker
+/// greatest radius; the depth biases), each lamp's kind, first view,
+/// softness and points and its cascade boundaries, the Poisson disc and the blocker
 /// search (two taps a vec4), the blue noise (four values a vec4) and the
 /// views ([`GPU_VIEW`] each, at least one). Every number the GPU uses comes
 /// from here, so the two lookups cannot drift apart.
@@ -1149,7 +1330,7 @@ pub(crate) fn gpu_data(plan: Option<&Plan>) -> Vec<[f32; 4]> {
     ];
     for i in 0..MAX_LIGHTS {
         let s = plan.map_or(LampShadow::default(), |p| p.lamps[i]);
-        out.push([s.kind as f32, s.first as f32, s.softness, 0.0]);
+        out.push([s.kind as f32, s.first as f32, s.softness, s.points as f32]);
         out.push(s.bounds);
     }
     out.extend(POISSON.chunks(2).map(|t| [t[0][0], t[0][1], t[1][0], t[1][1]]));
@@ -1161,6 +1342,7 @@ pub(crate) fn gpu_data(plan: Option<&Plan>) -> Vec<[f32; 4]> {
         out.push([v.rect[0] as f32, v.rect[1] as f32, v.rect[2] as f32, v.layer as f32]);
         out.push([v.near, v.far, v.texel, v.perspective as u32 as f32]);
         out.extend(v.axes.map(|a| [a[0], a[1], a[2], 0.0]));
+        out.push([v.eye[0], v.eye[1], v.eye[2], 0.0]);
     }
     if views.is_empty() {
         out.extend([[0.0; 4]; GPU_VIEW]);

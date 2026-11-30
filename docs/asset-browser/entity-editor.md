@@ -3,8 +3,8 @@
 The **Entity Editor** shows a project's assets and shots as two
 spreadsheets, an **Assets** tab and a **Shots** tab, one row per entity,
 and their [Multis](multis-and-roots.md#multis) on a third, **Multis** tab.
-Add assets and shots, change frame ranges, rolls, fps, Animatable and
-Roots, choose which assets each shot imports, set up Multis, rename and
+Add assets and shots, change frame ranges, rolls, fps, Animatable, an
+asset's departments and Roots, choose which assets each shot imports, set up Multis, rename and
 retire, then **Apply**. The [Database Editor](config-editor.md) can change the same data
 one raw property at a time; this is the friendly way. Source:
 [`entity_editor.py`](../../python/tumblepipe/asset_browser/entity_editor.py)
@@ -52,6 +52,7 @@ name, and the title, gain a `*` while there are edits not applied.
 | **FPS** | both | `fps`. Whole numbers are kept whole; `23.976` is fine. |
 | **Render** | Shots | Which render settings the shot (or, on its row, the sequence) sets itself, a word each: `res, samples, dof`. Empty: it inherits them all. Bold when it sets any, tinted while a change waits for Apply; the tooltip lists each with its value. Not typed into: select the row and change them in [Render settings](#render-settings). |
 | **Animatable** | Assets | `animatable`, as a tick box. Typing `yes` or `no` works too. A shot's copies of an animatable asset, or of one with a rig published, are plain references rather than USD instances, so each copy can carry its own animation. An unticked asset with a rig reads **No, rigged**: its copies already animate, and ticking it also makes its own exports write every frame instead of the first. Copy leaves the note out. The import nodes stamp the answer (ticked, or a rig published) on the asset's prims as `animatable`, which Import Rigs' **Add Rigs from Scene** (formerly **Discover**) reads ([`th::import_rigs`](../nodes/assets.md#thimport_rigs-sop)); a change shows up on a prim when its import node imports again. |
+| **Departments** | Assets | The departments the asset uses (`departments`): `model, lookdev`, or `all` for the project's whole asset pool, including departments added to it later. Grey when it comes from the category; the tooltip names where from and what it leaves out. Double-click to tick them; see [An asset's departments](#an-assets-departments). |
 | **Root** | Shots | The shot's [Root](multis-and-roots.md), picked from a dropdown. **Inherit** puts it back to the sequence's, set on the [sequence's row](#sequence-and-category-rows). |
 | **Multis** | both | The Multis the entity belongs to. Double-click to change them; see [Multis](#multis). |
 | **Layers** | Shots | The shot's render layers, bottom to top: `characters: /CHAR/*; fx: /FX/*`. Double-click to edit them; see [Render layers](#render-layers). |
@@ -134,8 +135,8 @@ unless the shot sets its own:
   waits for Apply); a shot overrides it by getting its own Root in its own
   **Assets** cell, and **Inherit** in its **Root** cell (or Delete) puts it
   back to the sequence's.
-- A frame range, rolls or fps set there works the same way, as does
-  **Animatable** on a category row.
+- A frame range, rolls or fps set there works the same way, as do
+  **Animatable** and **Departments** on a category row.
 
 Typing, Delete, Copy, Revert, Undo and Apply work on a sequence row as on
 a shot's; its **Status** says *Changed* while it has edits, or why a value
@@ -301,6 +302,38 @@ one shot.
 
 Apply writes the list, in pool order, to the shot's own
 `disabled_departments` ([Configuration](../configuration.md#departments-turned-off-on-a-shot)).
+
+## An asset's departments
+
+A set needs no rig and no blendshapes. Double-click its category's
+**Departments** cell (or the asset's own) for **Departments of `<name>`**:
+one tick box per department of the asset pool, ticked while it is used.
+Untick the ones it does not need and press OK, then Apply.
+
+- **On a category's row** the ticks are what its assets use, unless an
+  asset chooses its own. The assets show them grey, and their tooltip says
+  *"inherited from category SET"* and which departments it leaves out.
+- **On an asset** OK sets the asset's own choice, which wins over its
+  category's. **On a selection** it sets the same ticks on every selected
+  asset (or every selected category).
+- **Inherit** drops the asset's own choice, so it follows its category
+  again. Undo, Revert and Delete work as on any other value.
+- **Use all** ticks every department: the whole pool, `all`, including
+  departments added to it later. On an asset whose category leaves some
+  out, that is the asset's own choice and stays until Inherit.
+- Ticking what the asset already inherits changes nothing, so it keeps
+  following its category.
+- The cell takes typed or pasted names too: `model, lookdev`, or `all`. A
+  name the asset pool does not have is refused.
+
+Unticking a department only takes it out of the asset's menus and task
+lists. Any workfile or export it already has stays on disk, keeps
+rendering and keeps showing in the browser, flagged. Apply writes the
+list, in pool order, to the asset's or category's own `departments`; `all`
+is stored as `[]`, and Inherit removes the asset's own key
+([Configuration](../configuration.md#per-entity-assignment)). The card's
+right-click **Departments…** in the browser edits the same list, the same
+way.
 
 ## Render settings
 

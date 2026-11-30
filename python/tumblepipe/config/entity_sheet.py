@@ -66,7 +66,9 @@ from tumblepipe.config.channels import (
     prim_pattern_problem, read_channel_names, read_channel_prims,
 )
 from tumblepipe.config.department_off import DISABLED_DEPARTMENTS
-from tumblepipe.config.department import list_departments_in
+from tumblepipe.config.department import (
+    departments_value, list_departments_in, same_departments,
+)
 from tumblepipe.config import render_config as rc
 from tumblepipe.config.shot_batch import (
     ASSETS_URI, SHOTS_URI, name_problem, same_but_case,
@@ -98,6 +100,13 @@ LAYERS = 'layers'
 #: names in pool order (``config.department_off``). Empty or unset: every
 #: department of the pool applies.
 DEPARTMENTS_OFF = DISABLED_DEPARTMENTS
+#: Assets only: the departments an asset (or a category, for its assets)
+#: uses (#121), the ``departments`` assignment ``config.department``
+#: resolves. ``[]`` (or nothing stored anywhere) is the asset pool, whole;
+#: a list scopes it, in pool order. Inherit drops the asset's own list, so
+#: it follows its category again; ``[]`` set on an asset is the whole pool
+#: even where its category scopes it.
+DEPARTMENTS = 'departments'
 #: Shots only: the render settings a shot's root layer applies (#70), each a
 #: key of the ``render`` object addressed as a dotted field
 #: (``config.render_config``). Inherited key by key, as the store merges
@@ -127,6 +136,7 @@ _LABELS = {
     ROLL_START: 'Pre-roll', ROLL_END: 'Post-roll', FPS: 'FPS', ROOT: 'Root',
     ANIMATABLE: 'Animatable', ASSETS: 'Assets', MULTIS: 'Multis',
     LAYERS: 'Layers', DEPARTMENTS_OFF: 'Departments off', RENDER_PINS: 'Render',
+    DEPARTMENTS: 'Departments',
     **rc.LABELS,
 }
 
@@ -187,7 +197,7 @@ SHOTS_KIND = Kind(
     'all shots', ASSETS_URI, 'an asset category', layered=True,
 )
 ASSETS_KIND = Kind(
-    'assets', ASSETS_URI, 'category', 'asset', (*_TIMING, ANIMATABLE),
+    'assets', ASSETS_URI, 'category', 'asset', (*_TIMING, ANIMATABLE, DEPARTMENTS),
     'all assets', SHOTS_URI, 'a sequence',
 )
 KINDS = (ASSETS_KIND, SHOTS_KIND)
@@ -465,22 +475,38 @@ _NONE_WORDS = frozenset({'none', '-', 'all on'})
 _SEPARATORS = re.compile(r'[\s,;]+')
 
 
-def _departments_off(value) -> list[str]:
-    """A Departments off value as the sheet holds it and the database
-    stores it: a list of names, duplicates dropped. Takes a list, a tuple,
-    or typed text (names split on commas or spaces; ``none`` is none)."""
+def _department_names(value, label: str, empty_words: frozenset) -> list[str]:
+    """Department names as a list, duplicates dropped, from a list, a tuple
+    or typed text (names split on commas or spaces); one of
+    ``empty_words`` typed is the empty list."""
     if value is None:
         return []
     if isinstance(value, str):
         text = value.strip()
-        if text.casefold() in _NONE_WORDS:
+        if text.casefold() in empty_words:
             return []
         names = [part for part in _SEPARATORS.split(text) if part]
     elif isinstance(value, (list, tuple)):
         names = [str(part).strip() for part in value if str(part).strip()]
     else:
-        raise ValueError(f'Departments off takes department names, not "{value}"')
+        raise ValueError(f'{label} takes department names, not "{value}"')
     return list(dict.fromkeys(names))
+
+
+def _departments_off(value) -> list[str]:
+    """A Departments off value as the sheet holds it and the database
+    stores it: a list of names, duplicates dropped. Takes a list, a tuple,
+    or typed text (names split on commas or spaces; ``none`` is none)."""
+    return _department_names(value, 'Departments off', _NONE_WORDS)
+
+
+_ALL_WORDS = frozenset({'all', '*', 'every', 'everything'})
+
+
+def _departments(value) -> list[str]:
+    """A Departments value as typed or ticked: the names, or ``[]`` (the
+    whole pool) for ``all``."""
+    return _department_names(value, 'Departments', _ALL_WORDS)
 
 
 def parse_value(name: str, value) -> object:
@@ -495,6 +521,8 @@ def parse_value(name: str, value) -> object:
         return value if isinstance(value, Layers) else Layers.parse(value)
     if name == DEPARTMENTS_OFF:
         return _departments_off(value)
+    if name == DEPARTMENTS:
+        return _departments(value)
     if name in RENDER_FIELDS:
         return rc.parse(name, value)
     if name == ROOT:
@@ -536,6 +564,13 @@ def format_value(name: str, value) -> str:
     reads back through :func:`parse_value` as the same value. A float is
     written in full: ``f'{v:g}'`` cut 29.97002997 to 29.97, so copying an
     fps from one row to another changed it."""
+    if name == DEPARTMENTS:
+        # Nothing stored anywhere, or [], is the whole pool.
+        if not value:
+            return 'all'
+        if not isinstance(value, (list, tuple)):
+            return str(value)
+        return ', '.join(_departments(value))
     if value is None:
         return ''
     if name == LAYERS:
@@ -2744,7 +2779,31 @@ class Sheet:
             return Layers.parse(value, current if isinstance(current, Layers) else None)
         if name == DEPARTMENTS_OFF:
             return self._departments_off(parse_value(name, value), current)
+        if name == DEPARTMENTS:
+            return self._departments(parse_value(name, value), current)
         return parse_value(name, value)
+
+    def _departments(self, names: list[str], current) -> object:
+        """Departments as stored (#121): ``[]`` when every department of the
+        pool is named, else the named ones in pool order. A name the pool
+        lacks is refused, unless the cell already held it (kept as stored).
+
+        Naming what the cell already holds, in any order and ``all`` for
+        an empty list, is ``current`` itself: no change, and no copy of an
+        inherited list pinned on the asset."""
+        pool = self.base.pool
+        held = tuple(current) if isinstance(current, (list, tuple)) else ()
+        unknown = [n for n in names if n not in pool and n not in held]
+        if unknown:
+            raise ValueError(
+                f'Not {"a department" if len(unknown) == 1 else "departments"} '
+                f'of the {self.kind.key} pool: {", ".join(unknown)}'
+                + (f' (the pool: {", ".join(pool)})' if pool else '')
+            )
+        value = departments_value(pool, names, held)
+        if same_departments(pool, value, current if isinstance(current, (list, tuple)) else None):
+            return current
+        return value
 
     def _departments_off(self, names: list[str], current) -> list[str] | None:
         """Departments off in pool order. A name the pool lacks is refused,
@@ -3139,7 +3198,7 @@ def _scenes(uri: str) -> Uri:
 
 def _stored(name: str, value) -> object:
     """A sheet value as the database stores it: Departments off as a list."""
-    if name == DEPARTMENTS_OFF and isinstance(value, tuple):
+    if name in (DEPARTMENTS_OFF, DEPARTMENTS) and isinstance(value, tuple):
         return list(value)
     return value
 

@@ -73,14 +73,14 @@ from tumbletrove.asset_browser.core.theme import (
     TEXT_PRIMARY, WARNING, scaled,
 )
 from .entity_editor_widgets import INHERIT, STATUS, StayOpenMenu, _AMBER, _BOLD, _BUTTON_ADD_STYLE, _BUTTON_DANGER_STYLE, _Delegate, _GREEN, _HINT_STYLE, _INHERITED, _NEW, _OVERRIDE, _PENDING, _RED, _STRUCK, _Table, _brush, _button, _font, _hint, _plural, _plurals, _side_panel, root_label
-from .entity_editor_dialogs import AddAssetsDialog, AddShotsDialog, DepartmentsOffDialog, LayersDialog, MultiMembershipDialog, NewGroupDialog, NewMultiDialog, NewRootDialog, RootAssetsDialog
+from .entity_editor_dialogs import AddAssetsDialog, AddShotsDialog, DepartmentsDialog, DepartmentsOffDialog, LayersDialog, MultiMembershipDialog, NewGroupDialog, NewMultiDialog, NewRootDialog, RootAssetsDialog
 from .entity_editor_render import _RenderSettings
 from .entity_editor_multis import MultiPane
 _TIMING = (es.FRAME_START, es.FRAME_END, es.LENGTH, es.ROLL_START, es.ROLL_END, es.FPS)
 # Status sits beside the name it is about; the last column takes the spare
 # width.
 COLUMNS = {
-    'assets': (es.GROUP, es.NAME, STATUS, *_TIMING, es.ANIMATABLE, es.MULTIS),
+    'assets': (es.GROUP, es.NAME, STATUS, *_TIMING, es.ANIMATABLE, es.DEPARTMENTS, es.MULTIS),
     'shots': (
         es.GROUP, es.NAME, STATUS, *_TIMING, es.RENDER_PINS, es.ROOT, es.MULTIS, es.LAYERS,
         es.DEPARTMENTS_OFF, es.ASSETS,
@@ -91,6 +91,7 @@ _WIDTHS = {
     es.FRAME_END: 64, es.LENGTH: 64, es.ROLL_START: 70, es.ROLL_END: 70,
     es.FPS: 56, es.ANIMATABLE: 90, es.ROOT: 120, es.MULTIS: 150, es.ASSETS: 220,
     es.LAYERS: 200, es.DEPARTMENTS_OFF: 130, es.RENDER_PINS: 90,
+    es.DEPARTMENTS: 160,
 }
 #: Edited through a dialog, never typed or pasted into.
 _DIALOG_COLUMNS = frozenset({es.ASSETS, es.MULTIS})
@@ -152,7 +153,18 @@ _DEPARTMENTS_OFF_TIP = (
     'Empty: every department is on. Double-click to tick them; Paste takes '
     '"fx, lighting" ("none" turns every department on here).'
 )
-_COLUMN_TIPS = {es.LAYERS: _LAYERS_TIP, es.DEPARTMENTS_OFF: _DEPARTMENTS_OFF_TIP}
+_DEPARTMENTS_TIP = (
+    "The departments the asset uses (#121): 'all' is the project's whole "
+    "asset pool, including departments added to it later. A category's "
+    'choice reaches its assets unless they choose their own. Unticking a '
+    'department only hides it from menus and task lists: its workfiles and '
+    'exports stay on disk and keep rendering. Double-click to tick them; '
+    'Paste takes "model, lookdev" or "all".'
+)
+_COLUMN_TIPS = {
+    es.LAYERS: _LAYERS_TIP, es.DEPARTMENTS_OFF: _DEPARTMENTS_OFF_TIP,
+    es.DEPARTMENTS: _DEPARTMENTS_TIP,
+}
 _ITALIC = _font(italic=True)
 
 
@@ -485,6 +497,9 @@ class _SheetModel(QAbstractTableModel):
             return Qt.Checked if sheet.cell(GroupKey(group), column).value else Qt.Unchecked
         if role == Qt.ToolTipRole:
             tooltip = self._group_tooltip(group, column)
+            if column == es.DEPARTMENTS:
+                note = self._departments_note(sheet.cell(GroupKey(group), column).value)
+                tooltip = f'{tooltip}\n{note}' if note else tooltip
             extra = _COLUMN_TIPS.get(column)
             return f'{tooltip}\n\n{extra}' if extra else tooltip
         if column == STATUS:
@@ -671,7 +686,22 @@ class _SheetModel(QAbstractTableModel):
         self._pane.commit(index_of_proxy(self._pane, index), checked)
         return True
 
+    def _departments_note(self, value) -> str:
+        """The Departments cell's line on what ``value`` leaves out."""
+        pool = self.sheet.base.pool
+        if not value:
+            return f'Uses every department of the pool ({", ".join(pool) or "none yet"}).'
+        left = [name for name in pool if name not in set(value)]
+        return f'Leaves out {", ".join(left)}.' if left else ''
+
     def _tooltip(self, row: es.Row, column: str) -> str:
+        text = self._value_tooltip(row, column)
+        if column == es.DEPARTMENTS and not row.retire:
+            note = self._departments_note(self.sheet.value(row, column))
+            text = f'{text}\n{note}' if note else text
+        return text
+
+    def _value_tooltip(self, row: es.Row, column: str) -> str:
         sheet = self.sheet
         kind = sheet.kind
         if column == STATUS:
@@ -1722,6 +1752,25 @@ class _SheetPane(QWidget):
                 own=cell.state in (es.OWN, es.SET),
             )
         self._edit_cells(index, es.DEPARTMENTS_OFF, dialog)
+
+    def edit_departments(self, index) -> None:
+        """The Departments cell (#121): the asset pool with a tick per
+        department, for the selected assets or, on a category's own row,
+        the selected categories (what their assets inherit). Opens on the
+        clicked cell's value; OK sets it on every target, Inherit puts them
+        back to inheriting."""
+        sheet = self.sheet
+
+        def dialog(first: es.Target, targets: list) -> DepartmentsDialog:
+            cell = sheet.cell(first, es.DEPARTMENTS)
+            return DepartmentsDialog(
+                self, [self._target_label(t) for t in targets], tuple(cell.value or ()),
+                pool=sheet.base.pool, inherited=tuple(cell.inherited or ()),
+                inherited_from=cell.source or 'the project',
+                own=cell.state in (es.OWN, es.SET),
+                group=isinstance(first, GroupKey),
+            )
+        self._edit_cells(index, es.DEPARTMENTS, dialog)
 
     def _target_label(self, target: es.Target) -> str:
         if isinstance(target, GroupKey):

@@ -7,7 +7,7 @@
 //! (borrowed geometry), and gets back colour and depth. Everything that
 //! decides what a pixel looks like lives on this side of the C ABI.
 //!
-//! The look is Houdini's smooth-shaded viewport: a grey backdrop gradient,
+//! The look is Houdini's smooth-shaded viewport over Karma's black backdrop:
 //! display colours or the material's base colour/texture, lit by the
 //! scene's own lights ([`lights`]; lights fixed to the camera in a scene
 //! without any), with three tiers of screen-space ambient occlusion.
@@ -33,9 +33,11 @@ pub mod blur;
 mod cancel;
 pub mod composite;
 pub mod curves;
+pub mod dome;
 pub mod ffi;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod ies;
 pub mod lights;
 pub mod math;
 mod normals;

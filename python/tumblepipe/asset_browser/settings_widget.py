@@ -364,7 +364,8 @@ class PipelineSettingsWidget(QWidget):
         outer.addWidget(_small_label(
             "The departments shots and assets can use in this project. This "
             "sets up the pool; which departments a particular shot or asset "
-            "uses is chosen on its card, under Departments….",
+            "uses is chosen on its card, under Departments…, or for assets "
+            "in the Entity Editor's Departments column.",
             TEXT_DIM,
         ))
         self._pool_editor = DepartmentPoolEditor(

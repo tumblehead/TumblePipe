@@ -84,7 +84,7 @@ def context_from_options() -> Context | None:
 
     The options travel inside the hip, so they still say whose workfile a
     scene is when its path no longer does: Houdini's crash file
-    (``crash.<name>_<user>_<pid>.hiplc`` in its temp folder) is not
+    (``crash.<name>.<user>_<pid>.hiplc`` in its temp folder) is not
     versioned and has no ``context.json`` beside it. Opening such a file
     leaves the options alone (:func:`apply` of None touches nothing), so they
     name the workfile that crashed. None when ``entity`` or ``department`` is

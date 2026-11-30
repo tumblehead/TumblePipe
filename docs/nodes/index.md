@@ -77,7 +77,7 @@ under **Other**; `tests/test_catalog_nodes.py` fails until it has one.
 |---|---|---|
 | `th::create_asset_lookdev` | LOP | Lookdev department body: materials under `<asset>/mtl`, one USD variant per look |
 | `th::material_assigner` | LOP | Assign stage materials to prim patterns, seeded from the stage's materials |
-| `th::material` | LOP | One MaterialX material bound to the input's prims, written under `<geo>/mtl/`; stacks |
+| `th::material` | LOP | One MaterialX material bound to the input's prims, written under `<geo>/mtl/` or an asset's `mtl` scope; stacks |
 | `th::import_texture` | LOP | A published texture set's material, pinned to a version, under `<input prim>/mtl/<set>` |
 | `th::cop_material_library` | LOP | Material library built from `cop_material` nodes |
 | `th::lookdev_studio` | LOP | Turntable stage for look development |

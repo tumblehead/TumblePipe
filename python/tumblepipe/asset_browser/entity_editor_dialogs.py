@@ -1,5 +1,5 @@
 """The Entity Editor's dialogs: picking assets, new and edited Roots,
-Departments off, Layers, adding shots and assets, new groups, and the
+Departments and Departments off, Layers, adding shots and assets, new groups, and the
 Multis' new / membership / members dialogs."""
 
 from __future__ import annotations
@@ -387,6 +387,104 @@ class DepartmentsOffDialog(QDialog):
 
     def _on_ok(self) -> None:
         self.value = self.off()
+        self.accept()
+
+
+class DepartmentsDialog(QDialog):
+    """The Departments cell's editor (#121): the asset pool, one tick per
+    department, ticked while the asset (or the category, for its assets)
+    uses it.
+
+    Every department ticked is the whole pool, ``all``, which also takes in
+    departments added to the pool later. Unticking one only hides it from
+    menus and task lists; its workfiles and exports stay on disk. After OK,
+    ``value`` is the departments ticked, or ``inherit`` is True to put the
+    cell back to what it inherits (the asset's category, or for a
+    category, the project).
+    """
+
+    def __init__(
+        self, pane: '_SheetPane', targets: list[str], current: tuple[str, ...], *,
+        pool: tuple[str, ...], inherited: tuple[str, ...], inherited_from: str,
+        own: bool, group: bool = False,
+    ) -> None:
+        super().__init__(pane)
+        current = tuple(current or ())
+        # Names the pool no longer has are kept as they were, unseen.
+        self._kept = tuple(name for name in current if name not in pool)
+        self.value: tuple[str, ...] = current
+        self.inherit = False
+        title = targets[0] if len(targets) == 1 else f'{targets[0]} and {len(targets) - 1} more'
+        self.setWindowTitle(f'Departments of {title}')
+        layout = QVBoxLayout(self)
+        layout.addWidget(_hint(
+            ('The departments the assets of this category use, unless an '
+             'asset chooses its own. ' if group else
+             'The departments this asset uses. ')
+            + 'Unticking one only hides it from menus and task lists: any '
+            'workfile or export it already has stays on disk and keeps '
+            'rendering. Every one ticked is the whole pool, including '
+            'departments added to it later.'
+        ))
+        if len(targets) > 1:
+            layout.addWidget(_hint(f'OK sets these on {_short(targets)}.'))
+        inherited_text = ', '.join(inherited) if inherited else 'every department'
+        if not own:
+            layout.addWidget(_hint(
+                f'Inherited from {inherited_from} ({inherited_text}); '
+                'changing the ticks sets them here.'))
+        self.boxes: dict[str, QCheckBox] = {}
+        for name in pool:
+            box = QCheckBox(name)
+            box.setChecked(not current or name in current)
+            box.toggled.connect(self._update)
+            layout.addWidget(box)
+            self.boxes[name] = box
+        if not pool:
+            layout.addWidget(_hint('The project has no asset departments.'))
+        self._none = _hint('Tick at least one department.')
+        layout.addWidget(self._none)
+        buttons = QHBoxLayout()
+        self._all = _button(
+            'Use all', self._on_all,
+            tip='Tick every department: the whole pool, including departments '
+                'added to it later.')
+        buttons.addWidget(self._all)
+        self._inherit = _button(
+            'Inherit', self._on_inherit,
+            tip=f'Back to what it inherits from {inherited_from}: {inherited_text}.',
+        )
+        self._inherit.setVisible(own)
+        buttons.addWidget(self._inherit)
+        buttons.addStretch()
+        buttons.addWidget(_button('Cancel', self.reject))
+        self._ok = _button('OK', self._on_ok, primary=True)
+        self._ok.setDefault(True)
+        buttons.addWidget(self._ok)
+        layout.addLayout(buttons)
+        self._update()
+
+    def ticked(self) -> tuple[str, ...]:
+        """The departments ticked, in pool order, then any kept name."""
+        return tuple(
+            name for name, box in self.boxes.items() if box.isChecked()
+        ) + self._kept
+
+    def _update(self, *_args) -> None:
+        empty = bool(self.boxes) and not any(b.isChecked() for b in self.boxes.values())
+        self._none.setVisible(empty)
+        self._ok.setEnabled(not empty)
+
+    def _on_all(self) -> None:
+        for box in self.boxes.values():
+            box.setChecked(True)
+
+    def _on_inherit(self) -> None:
+        self.inherit = True
+        self.accept()
+
+    def _on_ok(self) -> None:
+        self.value = self.ticked()
         self.accept()
 
 

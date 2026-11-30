@@ -1610,7 +1610,7 @@ fn the_abi_alpha_switch_reaches_the_post_pass() {
         )
     };
     assert_eq!(status, TH_OK);
-    assert!(color.chunks(4).all(|p| p[3] == 1.0 && p[0] > 0.1), "the backdrop, opaque");
+    assert!(color.chunks(4).all(|p| p == [0.0, 0.0, 0.0, 1.0]), "the backdrop: black, opaque");
 }
 
 // Picking ids (th_render_scene): what the viewport selects by.
@@ -3019,7 +3019,88 @@ fn abi_light(kind: u32, intensity: f32, at: Vec3, facing: Vec3) -> ThLight {
         height: 1.0,
         length: 1.0,
         no_shadow: 0,
+        diffuse: 1.0,
+        specular: 1.0,
+        cone_angle: 90.0,
+        cone_softness: 0.0,
+        focus: 0.0,
+        focus_tint: [0.0; 3],
+        ies_file: std::ptr::null(),
+        ies_angle_scale: 0.0,
+        ies_normalize: 0,
+        dome: std::ptr::null(),
     }
+}
+
+/// Through the ABI: a light's IES file shapes it (its cone dropped, as
+/// Karma does), a file that cannot be read leaves it as authored (its cone
+/// kept), and a distant or dome light takes none.
+#[test]
+fn an_ies_file_shapes_a_light_through_the_abi() {
+    use crate::ffi::scene_lights;
+    let dir = std::env::temp_dir().join(format!("th_ies_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cos.ies");
+    let v: Vec<String> = (0..37).map(|i| format!("{}", i * 5)).collect();
+    let cd: Vec<String> = (0..37).map(|i| format!("{}", 50.0 * (1.0 + (i as f64 * 5.0).to_radians().cos()))).collect();
+    std::fs::write(&path, format!("IESNA:LM-63-2002\nTILT=NONE\n1 -1 1 37 1 1 2 0 0 0\n1 1 0\n{}\n0\n{}\n", v.join(" "), cd.join(" ")))
+        .unwrap();
+    let file = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let missing = std::ffi::CString::new(dir.join("missing.ies").to_string_lossy().as_bytes()).unwrap();
+    let with = |kind: u32, f: &std::ffi::CString| ThLight {
+        cone_angle: 30.0,
+        ies_file: f.as_ptr(),
+        ies_angle_scale: 2.0,
+        ..abi_light(kind, 1.0, [0.0, 2.0, 0.0], [0.0, -1.0, 0.0])
+    };
+    let lights = [with(1, &file), with(1, &missing), with(0, &file), with(5, &file)];
+    let mut f = abi_frame(4, 4, 1);
+    f.lights = lights.as_ptr();
+    f.light_count = lights.len() as u32;
+    // SAFETY: `lights` and the paths outlive the call.
+    let scene = unsafe { scene_lights(&f) };
+    let got = scene.as_slice();
+    let sphere = got.iter().find(|l| l.ies.is_some()).expect("the sphere with a profile");
+    assert_eq!(sphere.ies.unwrap().scale, 2.0);
+    assert_eq!(sphere.shaping.cone, crate::lights::Shaping::NONE.cone);
+    assert!((crate::ies::sample(sphere.ies.unwrap().table, 0.0, 0.0) - 100.0).abs() < 1e-3);
+    assert_eq!(got.iter().filter(|l| l.ies.is_some()).count(), 1);
+    let kept = got.iter().find(|l| l.shape == crate::lights::LightShape::Sphere && l.ies.is_none()).expect("the sphere without");
+    assert_eq!(kept.shaping.cone[0], 30f32.to_radians().cos());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Through the ABI: a dome's texture (th_dome_create) lights it by its map
+/// and every other kind ignores one; a null texture is an even dome; bad
+/// input makes none.
+#[test]
+fn a_dome_texture_lights_through_the_abi() {
+    use crate::ffi::{scene_lights, th_dome_create};
+    let pixels = crate::dome::tests::map(32, 16, |d| if d[1] > 0.0 { [2.0, 1.0, 0.5] } else { [0.0; 3] });
+    // SAFETY: 32 x 16 rgba floats.
+    let dome = unsafe { th_dome_create(pixels.as_ptr().cast(), 32, 16) };
+    assert!(!dome.is_null());
+    // SAFETY: a null pointer and an empty image are refused.
+    assert!(unsafe { th_dome_create(std::ptr::null(), 32, 16) }.is_null());
+    // SAFETY: as above.
+    assert!(unsafe { th_dome_create(pixels.as_ptr().cast(), 0, 16) }.is_null());
+    let with = |kind: u32, d: *const crate::dome::Dome| ThLight { dome: d, ..abi_light(kind, 1.0, [0.0, 2.0, 0.0], [0.0, -1.0, 0.0]) };
+    let lights = [with(5, dome), with(1, dome), with(5, std::ptr::null())];
+    let mut f = abi_frame(4, 4, 1);
+    f.lights = lights.as_ptr();
+    f.light_count = lights.len() as u32;
+    // SAFETY: `lights` and the dome outlive the call.
+    let scene = unsafe { scene_lights(&f) };
+    let got = scene.as_slice();
+    let textured: Vec<_> = got.iter().filter(|l| l.dome.is_some()).collect();
+    assert_eq!(textured.len(), 1);
+    assert_eq!(textured[0].shape, crate::lights::LightShape::Dome);
+    // The bright upper half lights a surface facing up fully, one facing
+    // down not at all.
+    let map = textured[0].dome.unwrap();
+    assert!((map.at([0.0, 1.0, 0.0])[0] - 2.0).abs() < 0.05 && map.at([0.0, -1.0, 0.0])[0].abs() < 0.05);
+    assert!(got.iter().any(|l| l.shape == crate::lights::LightShape::Dome && l.dome.is_none()));
+    assert!(got.iter().filter(|l| l.shape == crate::lights::LightShape::Sphere).all(|l| l.dome.is_none()));
 }
 
 /// Through the ABI: the headlight setting is the fixed rig whatever the

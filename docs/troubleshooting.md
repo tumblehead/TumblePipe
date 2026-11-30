@@ -265,6 +265,26 @@ and save; it becomes the newest version again. From TumblePipe 1.131.0
 a save in that situation asks first and Autosave waits
 ([When a newer version was saved meanwhile](asset-browser/workfiles.md#when-a-newer-version-was-saved-meanwhile)).
 
+### Houdini crashed: getting the scene back
+
+Use **File ▸ Recover Crashed Workfile [TumblePipe]**. It lists the crash
+files Houdini saved and saves the one you pick as the next version of its
+department, in one step; Houdini also offers it when it starts after a
+crash (see [Recovering after a crash](asset-browser/workfiles.md#recovering-after-a-crash)).
+
+SideFX Labs' **File ▸ Crash Recovery [Labs] ▸ Open Crashfile [Labs]** is
+not made for versioned workfiles. It looks only for the crash file of the
+*last file in Houdini's recent-files list*, and TumblePipe saves every
+version under a new name (`…_v0003` after `…_v0002`) and opens workfiles
+from the Asset Browser, so that list can name another version than the one
+that crashed, and Labs says *No backup file for … was found*. When it does
+find one, it moves the crash file into the workfile folder as
+`…_v0003_recovered.hip`, a name that is no version: the Asset Browser does
+not list it, and you still need New from Current to make it a workfile.
+TumblePipe's Recover leaves the crash file where it is and saves a proper
+version. Labs' **Open Crash Directory** still works for browsing; the crash
+files are in `houdini_temp` inside the folder it opens.
+
 ### Export or Publish "did nothing"
 
 It no longer can: an action you clicked either succeeds, or tells you why it

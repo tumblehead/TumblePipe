@@ -264,7 +264,7 @@ Content-Type: text/plain
       defaultString = \"/materials/\"
       flags = 0
       start = 41.666666666666664
-      segment { length = 0 expr = chs(\"../matpathprefix\") }
+      segment { length = 0 expr = chs(\"../effective_matpathprefix\")+ifs(strmatch(\"*/\",chs(\"../effective_matpathprefix\")),\"\",\"/\") }
     }
   }
 
@@ -1273,7 +1273,7 @@ enable1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	"on"	)
 primpattern1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	[ primpattern1	"`lopinputprims('.', 0)`" ] 	)
 ispathexpression1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	"off"	)
 matspecmethod1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	"path"	)
-matspecpath1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	`chs(\"../matpathprefix\")`/`chs(\"../mat\")`	)
+matspecpath1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	`chs(\"../material_library/matpathprefix\")``chs(\"../mat\")`	)
 matspeccvex1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	""	)
 matspecvexpr1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	""	)
 parmsovermethod1	[ 0	locks=0	autoscope=0	autosel=4294967295 ]	(	"none"	)

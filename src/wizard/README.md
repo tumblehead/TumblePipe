@@ -115,6 +115,14 @@ and without this it only appeared with the first **Create Project HDA...**, so
 a fresh project's scan path named a missing folder. A failure to create it is
 logged and ignored; Houdini skips a missing scan folder anyway.
 
+On Windows it also gives the project's top folders their Explorer icons
+(`th_project_core::folder_icons`, #124): a `desktop.ini` naming a system
+icon, Hidden + System, in each top folder that exists, and the System
+attribute on the folder. A `desktop.ini` without TumblePipe's marker line is
+the user's and is kept; a second run writes nothing; a failure is logged and
+the launch goes on. `tt_setup` does the same right after it scaffolds a
+project. Doing it at every launch is what reaches existing projects.
+
 When the project *is* behind it shows the pending steps, asks, and migrates
 only if the user agrees. It exists because nothing else brought migrations to
 anyone: `migrate-config` is a Scripts-panel button somebody has to notice, and

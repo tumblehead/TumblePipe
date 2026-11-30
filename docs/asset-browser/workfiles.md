@@ -311,6 +311,50 @@ EntityNotRegistered: …*. On a Multi's rows it needs a Multi's workfile open,
 so it cannot turn a shot's workfile into a Multi's (see
 [Multis and Roots](multis-and-roots.md#the-multis-workfiles)).
 
+## Recovering after a crash
+
+When Houdini crashes it saves the scene you had open as a **crash file** in
+its temp folder (`$HOUDINI_TEMP_DIR`, on Windows
+`%TEMP%\houdini_temp` unless set otherwise), named
+`crash.<workfile>.<user>_<pid>.<ext>`, for example
+`crash.SET_Forest_lookdev_v0003.remy_18244.hiplc`. TumblePipe reads the
+workfile back from that name, so you don't need to note the path Houdini
+shows as it closes.
+
+**File ▸ Recover Crashed Workfile [TumblePipe]** (also under
+**TumbleTrove ▸ TumblePipe ▸ Recover Crashed Workfile**) opens a window that
+lists the crash files of the last 30 days, newest first, one per workfile:
+the workfile, its entity and department, when Houdini crashed, and whether
+the department was saved since (*Not saved since*, or *v0004 saved after
+it*). The window opens straight away and reads the crash folder in the
+background.
+
+- **Recover as New Version** opens the crash file and saves it as the
+  **next version** of that department, the way **Save** does: a new version
+  number, with the crashed version as its predecessor and a note such as
+  *Recovered from Houdini's crash file of v0003 (crash.SET_Forest_lookdev_v0003.remy_18244.hiplc, 2026-11-30 14:32)*.
+  Double-clicking a row does the same. If you have unsaved changes, Houdini
+  asks about them first; cancelling there saves nothing. When the
+  department was saved after the crash, it asks before the recovered scene
+  becomes the newest version; the newer version stays as it is.
+- **Open As Is** opens the crash file without saving anything. Use it for
+  an untitled scene, a scene from another project, or to look before you
+  recover. **New from Current** saves it as a workfile later: the scene's
+  [context options](#context-options) still name the workfile it came from.
+- **Show in Folder** opens the crash folder with the file selected.
+
+Recover never moves, renames or deletes a crash file or a workfile. Crash
+files stay in the temp folder until you or Windows clean it up.
+
+When Houdini starts and finds a crash file from the last 7 days that holds
+work its department has not saved since, it offers to recover it (or, for
+several, to show the list). Each crash file is offered once; the list in
+the File menu shows it as long as it is there.
+
+A crash file is matched to the workfile whose folder's `context.json` names
+it, in the project this Houdini has open. One from another project, or of a
+scene that was never a workfile, is listed but can only be opened as is.
+
 ## Open in New Houdini
 
 **Open in New Houdini** on a department row launches a second Houdini (the

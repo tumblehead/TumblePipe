@@ -112,6 +112,15 @@ def _register_tumbletrove() -> None:
     _guarded("shot slate", _start_shot_slate)
     _guarded("live playblast hotkey", _bind_live_playblast_hotkey)
     _guarded("editor link", _register_editor_link)
+    _guarded("crash file notice", _notice_crash_files)
+
+
+def _notice_crash_files() -> None:
+    """Offer to recover a crash file holding unsaved work, once the scan
+    of Houdini's temp folder is done in the background (graphical
+    sessions only; ``pipe.houdini.crash_recovery``, #123)."""
+    from tumblepipe.pipe.houdini import crash_recovery
+    crash_recovery.notice_on_start()
 
 
 def _register_editor_link() -> None:
@@ -206,6 +215,7 @@ def register_package():
             package.item("Farm Manager", _open_farm_manager),
             package.item("VRAM Inspector", _open_vram_inspector),
             package.item("Sync with Multi", _sync_with_multi),
+            package.item("Recover Crashed Workfile", _recover_crashed_workfile),
         ],
         catalogs=[package.catalog("pipeline", _make_pipeline_catalog)],
     )
@@ -223,6 +233,13 @@ def _open_vram_inspector() -> None:
     """Open the VRAM Inspector (imported on click: it pulls in Qt and pxr)."""
     from tumblepipe.vram import ui
     ui.show()
+
+
+def _recover_crashed_workfile() -> None:
+    """List Houdini's crash files and recover one as its department's next
+    version (``pipe.houdini.crash_recovery``, #123)."""
+    from tumblepipe.pipe.houdini import crash_recovery
+    crash_recovery.show_dialog()
 
 
 def _sync_with_multi() -> None:

@@ -1655,7 +1655,7 @@ mod tests {
         assert!(mid[0] > 0.5 && mid[0] > 4.0 * mid[1] && mid[1] == mid[2], "{mid:?}");
         assert!(img.depth[32 * 64 + 32] < 1.0);
         let corner = img.color[2 * 64 + 2];
-        assert!((corner[0] - corner[1]).abs() < 1e-6, "backdrop is grey: {corner:?}");
+        assert_eq!(&corner[..3], &[0.0; 3], "the backdrop is black");
         assert_eq!(img.depth[2 * 64 + 2], 1.0);
     }
 

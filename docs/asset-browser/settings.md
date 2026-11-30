@@ -207,9 +207,23 @@ pool lives in its config…").
 
 The pool is per project and per context; the combo at the top switches
 between **shots**, **assets** and **render** (the post-render stages). The
-list shows the pool in **pipeline order** — later departments layer over
-earlier ones in the staged build, and everything below a department is
-downstream of it. Disabled departments are greyed and suffixed `(disabled)`.
+table shows the pool in **pipeline order**, a row per department — later
+departments layer over earlier ones in the staged build, and everything
+below a department is downstream of it. Disabled (retired) departments are
+greyed.
+
+| Column | What it is |
+|---|---|
+| **Department** | The name. It is a folder in every workfile and export path, so it is not renamed here. A department added but not applied yet is in italics. |
+| **Short** | Optional abbreviation (e.g. `mdl`) used on cards and decks. Double-click to type it. |
+| **Enabled** | Off retires the department: gone from every menu, deck and job graph; files stay on disk. |
+| **Publishable** | Exports a layer (appears in export/import department menus). |
+| **Renderable** | Composes into the render stage. Leave off for tracking/notes-style departments — the update job treats the *last* renderable shot department as the final layer to re-import. |
+| **Independent** | A publish upstream of it does not propagate into it. |
+| **Generated** | Produced by Python, not a Houdini workfile — hidden from the Houdini export menus. |
+| **Work** | Shots and assets only: how many shots or assets (and Multis) have a workfile or an export in the department, e.g. `12 shots, 1 Multi`, or `none`. Counted from the project's folders in the background, so the page opens at once; it reads `…` until the count is in, and is counted again after Apply. |
+
+The flags tick in place: click a box.
 
 ### Who can edit it
 
@@ -234,22 +248,11 @@ it. Folder permissions on `_config` are what protect it.
 
 ### Editing
 
-| Button | What it does |
+| Control | What it does |
 |---|---|
-| **Add…** | **Add Department** asks for a name and inserts it *after the selection* (at the end when nothing is selected) with Publishable on, everything else off, Enabled on. Rejects a name already in the pool and the reserved pseudo-departments (see [Departments](../configuration.md#departments)). |
-| **Remove** | Confirms (**Remove Department**): the department leaves the pool; its workfiles and exports stay on disk and entities scoped to it quietly drop it. Prefer unticking **Enabled** to retire one. |
-| **Move Up** / **Move Down** | Reorders — this is the pipeline order. |
-
-Flags for the selected department:
-
-| Field | Meaning |
-|---|---|
-| **Short label** | Optional abbreviation (e.g. `mdl`) used on cards and decks. |
-| **Enabled** | Off retires the department: gone from every menu, deck and job graph; files stay on disk. |
-| **Publishable** | Exports a layer (appears in export/import department menus). |
-| **Renderable** | Composes into the render stage. Leave off for tracking/notes-style departments — the update job treats the *last* renderable shot department as the final layer to re-import. |
-| **Independent** | A publish upstream of it does not propagate into it. |
-| **Generated** | Produced by Python, not a Houdini workfile — hidden from the Houdini export menus. |
+| **Add** field | Type one or more names — `track, notes`, separated by commas, spaces or new lines — and press **Add** (or Enter). They go in *after the selection* (at the end when nothing is selected), in the order typed, each with Publishable on, everything else off, Enabled on. A name the pool already has (case ignored: `FX` and `fx` would share a folder on Windows), a reserved pseudo-department (see [Departments](../configuration.md#departments)), a Windows device name or one with a path separator is left in the field, and the line under it says why. |
+| **Remove** | Confirms (**Remove Department**), naming the work the department has: the department leaves the pool; its workfiles and exports stay on disk and entities scoped to it quietly drop it. Prefer unticking **Enabled** to retire one. |
+| Drag a row, **Move Up** / **Move Down** | Reorders — this is the pipeline order. A row dropped on the top half of another goes before it, on the bottom half after it. |
 
 **Apply Department Changes** commits everything (adds, removals, flags,
 then the order) to the project's `departments` database and refreshes the
@@ -269,9 +272,21 @@ Why order matters is spelled out in
 Right-click a shot or asset card → **Departments…** opens **Departments —
 `<name>`**: one checkbox per department of the context's pool (generated
 departments excluded). A department that already has a workfile says so in
-its tooltip. **Use all (inherit)** ticks everything, which is stored as an
-*empty* assignment — the entity follows the pool, including departments
-added later. **Apply** needs at least one tick ("An entity needs at least
+its tooltip. A line under the hint says where the ticks come from: the
+project's whole pool ("This asset uses the project's whole assets pool"),
+the entity's own choice ("Chosen on this asset"), or the category or
+sequence it inherits them from ("Inherited from SET. Changing the ticks
+sets them on this asset itself."). **Apply** with the ticks as inherited
+stores nothing, so the entity keeps following its category or sequence.
+**Use all** ticks everything, which is stored as an *empty* assignment —
+the entity follows the whole pool, including departments added later (and,
+where its category leaves some out, no longer its category's choice: "Chosen
+on this asset: every department, including the ones its parent leaves
+out."). **Inherit**, shown when the entity has a choice of its own, drops
+it, so the entity follows its category or sequence again. This is the same
+rule as the Entity Editor's **Departments** column
+([An asset's departments](entity-editor.md#an-assets-departments)).
+**Apply** needs at least one tick ("An entity needs at least
 one department. To hide a department from every entity, retire it in the
 project's department pool instead.").
 

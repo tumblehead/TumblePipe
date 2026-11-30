@@ -702,8 +702,13 @@ Gotchas:
 - TumbleView draws materials bound to some of a mesh's faces (GeomSubsets)
   on those faces, the rest in the mesh's own material, as the viewport does.
 - TumbleView's Lit and Clay shading use the scene's own lights (distant,
-  sphere, rect, disk, cylinder and dome, as bright as Karma renders them, no
-  shadows); a scene without lights gets fixed lights that follow the camera.
+  sphere, rect, disk, cylinder and dome, as bright as Karma renders them):
+  spot cones and focus, IES profiles and dome textures (HDRIs) as in Karma,
+  big lights lighting and shadowing softly by their whole size, and
+  **Shadows** (above) from every light that casts them; a scene without
+  lights gets fixed lights that follow the camera. There is no light
+  linking, no light filters, and a dome draws no background or
+  reflections.
   **Lighting** = Headlight (the render setting `th:lighting` = `headlight`,
   or `TH_PLAYBLAST_LIGHTING`) keeps the camera lights even in a lit scene.
   See [Compositing → Playblast](../compositing.md#playblast).
@@ -715,7 +720,8 @@ Gotchas:
   the same **Lighting** and **Backface Culling** parms (its Live playblast
   uses them too), and the farm dialog's playblast has **Lighting** and
   **Culling**.
-- TumbleView always draws over its grey backdrop unless
+- TumbleView always draws over a black backdrop, as Karma does (up to
+  v1.136 it was Houdini's light-grey viewport gradient), unless
   `TH_PLAYBLAST_ALPHA=1` (or the render setting `th:alpha`) asks for a
   transparent background: alpha is then each pixel's coverage. What the
   frames hold then (premultiplied in EXR, straight in display space in PNG)

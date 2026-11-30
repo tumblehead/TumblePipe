@@ -47,7 +47,7 @@ use crate::blur::{self, LayerCamera};
 use crate::composite::{self, View};
 #[cfg(test)]
 use crate::composite::{Samples, Shading};
-use crate::lights::{Lighting, MAX_LIGHTS};
+use crate::lights::{Lighting, MAX_DOMES, MAX_LIGHTS};
 use crate::math::{self, Mat4, Vec3};
 use crate::raster::{self, Cull, Frame, Image, Mesh, Surface};
 use crate::texture::Texture;
@@ -117,22 +117,60 @@ struct Globals {
     light: [[f32; 4]; 3],
     clay: [f32; 4],
     shade: [u32; 4],
-    lamps: [[[f32; 4]; 3]; MAX_LIGHTS],
+    lamps: [[[f32; 4]; 7]; MAX_LIGHTS],
 }
 
 /// A frame's [`Lighting`] as both shaders read it: sky, ground and
 /// highlight (`Globals::light`, `PostGlobals::light`), and the lamps.
 struct Lights {
     head: [[f32; 4]; 3],
-    lamps: [[[f32; 4]; 3]; MAX_LIGHTS],
+    lamps: [[[f32; 4]; 7]; MAX_LIGHTS],
+    /// Lamp i's IES table at `i * IES_LEN` (`ies.rs`), zero for a lamp
+    /// without; empty when no lamp has one.
+    ies: Vec<f32>,
+    /// The textured domes as the shaders' `domes` buffer takes them
+    /// ([`DOMES_LEN`] vec4s: their count, then per dome its three rows into
+    /// its frame and its colour, then their maps).
+    domes: Vec<[f32; 4]>,
 }
+
+/// The `domes` buffer's length in vec4s (gpu.wgsl `dome_light`).
+const DOMES_LEN: usize = 1 + 4 * MAX_DOMES + MAX_DOMES * crate::dome::DOME_LEN;
 
 impl Lights {
     fn new(l: &Lighting) -> Lights {
-        let mut lamps = [[[0.0f32; 4]; 3]; MAX_LIGHTS];
-        for (out, lamp) in lamps.iter_mut().zip(&l.lamps[..l.count]) {
-            let (a, c, x) = (lamp.at, lamp.color, lamp.axis);
-            *out = [[a[0], a[1], a[2], lamp.kind as f32], [c[0], c[1], c[2], lamp.floor], [x[0], x[1], x[2], 0.0]];
+        let mut lamps = [[[0.0f32; 4]; 7]; MAX_LIGHTS];
+        let mut ies = Vec::new();
+        for (i, (out, lamp)) in lamps.iter_mut().zip(&l.lamps[..l.count]).enumerate() {
+            let (a, c, x, m, s) = (lamp.at, lamp.color, lamp.axis, lamp.aim, &lamp.shaping);
+            let (d, scale) = (lamp.side, lamp.ies.map_or(0.0, |p| p.scale));
+            if let Some(p) = &lamp.ies {
+                ies.resize(MAX_LIGHTS * crate::ies::IES_LEN, 0.0);
+                ies[i * crate::ies::IES_LEN..(i + 1) * crate::ies::IES_LEN].copy_from_slice(p.table);
+            }
+            *out = [
+                [a[0], a[1], a[2], lamp.kind as f32],
+                [c[0], c[1], c[2], lamp.floor],
+                [x[0], x[1], x[2], lamp.half_y],
+                [lamp.diffuse, lamp.specular, lamp.half, s.cone[1]],
+                [m[0], m[1], m[2], s.focus],
+                [s.tint[0], s.tint[1], s.tint[2], s.cone[0]],
+                [d[0], d[1], d[2], scale],
+            ];
+        }
+        let mut domes = vec![[l.dome_count as f32, 0.0, 0.0, 0.0]];
+        if l.dome_count > 0 {
+            domes.resize(DOMES_LEN, [0.0; 4]);
+            for (i, dome) in l.domes[..l.dome_count].iter().enumerate() {
+                for (r, row) in dome.to_dome.iter().enumerate() {
+                    domes[1 + 4 * i + r] = [row[0], row[1], row[2], 0.0];
+                }
+                domes[1 + 4 * i + 3] = [dome.color[0], dome.color[1], dome.color[2], 0.0];
+                let map = 1 + 4 * MAX_DOMES + i * crate::dome::DOME_LEN;
+                for (out, e) in domes[map..map + crate::dome::DOME_LEN].iter_mut().zip(dome.dome.map_or(&[][..], |d| &d.irradiance)) {
+                    *out = [e[0], e[1], e[2], 0.0];
+                }
+            }
         }
         let (s, g) = (l.sky, l.ground);
         Lights {
@@ -142,6 +180,25 @@ impl Lights {
                 [composite::SPECULAR, composite::SHININESS as f32, 0.0, 0.0],
             ],
             lamps,
+            ies,
+            domes,
+        }
+    }
+
+    /// The domes as the shaders' `domes` buffer takes them: only the count
+    /// when there are none.
+    fn dome_bytes(&self) -> &[u8] {
+        bytes(&self.domes)
+    }
+
+    /// The IES tables as the shaders' `ies` buffer takes them: never empty
+    /// (a binding needs a size), only lamp 0's slot when no lamp has one.
+    fn ies_bytes(&self) -> &[u8] {
+        static NONE: [f32; 4] = [0.0; 4];
+        if self.ies.is_empty() {
+            bytes(&NONE)
+        } else {
+            bytes(&self.ies)
         }
     }
 }
@@ -182,7 +239,7 @@ struct PostGlobals {
     clay: [f32; 4],
     backdrop: [f32; 4],
     pattern: [[u32; 4]; 4],
-    lamps: [[[f32; 4]; 3]; MAX_LIGHTS],
+    lamps: [[[f32; 4]; 7]; MAX_LIGHTS],
 }
 
 /// `post.wgsl`'s `Layer`.
@@ -244,12 +301,12 @@ pod_structs! {
     Instance { [[f32; 4]; 4], [[f32; 4]; 3], [[f32; 4]; 4] }
     Globals {
         [[f32; 4]; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4],
-        [[f32; 4]; 3], [f32; 4], [u32; 4], [[[f32; 4]; 3]; MAX_LIGHTS],
+        [[f32; 4]; 3], [f32; 4], [u32; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
     }
     MeshParams { [f32; 4], [i32; 4], [[i32; 4]; 25] }
     PostGlobals {
         [u32; 4], [u32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4],
-        [[f32; 4]; 3], [f32; 4], [f32; 4], [[u32; 4]; 4], [[[f32; 4]; 3]; MAX_LIGHTS],
+        [[f32; 4]; 3], [f32; 4], [f32; 4], [[u32; 4]; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
     }
     PostLayer { [f32; 4], [u32; 4] }
     ShadowInstance { [[f32; 4]; 4] }
@@ -631,6 +688,12 @@ struct Targets {
     #[cfg(test)]
     normal: wgpu::Texture,
     globals: wgpu::Buffer,
+    /// The lamps' IES tables (post.wgsl `ies`), written only when a lamp
+    /// has one.
+    ies: wgpu::Buffer,
+    /// The textured domes (post.wgsl `domes`): the count written every
+    /// frame, the rest when there are any.
+    domes: wgpu::Buffer,
     /// Bytes between layers in the layers' uniform buffer (the dynamic
     /// offset alignment).
     layer_stride: usize,
@@ -1062,7 +1125,31 @@ impl Gpu {
         };
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
-            entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false)],
+            entries: &[
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
+                // The lamps' IES tables (gpu.wgsl `ies`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                // The textured domes (gpu.wgsl `domes`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
         let mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh"),
@@ -1299,6 +1386,8 @@ impl Gpu {
                 texture(10),
                 texture(11),
                 storage(12, false),
+                storage(13, true),
+                storage(14, true),
             ],
         });
         // Its second: the shadow maps and what they are looked up with.
@@ -1525,6 +1614,8 @@ impl Gpu {
         let across = buffer("across", plane * 4, storage);
         let probe_count: usize = (0..3).map(|c| w.div_ceil(2 << c) * h.div_ceil(2 << c)).sum();
         let bounce = buffer("bounce", (2 * plane + probe_count) * 16, storage);
+        let ies = buffer("ies", MAX_LIGHTS * crate::ies::IES_LEN * 4, storage | wgpu::BufferUsages::COPY_DST);
+        let domes = buffer("domes", DOMES_LEN * 16, storage | wgpu::BufferUsages::COPY_DST);
         let copied = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
         let color = buffer("color", plane * 16, storage | copied);
         let depth = buffer("depth", plane * 4, storage | copied);
@@ -1578,6 +1669,8 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&accum_array) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&reveal_array) },
                 wgpu::BindGroupEntry { binding: 12, resource: whole(&bounce) },
+                wgpu::BindGroupEntry { binding: 13, resource: whole(&ies) },
+                wgpu::BindGroupEntry { binding: 14, resource: whole(&domes) },
             ],
         });
         self.targets.insert(Targets {
@@ -1595,6 +1688,8 @@ impl Gpu {
             #[cfg(test)]
             normal,
             globals,
+            ies,
+            domes,
             layer_stride,
             color,
             depth,
@@ -1781,6 +1876,16 @@ impl Gpu {
         let motion = chunk.is_some() && frame.blur.motion;
         let axis = |a: Vec3| [a[0], a[1], a[2], 0.0];
         let lights = Lights::new(&Lighting::new(&frame.lights, &frame.view_to_world));
+        let ies = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ies"),
+            contents: lights.ies_bytes(),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let domes = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("domes"),
+            contents: lights.dome_bytes(),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let clay = composite::CLAY_ALBEDO;
         // Per layer: to sample (ox, oy) pixels from each centre (y down),
         // move the picture ox left and oy up (clip y points up); a blurred
@@ -1813,7 +1918,11 @@ impl Gpu {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("globals"),
                     layout: &gpu.globals_layout,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: ies.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: domes.as_entire_binding() },
+                    ],
                 })
             })
             .collect();
@@ -2103,6 +2212,10 @@ impl Gpu {
             lamps: lights.lamps,
         };
         self.queue.write_buffer(&targets.globals, 0, bytes(&[globals]));
+        if !lights.ies.is_empty() {
+            self.queue.write_buffer(&targets.ies, 0, lights.ies_bytes());
+        }
+        self.queue.write_buffer(&targets.domes, 0, lights.dome_bytes());
 
         let groups = ((w as u32).div_ceil(GROUP), (h as u32).div_ceil(GROUP));
         // The probe gather's finest grid (a probe every 2 pixels), its three
@@ -2848,7 +2961,7 @@ mod tests {
     /// The fixed rig (none), or up to [`MAX_LIGHTS`] scene lights of every
     /// kind about the boxes, facing any way.
     fn scene_lights() -> impl Strategy<Value = crate::lights::SceneLights> {
-        use crate::lights::{LightShape, SceneLight, SceneLights};
+        use crate::lights::{LightShape, SceneLight, SceneLights, Shaping};
         let one = (
             0u32..6,
             [0.0f32..1.0, 0.0f32..1.0, 0.0f32..1.0],
@@ -2857,12 +2970,22 @@ mod tests {
             [-4.0f32..4.0, -0.5f32..4.0, -6.0f32..5.0],
             -3.2f32..3.2,
             -1.5f32..1.5,
+            (0.0f32..2.0, 0.0f32..2.0),
+            // A cone (soft: a hard edge lands a pixel either side), a focus,
+            // and an IES profile (smooth, any angle scale).
+            (
+                prop::option::of((10.0f32..170.0, 0.1f32..1.5, 0.0f32..8.0, [0.0f32..1.0, 0.0f32..1.0, 0.0f32..1.0])),
+                prop::option::weighted(
+                    0.3,
+                    (prop::collection::vec(-1.0f64..1.0, 4), prop_oneof![Just(0.0f32), 0.5f32..2.0, -2.0f32..-0.5]),
+                ),
+            ),
         );
         prop::option::of(prop::collection::vec(one, 1..=MAX_LIGHTS)).prop_map(|lights| {
             let Some(lights) = lights else { return SceneLights::NONE };
             let made: Vec<SceneLight> = lights
                 .into_iter()
-                .map(|(kind, color, intensity, normalize, at, yaw, pitch)| {
+                .map(|(kind, color, intensity, normalize, at, yaw, pitch, (diffuse, specular), (shaping, ies))| {
                     // The light's Z axis turned by yaw and pitch; it faces -Z.
                     let z = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
                     let up = if z[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
@@ -2877,7 +3000,17 @@ mod tests {
                     let shape = LightShape::from_abi(kind).unwrap();
                     // Point lights need more to show at a few units.
                     let gain = if matches!(shape, LightShape::Distant | LightShape::Dome) { 1.0 } else { 12.0 };
-                    SceneLight::placed(shape, math::scale(color, intensity * gain), normalize, false, 0.53, [0.3, 1.0, 0.8, 1.0], &m)
+                    let l =
+                        SceneLight::placed(shape, math::scale(color, intensity * gain), normalize, false, 0.53, [0.3, 1.0, 0.8, 1.0], &m);
+                    let shaping = shaping.map_or(Shaping::NONE, |(a, s, f, t)| Shaping::new(a, s, f, t));
+                    // A dome takes the IES option's coefficients as its texture.
+                    let dome = ies.as_ref().filter(|_| shape == LightShape::Dome).map(|(k, _)| crate::dome::tests::smooth_dome(k));
+                    let ies = ies.filter(|_| !matches!(shape, LightShape::Distant | LightShape::Dome)).map(|(k, scale)| {
+                        // Divided by 3: a profile's candela run to 5.
+                        let table = crate::ies::tests::smooth_profile(&k).table(false).map(|c| c / 3.0);
+                        crate::ies::Ies::new(crate::ies::intern(Box::new(table)), scale)
+                    });
+                    SceneLight { diffuse, specular, shaping, ies, dome, ..l }
                 })
                 .collect();
             SceneLights::new(&made)
@@ -3091,6 +3224,27 @@ mod tests {
             .collect())
     }
 
+    /// A camera `height` above the ground and `back` along +Z, pitched
+    /// down by `pitch` degrees, zoomed so the frame's height spans
+    /// `2 / zoom` at unit distance, its pixels square: unlike `camera`
+    /// (90 degrees, level), the probe gather's finer cascades span only a
+    /// pixel or two of a floor it sees edge-on.
+    fn pitched(pitch: f64, height: f64, back: f64, zoom: f64, w: usize, h: usize) -> (Mat4, Mat4) {
+        let (s, c) = (-pitch).to_radians().sin_cos();
+        let mut view_to_world = IDENTITY;
+        (view_to_world[5], view_to_world[6], view_to_world[9], view_to_world[10]) = (c, s, -s, c);
+        (view_to_world[13], view_to_world[14]) = (height, back);
+        // Its inverse: the rotation transposed, the translation -T R^T.
+        let mut world_to_view = IDENTITY;
+        (world_to_view[5], world_to_view[6], world_to_view[9], world_to_view[10]) = (c, -s, s, c);
+        world_to_view[13] = -(height * c + back * s);
+        world_to_view[14] = -(-height * s + back * c);
+        let (sx, sy) = (zoom * h as f64 / w as f64, zoom);
+        let (n, f) = (0.1f64, 1000.0f64);
+        let proj: Mat4 = [sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, -(f + n) / (f - n), -1.0, 0.0, 0.0, -2.0 * f * n / (f - n), 0.0];
+        (math::mul(&world_to_view, &proj), view_to_world)
+    }
+
     /// A floor under the boxes (y = -1, the instanced shadow test's).
     fn floor() -> (Vec<Vec3>, Vec<[u32; 3]>) {
         (vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]], vec![[0, 1, 2], [0, 2, 3]])
@@ -3123,6 +3277,34 @@ mod tests {
             let grey = gathered(&frame(w, h, samples), &meshes)?;
             let darkest = grey.iter().flatten().fold(1.0f32, |a, &b| a.min(b));
             prop_assert!(darkest >= 0.98, "a lone box occludes itself to {} ({}x{}, {} samples)", darkest, w, h, samples);
+        }
+
+        /// A floor alone, however edge-on the camera sees it, occludes
+        /// nothing of itself under the probe gather: a plane's hemisphere
+        /// never meets the plane. Every pixel of it is within 2% of open.
+        /// (A probe's step back into its own pixel unprojected a rounding
+        /// error off the probe and passed the tangent-plane test about half
+        /// the time: rows of false occlusion down to 0.6 on a big set's
+        /// floor seen from eye height through a 60-degree lens.)
+        #[test]
+        fn the_probe_gather_leaves_an_open_floor_open(
+            pitch in 0.0f64..45.0,
+            height in 0.3f64..5.0,
+            zoom in 1.0f64..4.0,
+            samples in prop::sample::select(vec![1usize, 4]),
+            (w, h) in (64usize..240, 48usize..180),
+        ) {
+            let p = vec![[-200.0, 0.0, 200.0], [200.0, 0.0, 200.0], [200.0, 0.0, -200.0], [-200.0, 0.0, -200.0]];
+            let t = vec![[0u32, 1, 2], [0, 2, 3]];
+            let one = [IDENTITY];
+            let (world_to_clip, view_to_world) = pitched(pitch, height, 0.0, zoom, w, h);
+            let f = Frame { world_to_clip, view_to_world, ..frame(w, h, samples) };
+            let grey = gathered(&f, &[mesh(&p, &t, &one)])?;
+            let seen = grey.iter().flatten().count();
+            prop_assert!(seen > w * h / 8, "the floor fills only {} pixels", seen);
+            let darkest = grey.iter().flatten().fold(1.0f32, |a, &b| a.min(b));
+            prop_assert!(darkest >= 0.98, "an open floor occludes itself to {} ({}x{}, {} samples, pitch {}, zoom {})",
+                         darkest, w, h, samples, pitch, zoom);
         }
 
         /// A box standing on the floor darkens the floor at its foot: no
@@ -3185,6 +3367,57 @@ mod tests {
         /// which the probes see where the depth's quantising lifts a step
         /// over the tangent plane: within 2% of the unoccluded light, the
         /// convex box test's allowance.
+        #[test]
+        fn a_box_never_bounces_its_own_light_onto_itself(
+            (x, z) in (-1.5f32..1.5, -2.5f32..1.0),
+            size in [0.4f32..1.0, 0.4f32..1.0, 0.4f32..1.0],
+            yaw in -1.5f32..1.5,
+        ) {
+            // On a black floor the box is all the light there is to bounce,
+            // and a convex box sees none of itself: its every pixel gets no
+            // bounce, give or take the depth's quantising (2% of its own
+            // light, as below). The floor's probes at the box's foot face as
+            // its top does and can stand as deep as it: merged by depth and
+            // normal alone, the top took its own light back. The box is closed
+            // and its inside culled: on its outline a sample on an edge that
+            // its front and back share goes to one of them, and the inside,
+            // seen there, does light itself. (Its triangles wind clockwise
+            // seen from outside.)
+            let (w, h) = (160, 120);
+            let (fp, ft) = floor();
+            let (bp, bt) = boxed([x, -1.0 + size[1], z], size, yaw);
+            let (sin, cos) = 40f32.to_radians().sin_cos();
+            let mut tilt = IDENTITY;
+            (tilt[5], tilt[6], tilt[9], tilt[10]) = (cos as f64, sin as f64, -sin as f64, cos as f64);
+            tilt[13] = -1.0;
+            let one = [tilt];
+            let flat: Vec<Vec3> = bt.iter()
+                .flat_map(|&[a, b, c]| {
+                    let (a, b, c) = (bp[a as usize], bp[b as usize], bp[c as usize]);
+                    [math::normalize(math::cross(math::sub(b, a), math::sub(c, a))); 3]
+                })
+                .collect();
+            let meshes = [
+                Mesh { base_color: [0.0; 3], ..mesh(&fp, &ft, &one) },
+                Mesh { base_color: [0.8; 3], corner_normals: Some(&flat), cull: crate::raster::Cull::Front, ..mesh(&bp, &bt, &one) },
+            ];
+            let gpu = |f: &Frame| render(f, &meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")));
+            let lit = Frame { ao_cascades: true, ..frame(w, h, 1) };
+            let (full, open) = (gpu(&lit)?, gpu(&Frame { ao: false, ..lit })?);
+            let occlusion = gpu(&Frame { shading: Shading::Occlusion, ..lit })?;
+            let mut seen = 0;
+            for i in 0..w * h {
+                if full.depth[i] >= 1.0 || open.color[i][0] <= 0.0 {
+                    continue;
+                }
+                seen += 1;
+                let bounced = full.color[i][0] - open.color[i][0] * occlusion.color[i][0];
+                prop_assert!(bounced <= 0.02 * open.color[i][0] + 1e-4,
+                             "the box bounced {} of its own light onto pixel {} ({})", bounced, i, open.color[i][0]);
+            }
+            prop_assert!(seen > 100, "only {} pixels of the box drawn", seen);
+        }
+
         #[test]
         fn the_bounce_carries_the_colour_of_what_is_about(
             (x, z) in (-1.5f32..1.5, -2.5f32..1.0),
@@ -3454,7 +3687,8 @@ mod tests {
         ]);
         let f = Frame { shadows: true, lights, ..frame(64, 48, 1) };
         let plan = shadow::Plan::new(&f, &meshes).expect("the lights cast");
-        assert_eq!(plan.views.len(), shadow::CASCADES + 6 + 1, "a distant, a sphere and a rect light's views");
+        let n = shadow::AREA_POINTS;
+        assert_eq!(plan.views.len(), shadow::CASCADES + 6 * n + n, "a distant, a sphere and a rect light's views, from {n} points each");
         assert_eq!(shadow::gpu_data(Some(&plan)).len(), fixed + GPU_VIEW * plan.views.len());
     }
 
@@ -3516,6 +3750,95 @@ mod tests {
                 assert!(shadowed > 0.005, "{name}: the shadows change only {shadowed} of the picture");
                 assert!(color <= DIFFERING && depth <= DIFFERING, "{name} blur {blur}: colour {color}, depth {depth}");
             }
+        }
+    }
+
+    /// A big rect or disk light low over the boxes, so their sides see part
+    /// of it below their horizon (the part [`crate::lights::Lamp::lit`]
+    /// clips off): the GPU lights them as the CPU does.
+    #[test]
+    fn big_area_lights_light_as_on_the_cpu() {
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let a = boxed([-0.6, -0.4, 0.0], [0.6, 0.6, 0.6], 0.4);
+        let b = boxed([0.9, -0.7, -0.6], [0.3, 0.3, 0.3], -0.3);
+        let floor = vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]];
+        let floor_tris = vec![[0u32, 1, 2], [0, 2, 3]];
+        let one = [IDENTITY];
+        let meshes = [mesh(&a.0, &a.1, &one), mesh(&b.0, &b.1, &one), mesh(&floor, &floor_tris, &one)];
+        // Facing down (its -Z is world -Y), 0.6 over the taller box's top.
+        let mut m = IDENTITY;
+        m[5] = 0.0;
+        m[6] = -1.0;
+        m[9] = 1.0;
+        m[10] = 0.0;
+        m[12] = -0.2;
+        m[13] = 0.8;
+        m[14] = -0.2;
+        for shape in [LightShape::Rect, LightShape::Disk] {
+            let light = SceneLight::placed(shape, [4.0; 3], false, false, 0.0, [1.8, 4.0, 3.0, 0.0], &m);
+            let f = Frame { ao: false, shadows: false, lights: SceneLights::new(&[light]), ..frame(160, 120, 4) };
+            let cpu = raster::render(&f, &meshes);
+            let unlit = raster::render(&Frame { lights: SceneLights::NONE, ..f }, &meshes);
+            let (lit, _) = differences(&cpu, &unlit);
+            assert!(lit > 0.2, "{shape:?} lights only {lit} of the picture");
+            let gpu = render(&f, &meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
+            let (color, depth) = differences(&cpu, &gpu);
+            eprintln!("{shape:?}: lights {lit:.3} of the picture; cpu vs gpu {color:.4} colour, {depth:.4} depth");
+            assert!(color <= DIFFERING && depth <= DIFFERING, "{shape:?}: colour {color}, depth {depth}");
+        }
+    }
+
+    /// A ball on a floor under a big rect, disk or sphere light close over
+    /// it, casting from several points: the GPU weighs each point's shadow
+    /// by the light it gives as the CPU does (the ball's lower half lit by
+    /// the light's far side, the floor's penumbra).
+    #[test]
+    fn big_area_lights_shadow_as_on_the_cpu() {
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let rings = 24;
+        let mut points = Vec::new();
+        for i in 0..=rings {
+            let t = std::f32::consts::PI * i as f32 / rings as f32;
+            for j in 0..2 * rings {
+                let a = std::f32::consts::TAU * j as f32 / (2 * rings) as f32;
+                points.push([0.6 * t.sin() * a.cos() - 0.3, 0.6 * t.cos() - 0.4, 0.6 * t.sin() * a.sin()]);
+            }
+        }
+        let at = |i: usize, j: usize| (i * 2 * rings + j % (2 * rings)) as u32;
+        let mut tris = Vec::new();
+        for i in 0..rings {
+            for j in 0..2 * rings {
+                tris.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+                tris.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+            }
+        }
+        let floor = vec![[-6.0, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -8.0], [-6.0, -1.0, -8.0]];
+        let floor_tris = vec![[0u32, 1, 2], [0, 2, 3]];
+        let one = [IDENTITY];
+        let meshes = [mesh(&points, &tris, &one), mesh(&floor, &floor_tris, &one)];
+        // Facing down and a little towards the camera, 0.5 over the ball.
+        let z = math::normalize([0.0, 1.0, 0.4]);
+        let x = [1.0, 0.0, 0.0];
+        let y = math::cross(z, x);
+        let mut m = IDENTITY;
+        for (r, axis) in [x, y, z, [0.2, 0.7, 0.2]].iter().enumerate() {
+            for c in 0..3 {
+                m[r * 4 + c] = axis[c] as f64;
+            }
+        }
+        for shape in [LightShape::Rect, LightShape::Disk, LightShape::Sphere] {
+            let light = SceneLight::placed(shape, [6.0; 3], false, false, 0.0, [0.5, 2.4, 1.6, 0.0], &m);
+            let f = Frame { ao: false, shadows: true, lights: SceneLights::new(&[light]), ..frame(160, 120, 4) };
+            let plan = crate::shadow::Plan::new(&f, &meshes).expect("the light casts");
+            assert_eq!(plan.lamps[0].points, crate::shadow::AREA_POINTS, "{shape:?} casts from one point");
+            let cpu = raster::render(&f, &meshes);
+            let unshadowed = raster::render(&Frame { shadows: false, ..f }, &meshes);
+            let gpu = render(&f, &meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
+            let (shadowed, _) = differences(&cpu, &unshadowed);
+            let (color, depth) = differences(&cpu, &gpu);
+            eprintln!("{shape:?}: shadows change {shadowed:.3} of the picture; cpu vs gpu {color:.4} colour, {depth:.4} depth");
+            assert!(shadowed > 0.01, "{shape:?}: the shadows change only {shadowed} of the picture");
+            assert!(color <= DIFFERING && depth <= DIFFERING, "{shape:?}: colour {color}, depth {depth}");
         }
     }
 

@@ -5,6 +5,7 @@
 
 pub mod beauty_alpha;
 pub mod conventions;
+pub mod folder_icons;
 pub mod migration;
 pub mod project_location;
 pub mod templates;

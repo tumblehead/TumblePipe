@@ -1,7 +1,8 @@
 //! `tt_prepare` — bring a project's `_config` forward at launch time.
 //!
 //! It also creates `<project>/otls` when missing (see `ensure_project_otls`),
-//! the project-HDA folder on `HOUDINI_OTLSCAN_PATH`.
+//! the project-HDA folder on `HOUDINI_OTLSCAN_PATH`, and on Windows gives the
+//! project's top folders their Explorer icons (`ensure_folder_icons`, #124).
 //!
 //! ## Why this hook
 //!
@@ -165,6 +166,7 @@ fn run(parsed: &Args) -> Result<(), String> {
     }
 
     ensure_project_otls(&project);
+    ensure_folder_icons(&project);
 
     // The common case, and the one that must stay cheap: read one small file,
     // compare an integer, and return before egui is ever touched.
@@ -227,6 +229,21 @@ fn ensure_project_otls(project: &Path) {
     match std::fs::create_dir_all(&otls) {
         Ok(()) => eprintln!("tt_prepare: created {}", otls.display()),
         Err(e) => eprintln!("tt_prepare: could not create {}: {e}", otls.display()),
+    }
+}
+
+/// Windows folder icons on the project's top folders (#124). Running on every
+/// launch is what reaches existing projects, and new ones a folder at a time
+/// as they gain `delivery`, `library` and the rest. A second run writes
+/// nothing; a folder's own `desktop.ini` is kept; a failure is only logged.
+fn ensure_folder_icons(project: &Path) {
+    use th_project_core::folder_icons::{apply, Outcome};
+    for (folder, outcome) in apply(project) {
+        match outcome {
+            Outcome::Written => eprintln!("tt_prepare: set the folder icon on {folder}"),
+            Outcome::Failed(why) => eprintln!("tt_prepare: no folder icon on {folder}: {why}"),
+            Outcome::Unchanged | Outcome::KeptUsers => {}
+        }
     }
 }
 

@@ -471,6 +471,32 @@ proptest! {
         }
     }
 
+    /// A treatAsPoint light is a point, as in Karma: its shadow is the same
+    /// whatever radius it is authored with (the shim's fallback, 0.5, made
+    /// it soft).
+    #[test]
+    fn a_point_lights_shadow_ignores_its_radius(
+        x in -2.0f32..2.0, z in -2.0f32..2.0, y in 3.0f32..6.0, radius in 0.05f32..2.0, normalize: bool,
+    ) {
+        let (gp, gt) = ground(6.0);
+        let (sp, st) = sphere(12);
+        let one = [math::IDENTITY];
+        let ball = [placed(0.5, [x, y * 0.5, z])];
+        let meshes = [mesh(&gp, &gt, &one), mesh(&sp, &st, &ball)];
+        let top = ortho(look_at([0.0, 12.0, 0.0], [0.0; 3]), 8.0, 1.0, 30.0);
+        let light = |r: f32| {
+            let mut m = math::IDENTITY;
+            m[12] = x as f64;
+            m[13] = y as f64;
+            m[14] = z as f64;
+            SceneLight::placed(LightShape::Sphere, [20.0; 3], normalize, true, 0.0, [r, 0.0, 0.0, 0.0], &m)
+        };
+        let lit = |r: f32, shadows| raster::render(&frame(top, (96, 96), &[light(r)], shadows), &meshes);
+        let hard = lit(0.0, true);
+        prop_assert!(!same_picture(&hard, &lit(0.0, false)), "the ball cast no shadow");
+        prop_assert!(same_picture(&hard, &lit(radius, true)), "a point light of radius {radius} shadowed differently");
+    }
+
     /// The ground lit by a sphere, rect or disk light anywhere above it,
     /// with nothing else in the scene, comes out as without shadows: the
     /// six faces of a point light's cube meet without seams, and a
@@ -478,7 +504,7 @@ proptest! {
     /// between the light and the ground shades the ground beneath it.
     #[test]
     fn local_lights_shadow_only_what_is_blocked(
-        shape in prop::sample::select(vec![LightShape::Sphere, LightShape::Rect, LightShape::Disk]),
+        shape in prop::sample::select(vec![LightShape::Sphere, LightShape::Rect, LightShape::Disk, LightShape::Cylinder]),
         x in -4.0f32..4.0, z in -4.0f32..4.0, y in 0.5f32..6.0, lean in 0.0f32..0.8, turn in 0.0f32..360.0,
     ) {
         let (gp, gt) = ground(30.0);
@@ -489,7 +515,7 @@ proptest! {
         let b = math::normalize(math::scale(facing, -1.0));
         let up = if b[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
         let r = math::normalize(math::cross(up, b));
-        let light = SceneLight::placed(shape, [20.0; 3], true, false, 0.0, [0.15, 0.4, 0.4, 0.0], &rigid([r, math::cross(b, r), b], at));
+        let light = SceneLight::placed(shape, [20.0; 3], true, false, 0.0, [0.15, 0.4, 0.4, 0.4], &rigid([r, math::cross(b, r), b], at));
         let camera = perspective(look_at([0.0, 9.0, 11.0], [0.0; 3]), 0.7, 1.5);
         let meshes = [mesh(&gp, &gt, &one)];
         let on = raster::render(&frame(camera, (150, 100), &[light], true), &meshes);
@@ -501,7 +527,7 @@ proptest! {
         // right beneath is dark. A small ground, so the map (which fits the
         // scene) has texels small next to the shadow.
         prop_assume!(y > 2.0);
-        let small = SceneLight { radius: 0.1, width: 0.25, height: 0.25, ..light };
+        let small = SceneLight { radius: 0.1, width: 0.25, height: 0.25, length: 0.25, ..light };
         let light = small;
         let (gp, gt) = ground(6.0);
         let (sp, st) = sphere(12);
@@ -522,6 +548,116 @@ proptest! {
             prop_assert!(on.color[px][0] < 0.5 * off.color[px][0] + 1e-6,
                 "under the sphere at ({}, {}): {} of {}", x + dx, z + dz, on.color[px][0], off.color[px][0]);
         }
+    }
+
+    /// A ball under a big rect, disk, sphere or cylinder light close over it is lit
+    /// as without shadows: a convex ball hides none of the light above a
+    /// point's horizon, so the part of it the light's centre cannot see,
+    /// below its equator, is lit by the light's far side (as Karma lights
+    /// it). Cast from the centre alone it went dark there.
+    #[test]
+    fn a_ball_never_shadows_itself_under_a_big_light(
+        shape in prop::sample::select(vec![LightShape::Rect, LightShape::Disk, LightShape::Sphere, LightShape::Cylinder]),
+        (dx, dz) in (-0.4f32..0.4, -0.4f32..0.4), gap in 0.15f32..0.8, size in 1.5f32..3.0,
+    ) {
+        let (sp, st) = sphere(24);
+        let ball = [placed(0.7, [0.0; 3])];
+        let meshes = [mesh(&sp, &st, &ball)];
+        // Facing down, `gap` over the ball (a sphere light's surface too).
+        let r = 0.25 * size;
+        let y = 0.7 + gap + if shape == LightShape::Sphere { r } else { 0.0 };
+        let down = rigid([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], [dx, y, dz]);
+        let light = SceneLight::placed(shape, [20.0; 3], true, false, 0.0, [r, size, 0.6 * size, size], &down);
+        let camera = perspective(look_at([0.0, 0.0, 4.0], [0.0; 3]), 0.3, 1.0);
+        let on = raster::render(&frame(camera, (64, 64), &[light], true), &meshes);
+        let off = raster::render(&frame(camera, (64, 64), &[light], false), &meshes);
+        let (mut shadowed, mut lit) = (0.0f32, 0.0f32);
+        for (p, q) in on.color.iter().zip(&off.color) {
+            shadowed += (q[0] - p[0]).max(0.0);
+            lit += q[0];
+        }
+        prop_assert!(lit > 0.0, "the ball is unlit");
+        prop_assert!(shadowed <= 0.01 * lit, "the ball shadows {} of its light", shadowed / lit);
+    }
+
+    /// The points a light casts from: one at its centre for a light
+    /// without a size (or when only one is asked for), else
+    /// `AREA_POINTS` centred on it, on its face (a rect's within its half
+    /// sizes, a disk's within its radius, a cylinder's along its length, a
+    /// sphere's within its radius), apart from one another.
+    #[test]
+    fn a_light_casts_from_points_over_it(
+        shape in prop::sample::select(vec![LightShape::Rect, LightShape::Disk, LightShape::Sphere, LightShape::Cylinder]),
+        dims in [0.0f32..3.0, 0.0f32..3.0, 0.0f32..3.0, 0.0f32..3.0],
+        point: bool,
+        at in [-5.0f32..5.0, -5.0f32..5.0, -5.0f32..5.0],
+        (yaw, pitch) in (-3.2f32..3.2, -1.5f32..1.5),
+    ) {
+        let b = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+        let up = if b[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+        let r = math::normalize(math::cross(up, b));
+        let l = SceneLight::placed(shape, [1.0; 3], false, point, 0.0, dims, &rigid([r, math::cross(b, r), b], at));
+        let d = |p: [f64; 3], q: Vec3| ((0..3).map(|k| (p[k] - q[k] as f64).powi(2)).sum::<f64>()).sqrt();
+        let one = shadow::casting_points(&l, 1);
+        prop_assert!(one.len() == 1 && d(one[0], l.position) < 1e-5, "{one:?}");
+        let sized = match shape {
+            LightShape::Rect => l.width * l.height > 0.0,
+            LightShape::Disk => l.radius > 0.0,
+            LightShape::Sphere => !point && l.radius > 0.0,
+            _ => l.length > 0.0,
+        };
+        let pts = shadow::casting_points(&l, shadow::AREA_POINTS);
+        prop_assert_eq!(pts.len(), shadow::AREA_POINTS);
+        let mean: [f64; 3] = std::array::from_fn(|k| pts.iter().map(|p| p[k]).sum::<f64>() / pts.len() as f64);
+        prop_assert!(d(mean, l.position) < 1e-4, "centred on {:?}: {:?}", l.position, mean);
+        let reach = match shape {
+            LightShape::Rect => 0.5 * (l.width.hypot(l.height)),
+            LightShape::Cylinder => 0.5 * l.length,
+            _ => l.radius,
+        } as f64;
+        for p in &pts {
+            prop_assert!(d(*p, l.position) <= reach + 1e-4, "{p:?} past {reach} of {:?}", l.position);
+        }
+        if sized && reach > 1e-3 {
+            for (i, p) in pts.iter().enumerate() {
+                for q in &pts[i + 1..] {
+                    let apart = ((0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>()).sqrt();
+                    prop_assert!(apart > 1e-6, "{p:?} and {q:?} coincide");
+                }
+            }
+        }
+    }
+
+    /// However many lights of whatever kind, the plan never takes more
+    /// than `MAX_LAYERS` layers; every lamp's views are its own (cast from
+    /// one point or `AREA_POINTS`, a cube six views a point, the views of
+    /// all lamps in a row), and a light that casts from several has a size.
+    #[test]
+    fn the_plan_fits_its_layers(lights in prop::collection::vec(
+        (prop::sample::select(vec![LightShape::Distant, LightShape::Rect, LightShape::Disk, LightShape::Sphere, LightShape::Cylinder]),
+         [-4.0f32..4.0, 1.5f32..5.0, -4.0f32..4.0]),
+        1..=16,
+    )) {
+        let lights: Vec<SceneLight> = lights.iter().map(|&(s, at)| aimed(s, at, 5.0, true)).collect();
+        let (gp, gt) = ground(8.0);
+        let one = [math::IDENTITY];
+        let meshes = [mesh(&gp, &gt, &one)];
+        let camera = perspective(look_at([0.0, 3.0, 7.0], [0.0, 0.5, 0.0]), 0.6, 1.25);
+        let f = frame(camera, (60, 48), &lights, true);
+        let Some(plan) = shadow::Plan::new(&f, &meshes) else { return Ok(()) };
+        prop_assert!(plan.layers <= shadow::MAX_LAYERS, "{} layers", plan.layers);
+        let mut next = 0;
+        for s in plan.lamps.iter().filter(|s| s.kind != shadow::KIND_NONE) {
+            prop_assert_eq!(s.first, next);
+            let views = match s.kind {
+                shadow::KIND_CASCADES => shadow::CASCADES,
+                shadow::KIND_CUBE => 6 * s.points,
+                _ => s.points,
+            };
+            prop_assert!(s.points == 1 || (s.points == shadow::AREA_POINTS && s.kind != shadow::KIND_CASCADES));
+            next += views;
+        }
+        prop_assert_eq!(next, plan.views.len());
     }
 }
 
@@ -674,6 +810,16 @@ fn the_abi_shadow_switches_reach_the_core() {
         height: 1.0,
         length: 1.0,
         no_shadow: 0,
+        diffuse: 1.0,
+        specular: 1.0,
+        cone_angle: 90.0,
+        cone_softness: 0.0,
+        focus: 0.0,
+        focus_tint: [0.0; 3],
+        ies_file: std::ptr::null(),
+        ies_angle_scale: 0.0,
+        ies_normalize: 0,
+        dome: std::ptr::null(),
     };
     // `curve`: the curve, its no_shadow, as the only caster; else the
     // blocker, `mesh_off` its no_shadow.

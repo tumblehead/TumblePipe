@@ -21,6 +21,10 @@ extern "C" {
 // Opaque: a texture the core has shrunk and keeps (src/texture.rs).
 struct ThTexture;
 
+// Opaque: a dome light's texture made its light (src/dome.rs), kept by the
+// core for the process.
+struct ThDome;
+
 // Opaque: what a render delegate keeps between frames (src/ffi.rs ThCache):
 // on the GPU path, its meshes' geometry and its textures on the card.
 struct ThCache;
@@ -106,7 +110,7 @@ struct ThLight {
     uint32_t normalize;         // nonzero: inputs:normalize
     uint32_t point;             // nonzero: a sphere light's treatAsPoint
     float color[3];             // inputs:color, linear
-    float intensity;            // inputs:intensity x 2^inputs:exposure x inputs:diffuse
+    float intensity;            // inputs:intensity x 2^inputs:exposure
     float temperature;          // inputs:colorTemperature (K) when enabled, else 0
     float angle;                // distant, degrees
     float radius;
@@ -114,6 +118,19 @@ struct ThLight {
     float height;
     float length;
     uint32_t no_shadow;         // nonzero: inputs:shadow:enable off; 0 casts
+    float diffuse;              // inputs:diffuse: scales the Lambert share only
+    float specular;             // inputs:specular: scales the highlight only
+    float cone_angle;           // inputs:shaping:cone:angle, degrees; 90 (the
+                                // default) or 180 and over: no cone
+    float cone_softness;        // inputs:shaping:cone:softness
+    float focus;                // inputs:shaping:focus
+    float focus_tint[3];        // inputs:shaping:focusTint, linear
+    char const* ies_file;       // inputs:shaping:ies:file, resolved, UTF-8; null
+                                // or empty: none. Valid for the call only
+    float ies_angle_scale;      // inputs:shaping:ies:angleScale (0: unscaled)
+    uint32_t ies_normalize;     // nonzero: inputs:shaping:ies:normalize
+    ThDome const* dome;         // a dome light's inputs:texture:file
+                                // (th_dome_create); null: none, even light
 };
 
 struct ThFrame {
@@ -135,7 +152,7 @@ struct ThFrame {
     float focus_distance;       // scene units
     uint32_t alpha;             // nonzero: transparent background, colour
                                 // premultiplied by coverage, alpha = coverage;
-                                // 0: the grey backdrop and alpha 1
+                                // 0: the black backdrop and alpha 1
     uint32_t gpu;               // nonzero: the GPU path where it works (a core
                                 // built with it, a usable adapter), else the CPU
     uint32_t linear_depth;      // nonzero: depth out as distance along the
@@ -207,12 +224,16 @@ void th_cache_free(ThCache* cache);
 ThTexture* th_texture_create(float const* pixels, uint32_t width, uint32_t height);
 void th_texture_free(ThTexture* texture);
 
+// A dome light's texture: pixels as th_texture_create's. Kept for the
+// process, never freed; null on failure.
+ThDome const* th_dome_create(float const* pixels, uint32_t width, uint32_t height);
+
 }  // extern "C"
 
 // The layout src/ffi.rs asserts (64-bit targets).
 static_assert(sizeof(ThTextureTile) == 16 && offsetof(ThTextureTile, texture) == 8, "ThTextureTile layout");
 static_assert(sizeof(ThMeshView) == 168 && offsetof(ThMeshView, roughness) == 160, "ThMeshView layout");
 static_assert(sizeof(ThCurvesView) == 128 && offsetof(ThCurvesView, no_shadow) == 124, "ThCurvesView layout");
-static_assert(sizeof(ThLight) == 184 && offsetof(ThLight, no_shadow) == 180, "ThLight layout");
+static_assert(sizeof(ThLight) == 240 && offsetof(ThLight, dome) == 232, "ThLight layout");
 static_assert(sizeof(ThFrame) == 888 && offsetof(ThFrame, rec709_to_scene) == 848, "ThFrame layout");
 

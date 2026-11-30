@@ -40,6 +40,16 @@ fn sun(color: [f32; 3], intensity: f32, temperature: f32) -> ThLight {
         height: 1.0,
         length: 1.0,
         no_shadow: 0,
+        diffuse: 1.0,
+        specular: 1.0,
+        cone_angle: 90.0,
+        cone_softness: 0.0,
+        focus: 0.0,
+        focus_tint: [0.0; 3],
+        ies_file: std::ptr::null(),
+        ies_angle_scale: 0.0,
+        ies_normalize: 0,
+        dome: std::ptr::null(),
     }
 }
 

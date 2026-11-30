@@ -40,15 +40,87 @@
         parmtag { "sidefx::usdpathtype" "primlist" }
     }
     parm {
+        name    "use_entity"
+        label   "Material Path From"
+        type    buttonstrip
+        default { "0" }
+        help    "Path: the Material Path as typed. Entity: the mtl scope of an asset, from the open workfile by default."
+        menureplace {
+            "0" "Path"
+            "1" "Entity"
+        }
+        parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.material as th_node; th_node.on_mode_changed(kwargs)" }
+        parmtag { "script_callback_language" "python" }
+    }
+    parm {
+        name    "entity_select"
+        label   "Entity"
+        type    button
+        invisible
+        joinnext
+        default { "0" }
+        hidewhen "{ use_entity == 0 }"
+        parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.material as th_node; th_node.select_entity(kwargs)" }
+        parmtag { "script_callback_language" "python" }
+    }
+    parm {
+        name    "entity_browse"
+        label   "Browse..."
+        type    button
+        joinnext
+        default { "0" }
+        help    "Open the entity picker to pick the asset whose mtl scope holds the material."
+        hidewhen "{ use_entity == 0 }"
+        parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.material as th_node; th_node.select_entity(kwargs)" }
+        parmtag { "script_callback_language" "python" }
+    }
+    parm {
+        name    "entity"
+        label   "Entity"
+        type    string
+        invisible
+        nolabel
+        joinnext
+        default { "from_context" }
+        parmtag { "script_callback_language" "python" }
+    }
+    parm {
+        name    "entity_label"
+        label   "entity_label"
+        type    label
+        nolabel
+        default { "from_context: none" }
+        hidewhen "{ use_entity == 0 }"
+    }
+    parm {
         name    "matpathprefix"
         label   "Material Path"
         type    string
+        joinnext
         default { "`lopinputprim('.', 0)`/mtl/" }
+        hidewhen "{ use_entity == 1 }"
         parmtag { "autoscope" "0000000000000000" }
         parmtag { "script_action" "import loputils\nloputils.selectPrimsInParm(kwargs, False)" }
         parmtag { "script_action_help" "Select a primitive in the Scene Viewer or Scene Graph Tree pane.\nCtrl-click to select using the primitive picker dialog.\nAlt-click to toggle movement of the display flag." }
         parmtag { "script_action_icon" "BUTTONS_reselect" }
         parmtag { "sidefx::usdpathtype" "prim" }
+    }
+    parm {
+        name    "matpath_from_workfile"
+        label   "Use Workfile Entity"
+        type    button
+        default { "0" }
+        help    "Set Material Path to the mtl scope of the open workfile's asset (/<category>/<asset>/mtl/)."
+        hidewhen "{ use_entity == 1 }"
+        parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.material as th_node; th_node.use_workfile_entity(kwargs)" }
+        parmtag { "script_callback_language" "python" }
+    }
+    parm {
+        name    "effective_matpathprefix"
+        label   "effective_matpathprefix"
+        type    string
+        invisible
+        default { "`pythonexprs(\"hou.phm().effective_matpathprefix(hou.pwd())\")`" }
     }
     parm {
         name    "bindpurpose"

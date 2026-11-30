@@ -94,6 +94,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -218,7 +219,7 @@ int const _defaultBlurSamples = 16;
 TfToken const _tokFps("th:fps");
 // A transparent background: no backdrop, the colour AOV premultiplied by
 // coverage and its alpha the coverage (src/composite.rs); unset,
-// TH_PLAYBLAST_ALPHA (1/true/on), else off (opaque over the grey backdrop).
+// TH_PLAYBLAST_ALPHA (1/true/on), else off (opaque over the black backdrop).
 TfToken const _tokAlpha("th:alpha");
 // Motion is sampled this many frames either side of the frame, and the
 // camera's shutter is held to that window.
@@ -401,8 +402,10 @@ struct _Job
     std::vector<int32_t> primIds;
     std::vector<uint8_t> instanced;
     // The scene's enabled, visible lights, copied (ThFrame::lights points
-    // here when the frame is drawn).
+    // here when the frame is drawn), and their IES files, which their
+    // ies_file points into (a deque: its strings stay put as it grows).
     std::vector<ThLight> lights;
+    std::deque<std::string> lightFiles;
     // A primId or instanceId buffer is bound (the viewer's picking). Only
     // then are ids asked of the core: the GPU path pays a pass for them.
     bool ids = false;
@@ -896,15 +899,14 @@ float _SrgbToLinear(float v)
     return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
 }
 
-// The texture at `path` in scene_linear, its texels read as `space` says,
-// or null when Hio cannot read it (the mesh then falls back to its base
-// colour).
-ThTexture* _ReadTexture(std::string const& path, _TextureSpace space)
+// The image at `path` as scene_linear RGBA floats, row 0 at the top, its
+// texels read as `space` says; empty when Hio cannot read it.
+std::vector<float> _DecodeTexture(std::string const& path, _TextureSpace space, int& width, int& height)
 {
     HioImageSharedPtr image = HioImage::OpenForReading(path);
     if (!image) {
         TF_WARN("hdThPlayblast: cannot read texture %s", path.c_str());
-        return nullptr;
+        return {};
     }
     HioImage::StorageSpec spec;
     spec.width = image->GetWidth();
@@ -915,13 +917,15 @@ ThTexture* _ReadTexture(std::string const& path, _TextureSpace space)
     size_t const texelSize = HioGetDataSizeOfFormat(spec.format);
     int const channels = HioGetComponentCount(spec.format);
     if (spec.width <= 0 || spec.height <= 0 || texelSize == 0 || channels <= 0) {
-        return nullptr;
+        return {};
     }
+    width = spec.width;
+    height = spec.height;
     std::vector<uint8_t> raw(static_cast<size_t>(spec.width) * spec.height * texelSize);
     spec.data = raw.data();
     if (!image->Read(spec)) {
         TF_WARN("hdThPlayblast: failed to decode texture %s", path.c_str());
-        return nullptr;
+        return {};
     }
     HioType const type = HioGetHioType(spec.format);
     bool const hioSrgb = image->IsColorSpaceSRGB() || type == HioTypeUnsignedByteSRGB;
@@ -946,7 +950,7 @@ ThTexture* _ReadTexture(std::string const& path, _TextureSpace space)
                 px[c] = reinterpret_cast<float const*>(raw.data())[at];
                 break;
             default:
-                return nullptr;
+                return {};
             }
         }
         if (channels < 3) {  // grey (+ alpha)
@@ -977,7 +981,7 @@ ThTexture* _ReadTexture(std::string const& path, _TextureSpace space)
                 PXL_OCIO::lookupProcessor(name, PXL_OCIO::getSceneLinearColorSpace(), UT_StringHolder());
             if (p.isValid()) {
                 if (!p.isNoOp()) PXL_OCIO::transform(p, rgba.data(), static_cast<int>(texels), 4);
-                return th_texture_create(rgba.data(), spec.width, spec.height);
+                return rgba;
             }
             TF_WARN("hdThPlayblast: OCIO has no colour space \"%s\" for texture %s; reading it by its type",
                     space.name.c_str(), path.c_str());
@@ -999,7 +1003,17 @@ ThTexture* _ReadTexture(std::string const& path, _TextureSpace space)
             }
         }
     }
-    return th_texture_create(rgba.data(), spec.width, spec.height);
+    return rgba;
+}
+
+// The texture at `path` in scene_linear, its texels read as `space` says,
+// or null when Hio cannot read it (the mesh then falls back to its base
+// colour).
+ThTexture* _ReadTexture(std::string const& path, _TextureSpace const& space)
+{
+    int w = 0, h = 0;
+    std::vector<float> const rgba = _DecodeTexture(path, space, w, h);
+    return rgba.empty() ? nullptr : th_texture_create(rgba.data(), w, h);
 }
 
 class TextureCache
@@ -1056,6 +1070,27 @@ private:
 
     std::mutex _mutex;
     std::unordered_map<std::string, ThTexture*> _textures;
+
+public:
+    // A dome light's texture at `path` made its light (in full float, which
+    // the shrunk core texture is not), or null when Hio cannot read it (the
+    // dome then lights evenly). The core keeps it; read once per file.
+    ThDome const* Dome(std::string const& path)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _domes.find(path);
+        if (it != _domes.end()) {
+            return it->second;
+        }
+        int w = 0, h = 0;
+        std::vector<float> const rgba = _DecodeTexture(path, {}, w, h);
+        ThDome const* dome = rgba.empty() ? nullptr : th_dome_create(rgba.data(), w, h);
+        _domes[path] = dome;  // a failed read is remembered too
+        return dome;
+    }
+
+private:
+    std::unordered_map<std::string, ThDome const*> _domes;
 };
 
 // -----------------------------------------------------------------------------
@@ -3163,7 +3198,8 @@ private:
 // -----------------------------------------------------------------------------
 // Lights: the scene's UsdLux lights, as authored, for the core to light the
 // frame with (src/lights.rs), and whether each casts shadows (shadow:enable,
-// src/shadow.rs). No light linking, filters, shaping or textures.
+// src/shadow.rs), its shaping (cone, focus and IES profile) and a dome's
+// texture. No light linking or filters.
 // -----------------------------------------------------------------------------
 
 // The light sprims synced, and the core's number for each (ThLight::kind).
@@ -3198,7 +3234,10 @@ bool _LightBool(VtValue const& v, bool fallback)
 class ThLightPrim final : public HdLight
 {
 public:
-    ThLightPrim(SdfPath const& id, uint32_t kind) : HdLight(id) { _light.kind = kind; }
+    ThLightPrim(SdfPath const& id, uint32_t kind, TextureCache* textures) : HdLight(id), _textures(textures)
+    {
+        _light.kind = kind;
+    }
 
     HdDirtyBits GetInitialDirtyBitsMask() const override { return AllDirty; }
 
@@ -3216,8 +3255,11 @@ public:
                 _visible = delegate->GetVisible(id);
                 float const intensity = _LightFloat(get(HdLightTokens->intensity), 1.0f);
                 float const exposure = _LightFloat(get(HdLightTokens->exposure), 0.0f);
-                float const diffuse = _LightFloat(get(HdLightTokens->diffuse), 1.0f);
-                _light.intensity = intensity * std::exp2(exposure) * diffuse;
+                _light.intensity = intensity * std::exp2(exposure);
+                // Each scales its own part, as in Karma: the diffuse the
+                // Lambert share, the specular the highlight.
+                _light.diffuse = _LightFloat(get(HdLightTokens->diffuse), 1.0f);
+                _light.specular = _LightFloat(get(HdLightTokens->specular), 1.0f);
                 VtValue const color = get(HdLightTokens->color);
                 GfVec3f c(1.0f);
                 if (color.IsHolding<GfVec3f>()) c = color.UncheckedGet<GfVec3f>();
@@ -3233,6 +3275,40 @@ public:
                 _light.height = _LightFloat(get(HdLightTokens->height), 1.0f);
                 _light.length = _LightFloat(get(HdLightTokens->length), 1.0f);
                 _light.no_shadow = _LightBool(get(HdLightTokens->shadowEnable), true) ? 0u : 1u;
+                // ShapingAPI, its defaults when not applied: no cone (90),
+                // no focus.
+                _light.cone_angle = _LightFloat(get(HdLightTokens->shapingConeAngle), 90.0f);
+                _light.cone_softness = _LightFloat(get(HdLightTokens->shapingConeSoftness), 0.0f);
+                _light.focus = _LightFloat(get(HdLightTokens->shapingFocus), 0.0f);
+                VtValue const tint = get(HdLightTokens->shapingFocusTint);
+                GfVec3f t(0.0f);
+                if (tint.IsHolding<GfVec3f>()) t = tint.UncheckedGet<GfVec3f>();
+                else if (tint.IsHolding<GfVec3d>()) t = GfVec3f(tint.UncheckedGet<GfVec3d>());
+                std::copy(t.data(), t.data() + 3, _light.focus_tint);
+                _iesFile.clear();
+                VtValue const ies = get(HdLightTokens->shapingIesFile);
+                if (ies.IsHolding<SdfAssetPath>()) {
+                    SdfAssetPath const& asset = ies.UncheckedGet<SdfAssetPath>();
+                    _iesFile = asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+                } else if (ies.IsHolding<std::string>()) {
+                    _iesFile = ies.UncheckedGet<std::string>();
+                }
+                _light.ies_angle_scale = _LightFloat(get(HdLightTokens->shapingIesAngleScale), 0.0f);
+                _light.ies_normalize = _LightBool(get(HdLightTokens->shapingIesNormalize), false) ? 1u : 0u;
+                // A dome's texture (Karma reads every texture:format as
+                // latlong; src/dome.rs).
+                _light.dome = nullptr;
+                if (_light.kind == 5u && _textures) {
+                    VtValue const texture = get(HdLightTokens->textureFile);
+                    std::string file;
+                    if (texture.IsHolding<SdfAssetPath>()) {
+                        SdfAssetPath const& asset = texture.UncheckedGet<SdfAssetPath>();
+                        file = asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+                    } else if (texture.IsHolding<std::string>()) {
+                        file = texture.UncheckedGet<std::string>();
+                    }
+                    if (!file.empty()) _light.dome = _textures->Dome(file);
+                }
             }
             _synced = true;
         }
@@ -3242,16 +3318,23 @@ public:
     }
 
     // The light as the core takes it, or false when it lights nothing
-    // (invisible, or never synced).
+    // (invisible, or never synced). Its ies_file is null: the caller points
+    // it at its own copy of IesFile().
     bool View(ThLight* out) const
     {
         if (!_synced || !_visible) return false;
         *out = _light;
+        out->ies_file = nullptr;
         return true;
     }
 
+    // inputs:shaping:ies:file, resolved; empty: none.
+    std::string const& IesFile() const { return _iesFile; }
+
 private:
     ThLight _light{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+    TextureCache* _textures;
+    std::string _iesFile;
     bool _visible = true;
     bool _synced = false;
 };
@@ -3743,7 +3826,13 @@ private:
                 auto const* prim = dynamic_cast<ThLightPrim const*>(index.GetSprim(type, id));
                 ThLight light;
                 bool const lit = prim && id.GetNameToken() != houdiniHeadlight && prim->View(&light);
-                if (lit) job->lights.push_back(light);
+                if (lit) {
+                    if (!prim->IesFile().empty()) {
+                        job->lightFiles.push_back(prim->IesFile());
+                        light.ies_file = job->lightFiles.back().c_str();
+                    }
+                    job->lights.push_back(light);
+                }
                 if (report) {
                     std::fprintf(stderr, "hdThPlayblast: light %s (%s)%s", id.GetText(), type.GetText(),
                                  lit ? "" : " off\n");
@@ -4041,7 +4130,7 @@ public:
         if (typeId == HdPrimTypeTokens->material) return new ThMaterial(id, &_textures);
         if (typeId == HdPrimTypeTokens->extComputation) return new HdExtComputation(id);
         for (auto const& [type, kind] : _LightKinds()) {
-            if (typeId == type) return new ThLightPrim(id, kind);
+            if (typeId == type) return new ThLightPrim(id, kind, &_textures);
         }
         return nullptr;
     }

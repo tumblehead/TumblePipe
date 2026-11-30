@@ -393,6 +393,11 @@ class _Delegate(QStyledItemDelegate):
             # the cell through the pane.
             QTimer.singleShot(0, lambda i=QModelIndex(index): self._pane.edit_departments_off(i))
             return None
+        if column == es.DEPARTMENTS:
+            # Ticks over the asset pool (#121); typed and pasted names
+            # still reach the cell through the pane.
+            QTimer.singleShot(0, lambda i=QModelIndex(index): self._pane.edit_departments(i))
+            return None
         if column == es.ROOT:
             combo = QComboBox(parent)
             combo.addItem('Inherit', INHERIT)

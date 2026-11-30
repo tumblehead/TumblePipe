@@ -717,15 +717,21 @@ Then it shades as the dialog's **Shading** says:
 Every option has the occlusion while `th:ao` is on (the default; the
 `occlusion` shading always does). The scene's lights light it as Houdini's
 GL viewport does with scene lighting: distant, sphere, rect, disk and
-cylinder lights by their intensity, exposure, colour, colour temperature
-and normalize (sphere, rect, disk and cylinder lights as points at their
-centre, falling off with the square of the distance; rect and disk lights
-only on the side they face), dome lights as an even ambient (their
-textures ignored), and as bright as Karma renders them. The scene's lights
+cylinder lights by their intensity, exposure, colour, colour temperature,
+normalize, diffuse (the light's diffuse share only) and specular (its
+highlight only) (sphere, rect and disk lights by their whole size, as
+Karma lights a surface from them, even one that sees only part of the
+light above its horizon, and rect and disk lights only on the side they
+face; a cylinder light along its length, from its side as in
+Karma, not past its ends; a spot's cone, cone softness, focus and focus
+tint as Karma lights them, and its IES profile, which drops the cone as
+in Karma), dome lights as an ambient, even or
+by their texture as Karma reads it (latlong in the dome's frame, whatever
+its format), and as bright as Karma renders them. The scene's lights
 cast shadows (`th:shadows`, below); a light whose `shadow:enable` is off,
 or a prim whose `karma:object:rendervisibility` leaves out `shadow`, casts
-none, and neither do the camera lights. There is no light linking, light
-filters or shaping. Houdini's own default
+none, and neither do the camera lights. There is no light linking and
+there are no light filters. Houdini's own default
 headlight (the one husk adds to a scene without lights) does not count.
 Outside the farm (husk by hand), the stage's RenderSettings can
 set `th:shading` (`lit`, `clay`, `albedo`, `occlusion`), `th:lighting`
@@ -740,7 +746,8 @@ opaque, whatever its opacity), `th:ao`
 `th:aoMethod` (`screen`, the default, or `cascades`: where the occlusion
 comes from, cascades on the GPU only and with one bounce of light),
 `th:shadows` (bool, on by default:
-the scene lights' shadows) and
+the scene lights' shadows, a big light's soft as Karma's: cast from
+points spread over it) and
 `th:samples` (samples a pixel: 1, 2, 4, 8 or 16, 1 for no anti-aliasing);
 unset, the delegate reads `TH_PLAYBLAST_SHADING`, `TH_PLAYBLAST_LIGHTING`,
 `TH_PLAYBLAST_CULL`, `TH_PLAYBLAST_TRANSPARENCY`, `TH_PLAYBLAST_AO`

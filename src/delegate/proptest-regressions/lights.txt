@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc fdd7777c32f4037c295789611e29ca8821e0294bff6d29836b6b1eae8690e38a # shrinks to value = [0.0, 0.0, 0.6287296], n = [-0.86858374, 0.8042738, -0.25771013], diffuse = 0.3076833
+cc 02bfb874929b898992412fb5726145a0c5a7e6e7ea9b7106c48e10f757dd90a5 # shrinks to shape = Rect, normalize = false, d = 1.0, k = 1.5
+cc 2e62f613c6856d65547d2b6df1674b422eaad6ad51444e2f404c124152239620 # shrinks to disk = false, (w, h) = (0.65755695, 1.3433452), (yaw, pitch, roll) = (1.6107818, 0.0, -1.0578389), p = [-0.8033617, -1.4693431, 0.30052528], n = [0.92097235, -0.41267896, -0.28002766]
+cc f2a6191b3da99b6757df41a4ab335ae1522b732abac796bef5e4170e3e67afdf # shrinks to disk = true, (w, h) = (2.4704735, 0.2), (yaw, pitch, roll) = (0.34102693, -1.2247728, 0.0), p = [-1.8590134, -0.26405063, -0.31370917], n = [-0.20334548, 0.0, 0.7747147]
+cc 6b802dc9c4076cd89d8a8f0e75b2bfa7c21eb4db5ee96714102a5218dab7e2b3 # shrinks to disk = true, (w, h) = (2.01907, 0.2), (yaw, pitch, roll) = (-0.5297979, 0.70992506, 1.413473), p = [0.2723326, 0.7067143, -0.6669321], n = [-0.40538916, 0.0, 0.0]

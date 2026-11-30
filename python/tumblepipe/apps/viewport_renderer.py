@@ -56,7 +56,7 @@ def viewport_env(env: dict, pipeline_path: Path, houdini_major: int,
     (``ao_method``, ``specs.playblast.PLAYBLAST_AO_METHODS``: screen space,
     or radiance cascades on the GPU, screen space on the CPU), whether the
     scene's lights cast shadows (``shadows``), and whether to leave the background
-    transparent (``alpha``): no grey backdrop, the colour premultiplied by
+    transparent (``alpha``): no black backdrop, the colour premultiplied by
     coverage and alpha the coverage. husk writes that to an EXR as it is,
     premultiplied linear; to a PNG as straight alpha in display space (the
     sRGB-encoded colour divided by alpha, clamped to 1), for an "over" in

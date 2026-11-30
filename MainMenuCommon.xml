@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+TumblePipe's entries in Houdini's main menu bar. Houdini merges every
+MainMenuCommon.xml on HOUDINI_PATH, so Houdini's own and SideFX Labs' entries
+stay.
+
+File > Recover Crashed Workfile [TumblePipe] lists Houdini's crash files and
+saves the chosen one as its department's next version
+(tumblepipe.pipe.houdini.crash_recovery, #123). It sits after Open Recent
+Files, where an artist looks for a scene to open.
+-->
+<mainMenu>
+    <menuBar>
+        <subMenu id="file_menu">
+            <scriptItem id="tumblepipe_recover_crashed_workfile">
+                <label>Recover Crashed Workfile [TumblePipe]</label>
+                <insertAfter>recent_files</insertAfter>
+                <scriptCode>
+                    <![CDATA[
+from tumblepipe.pipe.houdini import crash_recovery
+crash_recovery.show_dialog()
+                    ]]>
+                </scriptCode>
+            </scriptItem>
+        </subMenu>
+    </menuBar>
+</mainMenu>

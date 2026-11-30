@@ -427,8 +427,10 @@ not propagate into it), `generated` (produced by Python, not a workfile) — plu
 `enabled` and an optional `short` label.
 
 Edit the pool from the Asset Browser's gear settings, under **Project
-defaults ▸ Department pool** on the Projects page, per project: add, remove,
-reorder, retire, and set the flags. Organisation owners and admins can edit
+defaults ▸ Department pool** on the Projects page, per project: add (several
+at once), remove, reorder (drag a row), retire, and tick the flags in place;
+a **Work** column shows which departments have workfiles or exports
+([The department pool editor](asset-browser/settings.md#the-department-pool-editor)). Organisation owners and admins can edit
 it; everyone else sees it read-only (see
 [Who can edit it](asset-browser/settings.md#who-can-edit-it)). `enabled` is the safe
 way to drop a department you no longer use — it disappears from every menu,
@@ -459,19 +461,36 @@ references) must have `renderable` off.
 A shot or asset may be scoped to a subset of its context's pool through its
 `departments` property, so a shot that only carries tracking work stops
 advertising eight departments it will never have. Set it from the entity's
-**Departments…** dialog on the card's right-click menu.
+**Departments…** dialog on the card's right-click menu, or for assets and
+asset categories in the Entity Editor's **Departments** column
+([An asset's departments](asset-browser/entity-editor.md#an-assets-departments)).
+Both say where an inherited assignment comes from.
 
 A Multi's **Departments…** opens the Entity Editor's Multis tab instead,
 because its departments are a *coverage* decision — which departments this
 Multi's workfile overrides for its members — rather than an assignment. Both
 live on the same menu item; it forks on what you right-clicked.
 
-An empty list — the default — means **inherit the whole enabled pool**, so an
+An empty list — the default — means **the whole enabled pool**, so an
 entity that was never scoped behaves as it always did, and picks up departments
 added to the pool later. The property inherits like any other, so it can be set
 on `entity:/shots`, on a sequence, or on the single shot, nearest override
 winning. The assignment is a *set*, never an order: it is always resolved by
 filtering the pool, so pipeline order stays the pool's business.
+
+Three states, then, on a shot or asset:
+
+| Stored on the entity | Means |
+|---|---|
+| no `departments` key | It follows its category or sequence (**Inherit**). |
+| `[]` | The whole pool, even where its category or sequence scopes it (**Use all**). |
+| a list | Just those departments. |
+
+Both editors store alike (`config/department.py`'s
+`departments_to_write`): ticks equal to what an entity inherits store
+nothing on an entity that stores nothing, so it keeps following its
+parent; **Inherit** removes the key (`clear_entity_departments_in`)
+rather than writing `[]`.
 
 Scoping states what an entity is *expected* to have. It deliberately does not
 reach composition: the staged build keeps iterating the pool and skipping
@@ -1036,6 +1055,41 @@ project is behind, it migrates it, backing up anything it replaces alongside
 as `.bak` first, and the launch carries on. The same hook also creates the
 project's `otls/` folder if it is missing, the folder for
 [project HDAs](project-hdas.md).
+
+### Folder icons (Windows)
+
+On Windows the project's top folders show an icon in Explorer, so they are
+told apart at a glance (#124):
+
+| Folder | Icon | | Folder | Icon |
+|---|---|---|---|---|
+| `_config` | gear | | `library` | download arrow |
+| `assets` | cube | | `otls` | chip |
+| `delivery` | green check | | `recipes` | clipboard |
+| `edit` | video | | `resources` | box |
+| `export` | share arrow | | `shots` | film strip |
+| `groups` | folder tree | | `temp` | folder with clock |
+
+The icons are Windows' own (`shell32.dll`, and `imageres.dll` for the cube).
+Each folder gets a `desktop.ini` naming its icon, kept hidden, and the folder
+gets the System attribute, which is what makes Explorer read it. The setup
+wizard does this when it creates a project, and the `tt_prepare` hook on
+every launch, so existing projects get their icons at the next launch and a
+folder made later (`delivery`, `library`) gets its icon then. Only folders
+that exist get one; nothing is created for it. Explorer may show the new
+icons only after it refreshes the window (F5).
+
+A `desktop.ini` TumblePipe wrote starts with the line
+`; TumblePipe folder icon. ...`. Any other `desktop.ini` is yours and is never
+changed, so to give a folder a different icon, or none, set it in the
+folder's Properties > Customize, or remove that first line from its
+`desktop.ini`. Deleting TumblePipe's file only brings it back at the next
+launch. On Linux and macOS nothing is written.
+
+The pipeline's own tools skip `desktop.ini`: the archive and clean-up tools
+count it with the other files Windows makes on its own (`Thumbs.db`,
+`.DS_Store`), and nothing lists the top folders' files as entities, versions
+or recipes.
 
 There is no "not now": the package reads exactly one config layout and
 refuses any other (see the "is on layout vN" entry in

@@ -5,6 +5,86 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.137.0
+
+### TumbleView: a black background
+
+TumbleView draws what nothing covers black, as Karma does, where it drew
+Houdini's light-grey viewport gradient. Playblasts and the Solaris
+viewport with TumbleView show a black background; a transparent
+background (`th:alpha`, `TH_PLAYBLAST_ALPHA`) is unchanged. Nothing to
+set.
+
+### TumbleView: lights closer to Karma
+
+- **Cylinder lights** light from their side along their length, as in
+  Karma, and are about two thirds as bright as before (v1.135.0 had them
+  1.5 times Karma's, lighting round about their centre): a playblast with
+  cylinder lights comes out darker, the light stretched along the
+  cylinder and gone past its ends.
+- **Diffuse and Specular** on a light act as in Karma: Diffuse scales
+  only its diffuse light (it used to dim the highlight too) and Specular
+  only its highlight (it was ignored). A light with Specular 0 no longer
+  draws a highlight.
+- **Treat As Point** sphere lights cast hard shadows, as in Karma (they
+  were softened as if the light had a radius of 0.5).
+- **Radiance cascades** no longer draw rows of false darkening across a
+  large floor seen at a grazing angle (v1.135.0); a floor with nothing on
+  it stays fully open.
+- **Spot lights** (a light's Shaping: Cone Angle, Cone Softness, Focus,
+  Focus Tint) light as in Karma: a playblast with spots now draws their
+  cones, where it used to light all round.
+- **IES profiles** (a light's IES File, Angle Scale and Normalize) shape
+  a light as in Karma, its cone dropped as Karma does.
+- **Rect, disk and sphere lights** light by their whole size, as in
+  Karma (they lit as a point at their centre): a big light near a
+  surface lights it more softly and further round, and a box's side
+  beside a rect light is lit by the part of it in front. Their shadows,
+  and a cylinder light's, are cast from four points spread over the
+  light, so a big light's shadow is soft as in Karma, and a ball under a
+  big light no longer goes dark below its equator. A scene with many
+  such lights draws more shadow maps, up to 16 a frame as before.
+- **Dome light textures** (an HDRI) light the scene by their map, turned
+  with the dome, as Karma does (it used to be an even ambient). The dome
+  still draws no background and no reflections.
+
+The shim and core change together (`ThLight` gains the multipliers,
+the shaping, the IES file, angle scale and normalize, and the dome's
+texture, made with the new `th_dome_create`),
+so a TumblePipe update is all it takes; nothing to set.
+
+### Project folders: a `desktop.ini` in each top folder (Windows)
+
+On Windows, `tt_setup` and, on every launch, `tt_prepare` write a hidden
+`desktop.ini` into the project's top folders that exist (`_config`,
+`assets`, `shots`, `export`, `library` and so on), so Explorer shows them
+with Windows' own icons, and mark each folder System. A tool listing those
+folders sees one more file; the archive and Clean Up inventories class it
+as noise. A `desktop.ini` without TumblePipe's marker line is left alone,
+so writing your own keeps a folder as you want it; deleting one of ours
+brings it back at the next launch. Other systems are untouched.
+
+### Departments: storing nothing follows the category
+
+The browser card's **Departments…** dialog and the Entity Editor's new
+**Departments** column store through
+`config.department.departments_to_write`. An asset ticked as its category
+already gives it stores nothing (no `departments` key) and keeps following
+the category; **Inherit** removes the key; every department ticked stores
+`[]`, the whole pool, even under a category that leaves some out. **Use
+all** used to store `[]` also when the category gave the whole pool, which
+cut the asset off from later changes to its category. A script setting an
+entity's departments should store the same way.
+
+### Houdini's File menu: TumblePipe's `MainMenuCommon.xml`
+
+The package ships a `MainMenuCommon.xml` adding **File > Recover Crashed
+Workfile [TumblePipe]** after Open Recent Files; Houdini merges it with its
+own and SideFX Labs' menus. The prefs file gains `crash_notices_seen`, the
+crash files the start-up notice has offered (the last 50). Houdini names a
+crash file `crash.<hipname>.<user>_<pid>.<ext>`, a dot after the hip name;
+the docs that said `_` there are corrected.
+
 ## v1.136.0
 
 ### TumbleView: radiance cascades bounce light and reach further
@@ -16,8 +96,8 @@ scene units and up to 70% of the frame (was 2.4 and 40%), which matches a
 dome's occlusion better. A playblast with radiance cascades therefore
 differs from one made with v1.135.0: brighter where nearby surfaces are
 lit, coloured by them, and darker in large corners. Screen-space occlusion,
-the default, and the CPU path draw as before. Nothing to set: the look,
-settings and ABI are unchanged.
+the default, and the CPU path draw as before. Nothing to set: the look
+and settings are unchanged.
 
 ## v1.135.0
 

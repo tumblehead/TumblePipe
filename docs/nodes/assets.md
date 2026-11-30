@@ -743,11 +743,26 @@ Source: [`otls/lop_th.material.1.0`](../../otls/lop_th.material.1.0/th_8_8Lop_1m
 |---|---|---|
 | Material | `$OS` (the node's name) | The material prim's name |
 | Assignment | `` `lopinputprims('.', 0)` `` | Prims to bind: by default every prim the input modified |
-| Material Path | `` `lopinputprim('.', 0)`/mtl/ `` | Where the material is written: by default `mtl/` under the *first* prim the input modified |
+| Material Path From | Path | Path: the material goes under Material Path as typed. Entity: under an asset's `mtl` scope |
+| Entity | `from_context` | Entity mode: the asset whose `mtl` scope holds the material ("Browse..." to pick one). `from_context` is the open workfile's asset |
+| Material Path | `` `lopinputprim('.', 0)`/mtl/ `` | Path mode: where the material is written. By default `mtl/` under the *first* prim the input modified |
+| Use Workfile Entity | | Path mode: sets Material Path to the open workfile's asset's `mtl` scope, `/<category>/<asset>/mtl/` |
 | Purpose | *(empty)* | Binding purpose, as Assign Material's |
 
 Wire a SOP Import (or any node that authored the geometry) in front and the
 defaults bind its prims to a material under `<geo>/mtl/`.
+
+**Materials under the asset** (#120). The project keeps an asset's
+materials in its `mtl` scope, `/<category>/<asset>/mtl/`. Set Material Path
+From to Entity and the node writes there for the asset in Entity: in a
+lookdev workfile of `CHAR/mom`, `from_context` puts the material at
+`/CHAR/mom/mtl/<name>`, and a copy of the node in another asset's workfile
+follows that asset. If `from_context` has no asset to follow (an unsaved
+scene, a shot workfile), the node shows an error saying so, and Browse...
+picks one. To keep a fixed path instead, stay in Path mode and press Use
+Workfile Entity: it writes the asset's `mtl` path into Material Path once,
+and you can edit it from there. Nodes saved before this are in Path mode
+and keep their Material Path. Either way the path may end in "/" or not.
 
 **Stacking.** A th::material reports only the prims it assigned to as
 modified, not the material it made, so a chain of them each reads the

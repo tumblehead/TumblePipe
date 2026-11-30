@@ -2921,8 +2921,9 @@ full matrix — see `.woodpecker/build-*.yml`.
 
 ### hdThPlayblast: transparent background
 
-The delegate normally writes opaque frames: every pixel over the grey
-backdrop gradient, alpha 1. `TH_PLAYBLAST_ALPHA` (`1`/`true`/`on`; unset,
+The delegate normally writes opaque frames: every pixel over the black
+backdrop (`composite::BACKDROP_TOP`/`_BOTTOM`, as Karma draws what nothing
+covers; Houdini's light-grey viewport gradient up to v1.136), alpha 1. `TH_PLAYBLAST_ALPHA` (`1`/`true`/`on`; unset,
 `0`, `false` or `off` is off, the default), or the render setting
 `th:alpha` (a bool or int on the render settings, which wins over the
 variable, as `th:samples`, `th:shading`, `th:lighting`, `th:cull`, `th:transparency` and the
@@ -2983,9 +2984,15 @@ the working tree).
 The delegate syncs the Hydra light sprims (`distantLight`, `sphereLight`,
 `rectLight`, `diskLight`, `cylinderLight`, `domeLight`; `ThLightPrim` in
 `cpp/delegate.cpp`) and hands the visible ones over as authored
-(`ThFrame::lights`, `ThLight`): the transform, intensity x 2^exposure x
-diffuse, colour, colour temperature (when enabled), normalize,
-treatAsPoint, angle, radius, width, height, length. The frame's job keeps
+(`ThFrame::lights`, `ThLight`): the transform, intensity x 2^exposure,
+colour, colour temperature (when enabled), normalize, treatAsPoint, angle,
+radius, width, height, length, the diffuse and specular multipliers, and
+the ShapingAPI's cone angle, cone softness, focus, focus tint and IES file
+(resolved; the job keeps the path), angle scale and normalize, and a dome's
+texture file (`TextureCache::Dome`: decoded once per file in full float,
+colour-managed as a material's texture is, and made its light by the core,
+`th_dome_create`). The
+frame's job keeps
 a copy, so a light edit counts as a change (`_Changed`), not an edit that
 stops the background render. The per-frame value only: motion-blur
 sub-samples do not move the lights. `src/lights.rs` turns them into camera
@@ -2996,13 +3003,72 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
 
 - **Shading.** Lambert's cosine from each light, scaled by how much of it
   reaches the sample past the shadow maps (see "hdThPlayblast: shadows";
-  off, the picture is the one from before shadows, bit for bit). Distant lights are directional; sphere,
-  rect, disk and cylinder lights are points at their centre, the direction
-  and the 1/d^2 falloff worked out per sample from its rebuilt position,
-  d^2 held above the light's own size; rect and disk lights also take the
-  cosine of their emitting side (their -Z). Dome lights add an even ambient
-  of colour x intensity (textures ignored) in place of the rig's sky and
-  ground. Every light also adds a highlight where it lights the sample:
+  off, the picture is the one from before shadows, bit for bit). Distant lights are directional;
+  the others are worked out per sample from its rebuilt position. A
+  sphere light is the exact integral of the cosine over the part of the
+  sphere above the surface's horizon (Snyder's closed form,
+  `lights::lambert`, the shaders' `lambert`), its light falling off with
+  1/d^2, d^2 held above its own size; treatAsPoint is the plain cosine. A
+  rect or disk light (`Lamp::over_area`, the shaders' `over_area`) is its
+  face's vector irradiance: half of Lambert's sum over its edges of the
+  edge's angle times the unit normal of the plane through it and the
+  sample, the disk as the regular 12-gon of its area (`DISK_SIDES`). Its
+  length times the radiance is the light given, its direction the
+  highlight's; the same sum over the polygon clipped at the surface's
+  horizon (each edge cut where it crosses, and an edge along the horizon
+  closing the cut), dotted with the normal, is exactly the integral of
+  both cosines over the part of the face above the horizon, so a light
+  standing beside a box's side or half below a ball's equator lights them
+  as Karma does; nothing behind the light. On a ball and a floor under a
+  big rect, disk or sphere, without shadows, every case is within 1% of
+  Karma's (median; 3% at the 95th percentile). A cylinder light is a line
+  along its X (`LAMP_LINE`): Karma lights from its side only, each piece a
+  strip of Lambert surface 2r wide, its caps dark, so it lights broadside
+  and not past its ends; `Lamp::along_line` sums the pieces in closed form
+  (the vector irradiance, exact where the whole line is above the
+  surface's horizon). A light's diffuse scales its Lambert share (a dome's
+  ambient too) and its specular its highlight only, as in Karma. A shaped
+  light (ShapingAPI; `lights::Shaping`, the shaders' `shaped`) is scaled by
+  the angle theta between its -Z and the direction from its centre to the
+  sample, Karma's law as measured in 22.0.508: the cone by
+  `smoothstep(cos(a), cos(a (1 - min(s, 1))), cos theta)` (softness above
+  1 as 1, 0 a hard edge), the focus by `mix(focusTint, 1, cos(theta)^f)`,
+  the two multiplied; a cone of 90 degrees (UsdLux's default) is no cone,
+  Karma lighting all round then, even behind the light, where 89 and 91
+  cut, and neither is one of 180 and over. On a spot over a floor every
+  case is within 0.014 of Karma's but a hard edge's outermost degree, which
+  Karma's pixel filter blurs. An IES profile (`shaping:ies:file`;
+  `ies.rs`, the shaders' `ies_factor`) scales a light by its candela
+  towards the direction from its centre, again Karma's law in 22.0.508:
+  the raw candela times the file's candela multiplier (ballast and lumens
+  ignored), read linearly; the vertical angle from the light's -Z, the
+  horizontal from its -X towards its -Y; LM-63 symmetric files unfolded
+  (one angle, a quadrant, a half, 90 to 270); an angle scale `s` above 0
+  reads `v / s`, below 0 `180 - (180 - v) / |s|`, 0 none; Normalize
+  divides by the profile's mean over the sphere (exact, whatever the angle
+  scale). Karma drops the cone of a light with a profile and keeps its
+  focus, so here too; distant and dome lights take none, and a file that
+  cannot be read leaves the light as authored (said once on stderr). Each
+  profile is resampled once per file into a 128 x 24 table
+  (`IES_V` x `IES_H`, cached by path, size and mtime) the shaders read
+  from a storage buffer. Over a floor every case is within 0.04 of Karma's
+  but the bins on a profile's steps. Dome lights add an ambient in place
+  of the rig's sky and ground: colour x intensity, even, or times their
+  texture (`dome.rs`, the shaders' `dome_light`). Karma, measured in
+  22.0.508, reads every `texture:format` as latlong and ignores
+  `poleAxis`; in the dome's own frame direction `d` reads u =
+  atan2(d.x, -d.z) / 2 pi (its -Z on the seam, +X a quarter in) and v =
+  acos(d.y) / pi (the image's top row its +Y). A surface gets the
+  cosine-weighted mean of the map over its hemisphere: `Dome::new`
+  integrates it exactly, once per texture, for 64 x 32 normals from the
+  texture shrunk to at most 128 x 64, and a sample reads that bilinearly
+  by its normal turned into the dome's frame. A grey sphere under a smooth
+  map and under a sun is within 2% of Karma's (3% turned, tinted and
+  `angular`); nine spherical harmonics were 15% off under the sun. Up to
+  four textured domes are kept apart (`lights::MAX_DOMES`), any past them
+  joining the even dome as bright as their map's mean. A dome draws no
+  background (nor does Karma's unless its render light geometry is on) and
+  adds no highlight. Every light also adds a highlight where it lights the sample:
   its strength x the light it gives the sample x (n.h)^exponent, h
   half-way between the light and the view (see "hdThPlayblast: material
   highlights" for where the strength and exponent come from: a surface's
@@ -3010,8 +3076,9 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
   `SHININESS` 32; the rig's key peaks at 0.31). Clay is lit the same,
   with the rig's highlight on every surface; albedo and occlusion are not
   lit.
-- **Brightness is Karma's**, measured with Karma CPU (Houdini 22.0.429) on
-  a 0.5 grey Lambert plane two units under each light: the table in
+- **Brightness is Karma's**, measured with Karma CPU (Houdini 22.0.429; the
+  cylinder 22.0.508) on a 0.5 grey Lambert plane two units under each
+  light: the table in
   `src/lights.rs`, held by `lights_are_as_bright_as_in_karma`. In short a
   surface of colour `albedo` comes out `albedo x k`, with `k = L cos / pi`
   for a normalized distant light (L = intensity x 2^exposure x colour), `L
@@ -3020,8 +3087,11 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
   0.53 degrees, is nearly black in Karma, so here too; husk's own
   headlight is intensity 57225 for that reason), `L r^2 cos / d^2` for a
   sphere (normalized `L cos / (4 pi d^2)`; treatAsPoint `L cos / (pi d^2)`),
-  `L w h cos cos_e / (pi d^2)` for a rect (normalized without `w h`), and
-  `L` for a dome. Colour temperature is the Planckian locus at luminance 1
+  `L w h cos cos_e / (pi d^2)` for a rect (normalized without `w h`), the
+  line integral of `2 L r sin_a cos / (pi d^2)` along a cylinder (`sin_a`
+  the sine of the angle from its axis; normalized `L sin_a cos / (pi^2 l
+  d^2)`; the version 1.135 table's `8 L r l cos / (pi^2 d^2)`, round and
+  1.5 times too bright, came from 22.0.429), and `L` for a dome. Colour temperature is the Planckian locus at luminance 1
   (`lights::blackbody`, within 2% of Karma's tint from 3000 K to 9000 K),
   made in linear Rec.709 and taken into the frame's colour space (see
   "hdThPlayblast: colour spaces").
@@ -3031,8 +3101,9 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
   husk adds a distant light `/husk_headlight/__the_headlight` (libHUSD's
   default headlight) to a stage without lights; the delegate skips any
   light named `__the_headlight`, so such a stage keeps the rig.
-- At most 16 lights (`lights::MAX_LIGHTS`): every dome is summed into one,
-  and past that the brightest by their strength are kept.
+- At most 16 lights (`lights::MAX_LIGHTS`): every even dome is summed into
+  one, up to four textured ones kept apart, and past that the brightest by
+  their strength are kept.
 - `TH_PLAYBLAST_LIGHTS=1` lists each frame's lights as read.
   `.ci/smoke_delegate.py` (`_check_lights`) renders a grey wall through
   husk under a distant and a sphere light on the CPU and the GPU and checks
@@ -3045,8 +3116,8 @@ picture for any light set (`scene_lights()` in `gpu.rs`).
   The farm worker and `tumbleview.husk_env` pass it as
   `TH_PLAYBLAST_LIGHTING` (`viewport_env(..., lighting=)`). A look or node
   from before it existed reads `scene`.
-- Not done: light linking, shadows, light filters, shaping (spot cones,
-  IES), dome textures, mesh/portal/plugin lights, instanced lights.
+- Not done: light linking, light filters, dome reflections and backgrounds,
+  mesh/portal/plugin lights, instanced lights.
 
 ### hdThPlayblast: material highlights
 
@@ -3165,10 +3236,29 @@ structs by `gpu_data_is_laid_out_as_post_wgsl_reads_it`).
   turns) with a guard band for the filter, its centre snapped to whole
   texels from the world origin so a moving camera does not make the shadows
   crawl. The last 15% of a cascade fades into the next (smoothstep).
-- **Rect and disk lights:** one perspective map along the light's facing,
+- **Rect and disk lights:** a perspective map along the light's facing (one
+  per point it casts from, below),
   fitted to the corners of what is seen (80 degrees at most).
 - **Sphere and cylinder lights:** six faces in one layer (a 3 x 2 grid of
-  tiles), for the 4 nearest the camera (`MAX_CUBES`); the rest cast none.
+  tiles), for the 4 nearest the camera (`MAX_CUBES`); the rest cast none. A
+  treatAsPoint sphere is a point: its filter is not widened by its radius
+  (the shim's fallback, 0.5, made its shadows soft where Karma's are hard),
+  only the least PCSS width.
+- **Lights with a size** (rect, disk, sphere but treatAsPoint, cylinder)
+  cast from `AREA_POINTS` (4) points over them (`casting_points`: a rect's
+  or disk's quarters' centres, a cylinder's along its length, a sphere's
+  tetrahedron at 0.6 of its radius), a map or cube each, the PCSS width
+  each point's half of the light's. The lookup weighs each point's
+  visibility by the light it gives the surface (its cosine at the surface
+  over the squared distance, a rect's or disk's own cosine too), so a point
+  below the surface's horizon counts for nothing: a big light low over a
+  ball lights its lower half by the far side, as Karma does (cast from the
+  centre alone it was 30% dark there), and a ball's penumbra on the floor
+  under a rect or disk is within 2% of Karma's (it was 9 to 12% off; a
+  sphere light's 4%, was 6%). Every light that casts keeps a map from its
+  centre first; the layers left (of 16) go 3 more at a time to the lights
+  with a size nearest the camera, ties by the lights themselves, so the
+  order of the scene's lights changes nothing.
 - **Lookup:** the point pushed along its normal by `NORMAL_OFFSET` texels x
   1/max(N.L, 0.1), the depth compared on the receiver's plane (exact for
   perspective maps) less a per-cascade bias and a slope bias (at most a
@@ -3228,12 +3318,15 @@ interval split, which azeroth found loses thin occluders.
   over its directions in the `bounce` buffer (the pixels' bounce, then the
   probes', then a plane for the blur). The merge takes the bounce of the
   cascade whose occlusion it keeps, from probes on the pixel's own surface
-  only (depth within 2%, facing as it does, without the occlusion's
-  fallback): a parallel surface behind, such as the floor behind a box's
-  top or at its foot, holds the light that came off this one, and the box
-  would bounce its own colour onto itself. `blur_bounce_across` /
-  `blur_bounce_down` smooth it over 16 pixels (every other one, the same
-  surface only), since a probe's few directions show as blotches a probe
+  only (within 2% of the pixel's distance off its tangent plane, facing as
+  it does, without the occlusion's fallback): a parallel surface, such as
+  the floor behind a box's top or at its foot, holds the light that came
+  off this one, and the box would bounce its own colour onto itself. Not
+  by depth alone: a coarse cascade's probe on the floor a dozen pixels
+  below a box's top faced as the top does and stood as deep, so the top
+  took its own light back (version 1.136's bounce before release).
+  `blur_bounce_across` / `blur_bounce_down` smooth it over 16 pixels (every
+  other one, the same surface by the same test), since a probe's few directions show as blotches a probe
   wide; `accumulate` adds it times the surface's colour. So the picture is
   the light times the occlusion plus one bounce of the ambient and the
   lamps. Albedo and occlusion shading have no lighting to bounce.
@@ -3263,15 +3356,27 @@ interval split, which azeroth found loses thin occluders.
   gather and draws screen-space occlusion whatever is asked. Artists set it
   as **Occlusion method** in the farm dialog's playblast (the look's
   optional `ao_method`) and **Occlusion Method** on the th::playblast nodes.
+- **A probe's own pixel never occludes it.** A step that lands back in it
+  unprojected a rounding error off the probe, in a direction of its own,
+  which passed the tangent-plane test about half the time: horizontal rows
+  of false occlusion down to 0.6 on a big floor seen from eye height
+  through a 60-degree lens (version 1.135; the tests' 90-degree camera
+  hid it, the finer cascades spanning more pixels there).
 - **Tests:** `gpu.rs` `the_probe_gather_leaves_a_convex_box_open` (a lone
-  flat-faced box within 2% of open), `the_probe_gather_darkens_the_floor_at_a_boxs_foot`
+  flat-faced box within 2% of open), `the_probe_gather_leaves_an_open_floor_open`
+  (a lone floor within 2% of open under any pitched, zoomed camera),
+  `the_probe_gather_darkens_the_floor_at_a_boxs_foot`
   (adding a box only darkens the floor, by 15% at its foot),
   `the_probe_gather_repeats_and_stays_out_of_the_way` (bit-for-bit repeats;
   nothing changes with the occlusion off or on the CPU),
   `the_bounce_carries_the_colour_of_what_is_about` (lit = unoccluded light
   x occlusion + a bounce that never takes light away; a black box bounces
   next to nothing, a coloured one its own hue and k times the light at k
-  times the colour), `the_bounce_never_brings_more_than_it_sees` (under any
+  times the colour), `a_box_never_bounces_its_own_light_onto_itself` (on a
+  black floor, wherever the box stands and however turned, its pixels get
+  none of its own light; its inside culled, which its outline would show
+  where a sample falls on an edge its front and back share),
+  `the_bounce_never_brings_more_than_it_sees` (under any
   scene lights, shadows, clay and frame size, at most the surface's colour
   times the frame's brightest light), `only_lit_and_clay_shading_bounce`;
   `ffi.rs`

@@ -70,6 +70,9 @@ class PipelinePrefs:
     # and each tab's column order and hidden columns. Shaped and checked by
     # tumblepipe.asset_browser.entity_editor_layout.
     entity_editor: dict = field(default_factory=dict)
+    # The crash files the start-up notice has offered already, by file
+    # name, so each is offered once (pipe.houdini.crash_recovery, #123).
+    crash_notices_seen: list = field(default_factory=list)
     prefs_version: int = _PREFS_VERSION
 
 
@@ -136,6 +139,9 @@ def load_prefs() -> PipelinePrefs:
             data["entity_editor"]
             if isinstance(data.get("entity_editor"), dict) else {}
         ),
+        crash_notices_seen=[
+            name for name in data["crash_notices_seen"] if isinstance(name, str)
+        ] if isinstance(data.get("crash_notices_seen"), list) else [],
     )
 
 

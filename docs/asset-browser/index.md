@@ -367,7 +367,7 @@ in sections with a line between each, and TumbleTrove ends with **Refresh Thumbn
 | | **Open in Database Editor…** | Opens the **Database Editor** window on this entity. |
 | The entity | **Edit Description…** | Edits the `description.txt` sidecar in the entity's folder (dialog **Edit Description**). Shown on the Info tab. |
 | | **Tasks…** | Opens TumbleTrove's **Tasks — *name*** dialog for the entity's todo list. |
-| | **Departments…** | Which departments this entity uses (**Departments — *name***, tick boxes, **Use all (inherit)**, **Apply**); see [Configuration → Per-entity assignment](../configuration.md#per-entity-assignment). |
+| | **Departments…** | Which departments this entity uses (**Departments — *name***, where the ticks come from, tick boxes, **Use all**, **Apply**); see [Configuration → Per-entity assignment](../configuration.md#per-entity-assignment). |
 | | **Select Thumbnail…** / **Capture Thumbnail** | See [Cards](#cards). |
 | Leaving | **Clear Root** | Shots only, and only when a Root is set directly on the shot (not inherited from the sequence). Clears it. |
 | | **Remove from Multi: *name*** / **Remove from Root: *name*** | One entry per container the entity belongs to. |

@@ -60,7 +60,9 @@ Desktop does not report an error. Details and the exit contract are in
 ## 3. Launch
 
 Launch the project from TumbleTrove Desktop. Two things can appear before
-Houdini does, both from the `tt_prepare` hook that runs on every launch:
+Houdini does, both from the `tt_prepare` hook that runs on every launch
+(which on Windows also gives the project's top folders their
+[Explorer icons](configuration.md#folder-icons-windows)):
 
 - **TumblePipe — project configuration** ("This project could not be
   migrated") — the project's `_config/` is behind the version this

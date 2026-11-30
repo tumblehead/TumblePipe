@@ -12,6 +12,39 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.136.0 — 2026-11-30
+
+### Features
+- feat(cinedex): play a render on its way from a clip's Version menu, and clip Details… (`2d07fe0e`)
+- feat(entity-editor): saved column presets (#118) (`dc036f0a`)
+- feat(entity-editor): column menu stays open while ticking columns (#116) (`959e5d22`)
+- feat(entity-editor): sequences pick assets the way shots do (#117) (`79403fa6`)
+- feat(tumbleview): one bounce of light from radiance cascades (TP #109) (`ac4a0d85`)
+
+### Fixes
+- fix(farm): mark_scene_publishes asks scene_is_untitled, the farm fake marks (`3b6bbf04`)
+- fix(farm): a Farm Submit publish says so on the open workfile's export nodes (`cb597478`)
+
+### Performance
+- perf(farm): look up a workfile only for publishes the scene has nodes for (`0d935ca7`)
+
+### Documentation
+- docs(tests): list today's farm-submit, publish-run and Entity Editor modules (`94e12e31`)
+- docs(farm): a Farm Submit publish of the open workfile marks its export nodes (`d7bdc1da`)
+- docs(tumbleview): th:aoMethod's comment notes the cascades' bounce (`64980bae`)
+- docs(tumbleview): radiance cascades bounce light and reach 6 units (`337eaf35`)
+
+### Tests
+- test: presets survive layout changes and the prefs file; render time never negative (`59d25fb1`)
+- test(entity-editor): column menu, sequence Assets and column presets offscreen (`8a6e3229`)
+- test(farm): marking export nodes never blocks a Farm Submit, and watch never saves (`8262530d`)
+- test(farm): Farm Submit marks the open workfile's export nodes it publishes (`690ec41b`)
+- test(tumbleview): the bounce scales with its source and stays within what it sees (`959bac14`)
+- test(tumbleview): the bounce keeps the occlusion and carries its source's hue (`51890603`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.135.0 (`21ff5e22`)
+
 ## v1.135.0 — 2026-11-29
 
 ### Features
