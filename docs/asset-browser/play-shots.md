@@ -94,7 +94,7 @@ is on the clip (up to 1.112.0 the clip said only "No take fits its rule"):
 | --- | --- |
 | **No playblast or render yet** | Nothing of the shot has been published: no playblast, and no render with every frame. |
 | **Render not finished, no playblast** | As above, but a render is on disk with frames missing: it is still going, or stopped short. It shows by itself once every frame is there. |
-| **Only check renders so far** | The shot has only check renders (Farm Submit's Step) or Frame List renders. Those are never shown by themselves: right-click the clip and choose a version. |
+| **Only check renders so far** | The shot has only check renders (Farm Submit's Check render) or Frame List renders. Those are never shown by themselves: right-click the clip and choose a version. |
 | **Nothing from lighting yet** | The clip is set to a department that has no playblast or finished render of this shot. Right-click > **Best available** shows what the shot has. |
 | **No render yet**, **No playblast yet**, **Render not finished** | The clip is set to a source (render or playblast) the shot has none of yet. |
 | **v0012 is not there** | The clip is pinned to a version that was removed, or to a render that no longer has every frame. Choose another version. |
@@ -123,11 +123,13 @@ its frames does not open; its clip says why.
 
 ### Check renders
 
-A render with a **Step** above 1 (Farm Submit, every Nth frame) is a check
-render, never published ([Stepped renders](submit-jobs.md#stepped-renders)):
-its version's `context.json` says `"published": false`. Its frames are all
-there on its step, so it plays (each frame held until the next), but it is
-never the shot's render. Like a frame list's, the editor shows it only when
+A render made with Farm Submit's **Check render** ticked is a check
+render, never published ([Check renders](submit-jobs.md#check-renders)):
+its version's `context.json` says `"published": false` (so do the stepped
+renders made before TP #134). Its frames are all there on its step, so it
+plays (each frame held until the next), but it is never the shot's render.
+A render on a **Step** above 1 without Check render is published and plays
+as the shot's render, each frame held until the next. Like a frame list's, the editor shows it only when
 you choose it: Best available, a department's newest version, a shot
 opening and View > Show pass over its EXRs, its stacks of layers and the
 render department's review movie of it, so a clip never switches to it by

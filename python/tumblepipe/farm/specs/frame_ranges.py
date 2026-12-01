@@ -48,9 +48,13 @@ PLACEHOLDER = 'First → Last'
 #: Warnings column, the submit log).
 NOT_PUBLISHED = 'multi-range renders are not published'
 
-#: The same for a shot render on a Step above 1 (Remy, 2026-11-17): its
-#: frames have gaps, so it is never the shot's render (a daily, the edit
-#: and a comp want every frame).
+#: The same for a shot render with Farm Submit's **Check render** ticked
+#: (TP #134): a look, never the shot's render.
+CHECK_NOT_PUBLISHED = 'check renders are not published'
+
+#: What Farm Submit said of a Step above 1 before TP #134. A stepped render
+#: is now published unless Check render is ticked (:data:`CHECK_NOT_PUBLISHED`);
+#: kept for scripts that import it, nothing in the pipeline says it.
 STEPPED_NOT_PUBLISHED = 'stepped renders are not published'
 
 _SEPARATORS = re.compile(r'[\s,]+')

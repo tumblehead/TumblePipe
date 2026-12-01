@@ -466,10 +466,11 @@ each frame it lacks holding the nearest one it has (its first before its
 range, its last after it; the log names how many, `WARNING: comps every
 frame of … : N frames held`), or black where the import's **Missing
 Frames** is Empty (`… : N frames black (Missing Frames: Empty)`).
-Beside a stepped render the imports read that render instead (pinned to
-its versions when the job runs), on any **Step** and any frames of the
-comp, holding the frames the render does not make, and the comp is a
-check comp. The cell shows whether the
+Beside a stepped render or a check render the imports read that render
+instead (pinned to its versions when the job runs), on any **Step** and any
+frames of the comp, holding the frames the render does not make; beside a
+check render the comp is a check comp, beside a published stepped render it
+publishes (on Step 1). The cell shows whether the
 newest comp is older than the newest render. Its settings follow the
 node's: **Preview frames**, **Frames** (the render's range, else the shot's,
 unless you type your own), **Step**, **Batch**, **Pool**, **Priority** and
@@ -520,7 +521,7 @@ the shot's comp. Its frame stacks record `"published": false` in their
 is left out of the chain, with a `WARNING:` line in the submit log (Submit
 lists the check comps before it sends them, with the frames each holds;
 Farm Submit's Warnings column names a stepped Comp, and a Comp beside a
-stepped render, with the frames it holds). A frame a check render lacks is
+check render, with the frames it holds). A frame a check render lacks is
 held from the nearest frame it has, on the farm as in the session
 (Soren, 2026-11-23: a Step 1 comp of a Step 2 render); nothing that reads a
 check render publishes. See
@@ -705,7 +706,12 @@ in a Karma render, where the screen-space tiers darken creases and edges.
 In lit and clay shading they also bounce light: what they see, lit by the
 scene's lights, lights the surface in turn, so a red wall tints the floor
 beside it and the shadow side of a ball picks up the floor's light, about
-as Karma's first diffuse bounce does. It costs about as much as the
+as Karma's first diffuse bounce does (where the light's path is on
+screen). Their occlusion darkens the sky's light (the ambient and dome
+lights) and lamps that cast no shadow; a lamp whose shadows are drawn is
+darkened by its shadows only, as in Karma. Every sample of a pixel takes
+the occlusion of the surface it lies on, so outlines stay as smooth as
+with the screen-space occlusion. It costs about as much as the
 screen-space occlusion. The CPU, which the farm and
 husk use unless told otherwise (`TH_PLAYBLAST_GPU=1`, below), draws the
 screen-space occlusion. Details in [Development → hdThPlayblast: radiance cascade

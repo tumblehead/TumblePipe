@@ -14,7 +14,7 @@ here, so the farm renders what the artist saw; the workfile itself is not
 changed. Before it submits, it lists the shot channels no import reads and
 asks.
 
-An import reading a check render (Farm Submit's Step) is frozen on any
+An import reading a check render (Farm Submit's Check render) is frozen on any
 frames (Soren, 2026-11-23: a Step 1 comp of a Step 2 render; 2026-11-24: a
 comp longer than the check render); a frame the check render lacks is held
 from its nearest rendered frame, its first before its range and its last
@@ -315,11 +315,11 @@ def plan_submits(clicked: ExportComp) -> list[ShotSubmit]:
         except comp.CompError as error:
             raise submit.settings._error(str(error)) from None
         # From Config: a read whose import holds missing frames (a check
-        # render on Automatic, any read on Hold) shows its first and last
-        # frame past its range, so it does not narrow it (Soren,
-        # 2026-11-24).
+        # render or a published stepped one on Automatic, TP #134; any read
+        # on Hold) shows its first and last frame past its range, so it
+        # does not narrow it (Soren, 2026-11-24).
         holding = comp.read_holds(
-            (channel, hold_frames.holds(node.get_missing_setting(), resolved.check_step))
+            (channel, hold_frames.holds(node.get_missing_setting(), comp.hold_step(resolved)))
             for node, resolved_reads in node_reads for channel, resolved in resolved_reads.items()
         )
         ranges = _read_ranges(submit.shot_uri, reads)

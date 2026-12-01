@@ -163,7 +163,7 @@ def _derived_entries(plan: Plan) -> list[dict]:
                 published=item.published and not item.partial and not item.unreadable,
             )
     # Renders: only the latest version of each series is worth re-making,
-    # its newest published one: a check render (Farm Submit's Step,
+    # its newest published one: a check render (Farm Submit's Check render,
     # ``published: false``) is never it, nor re-made.
     latest_render: dict[str, int] = {}
     for entry in entries.values():

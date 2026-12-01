@@ -118,7 +118,7 @@ impl NoTake {
         };
         match self {
             NoTake::Nothing => format!("Nothing to play yet: no playblast of this shot has been published and it has no finished render.{rendering}"),
-            NoTake::OnlyUnpublished => "This shot has only check renders (Farm Submit's Step) or Frame List renders so far, and those are never shown by themselves. Right-click the clip and choose a version to show one.".into(),
+            NoTake::OnlyUnpublished => "This shot has only check renders (Farm Submit's Check render) or Frame List renders so far, and those are never shown by themselves. Right-click the clip and choose a version to show one.".into(),
             NoTake::Department(department) => format!(
                 "This clip is set to show {department}, which has no playblast or finished render of this shot yet. Right-click the clip and choose Best available to show what the shot has."
             ),

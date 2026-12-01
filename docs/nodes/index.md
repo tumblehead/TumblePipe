@@ -151,7 +151,8 @@ are reached through the recipes radial menu rather than the Tab menu:
 ([`radial_menus/tumblepipe_pipeline.json`](../../radial_menus/tumblepipe_pipeline.json)):
 an **Asset** submenu (Import Layer, Import Assets, Export Layer) and a
 **Render** submenu (Mattes, LPE Tags, Render Settings, Render Vars), plus
-project info and a cache refresh. See [Radial menus](../radial-menus.md).
+project info and a cache refresh. The Asset and Render entries are LOPs,
+greyed over any other network. See [Radial menus](../radial-menus.md).
 The radial only registers when the `tumbleradial` package is installed.
 
 ## Shared concepts

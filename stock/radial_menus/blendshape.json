@@ -3,7 +3,8 @@
   "name": "tumblepipe_blendshape",
   "label": "Blendshape",
   "key": "Shift+Space",
-  "context": "network.sop",
+  "context": "department",
+  "pane": "network.sop",
   "when": {
     "department": [
       "blendshape"

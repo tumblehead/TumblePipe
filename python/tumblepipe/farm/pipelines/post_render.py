@@ -66,10 +66,11 @@ class Shot:
     # rendered, comped and encoded, but never published: no daily, no
     # copy to the edit.
     frame_ranges: tuple[tuple[int, int], ...] | None = None
-    # A check render (Farm Submit's Step on a shot, Remy 2026-11-17): its
-    # frames have gaps, so like a multi-range render it is rendered,
-    # denoised and encoded but never published, and its frame stacks never
-    # read as the shot's render (``context.json``'s ``published``).
+    # A check render (Farm Submit's Check render on a shot, TP #134; any
+    # Step): a look, so like a multi-range render it is rendered, denoised
+    # and encoded but never published, and its frame stacks never read as
+    # the shot's render (``context.json``'s ``published``). A stepped render
+    # without it is published, complete on its step.
     check_render: bool = False
 
     @property
@@ -138,7 +139,7 @@ def write_framestack_context(
         # A multi-range render's (#84): the version holds only these frames
         # of first..last, so it never reads as a complete render
         **shot.frame_ranges_entry,
-        # A check render's (Farm Submit's Step): complete on its step, but
+        # A check render's (Farm Submit's Check render): complete on its step, but
         # never the shot's render (pipe.paths.render.is_published)
         **({'published': False} if shot.check_render else {}),
         **({} if reads is None else dict(reads = reads))

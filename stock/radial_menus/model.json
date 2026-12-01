@@ -3,7 +3,8 @@
   "name": "tumblepipe_model",
   "label": "Model",
   "key": "Shift+Space",
-  "context": "network.sop",
+  "context": "department",
+  "pane": "network.sop",
   "when": {
     "department": [
       "model"

@@ -21,7 +21,8 @@ struct Globals {
     // w11, w15, |proj[5]| * height / 2 (pixels_per_unit), AO_MAX_SCREEN * height
     proj_w: vec4<f32>,
     // AO_TIERS: radius, strength (xy, zw); tier2's z 1 = the radiance
-    // cascades bounce light (lit and clay shading)
+    // cascades bounce light (lit and clay shading), its w 1 = the occlusion
+    // is theirs (on, Frame::ao_cascades)
     tiers01: vec4<f32>,
     tier2: vec4<f32>,
     // AO_FADE_PX.0, AO_FADE_PX.1, AO_GAIN, AO_BIAS
@@ -71,7 +72,8 @@ struct Lamp {
 };
 
 struct Layer {
-    // this layer's sample offset from the pixel centre (x, y down)
+    // this layer's sample offset from the pixel centre (x, y down), the
+    // first layer's (zw: the radiance cascades are gathered from it)
     offset: vec4<f32>,
     // layer index, first of its taps in `spirals`
     index: vec4<u32>,
@@ -477,34 +479,61 @@ fn blur_bounce_down(@builtin(global_invocation_id) id: vec3<u32>) {
 // TP #109 phase 2: occlusion from a multi-resolution probe gather
 // (screen-space radiance cascades as azeroth runs them: every cascade
 // marches from its probe out to its full range, no interval split), in
-// place of `occlude` under Frame::ao_cascades, from the first sample only
-// (gpu.rs post_pass); GPU only, the CPU path has none. Each
+// place of `occlude` under Frame::ao_cascades, gathered from the first
+// sample only (gpu.rs post_pass); GPU only, the CPU path has none. Each
 // cascade reaches RC_RADII: a probe every 2, 4, 8
 // pixels looking in 4, 16, 64 directions over the hemisphere about its
 // normal, its occlusion the mean over them of 1 - t / radius at the first
-// hit t. The probes sit in `across` (free until the blur), cascade
+// hit t. A ray steps out from the probe, farther apart the farther out;
+// where a step lands behind the depth, on nothing drawn or off the screen,
+// the gap since the last step in front is halved RC_REFINE times towards
+// what it crossed (`rc_refine`), and that is the hit if it occludes. The
+// probes sit in `across` (free until the blur), cascade
 // after cascade; `occlude_cascades` merges each cascade's four nearest
 // probes into the pixel, weighted by how well their depth and normal agree.
+// Every other sample takes the first sample's occlusion and bounce from
+// the pixel and its neighbours whose first sample lay on its own surface
+// (`cascades_on`, in `accumulate`): taken from the pixel's alone, a sample
+// across an outline took the other surface's and the outline came out
+// stepped (8 samples, a Cornell box at 1K: 0.028 off the samples gathered
+// each on their own along its outlines, 0.0056 now, 0.0024 off them).
 //
 // They bounce light too (lit and clay shading, g.tier2.z): `radiance` first
 // writes the light each pixel sends on into `color`; a probe's ray that hits
 // adds the light of the pixel it hit, and the probe keeps the mean over its
-// directions in `bounce`. The merge takes the bounce of the cascade whose
-// occlusion it keeps (the light from what took the sky away),
-// `blur_bounce_*` smooth it, and `accumulate` adds it times the surface's
-// colour: one bounce of the ambient and the lamps, shadowed. Measured
-// against Karma's one diffuse bounce on a coloured room (scratch stage,
-// 16 px blocks): the bounce follows Karma's with correlation 0.73 to 0.84
-// per channel at about four fifths of its strength (what lies off screen or
-// past the reach adds none).
+// directions in `bounce` (cosine-weighted, so the mean is the light the
+// surface takes, in the units `accumulate` multiplies by its colour). The
+// merge takes the bounce of the cascade whose occlusion it keeps (the
+// light from what took the sky away), `blur_bounce_*` smooth it, and
+// `accumulate` adds it times the surface's colour: one bounce of the
+// ambient and the lamps, shadowed. The occlusion is the sky's: it scales
+// the ambient, the domes and the lamps that cast no shadow, while a lamp
+// casting one takes its shadow alone (lamp_occlusion).
+//
+// Measured against Karma 22's one diffuse bounce (diffuse limit 1, its
+// glossy reflections taken out) on a Cornell box framed whole at 512 px:
+// the whole frame 0.034 to Karma's 0.0375, the back wall and the short
+// box's front within 3%, the ceiling 77% (it takes much of its light from
+// the tall box's top, which the camera does not see; lowered into view,
+// 113%).
+// The bounce had been a third of Karma's on the ceiling: a step past a
+// surface by the screen's edge or the box's outline landing off the
+// screen or on nothing drawn counted as open sky, the reach was held to
+// 0.7 of the screen, and the occlusion took half the light off the
+// lamp-lit walls on top of their shadows. What lies off screen, or past
+// the reach, still adds none.
 
 const RC_CASCADES: u32 = 3u;
 // Each cascade's reach (scene units) and the most of the screen's height
 // it may span: the last reaches across a room, which the bounce needs and
 // which brings the occlusion closer to a dome's (Karma, no bounce: 0.83
-// correlation over 16 px blocks, 0.69 at 2.4 units and 40%).
+// correlation over 16 px blocks, 0.69 at 2.4 units and 40%). At 0.7 of the
+// screen a Cornell box's ceiling, framed whole, could not reach the floor
+// it takes its light from (a fifth darker); past 1.5 nothing changed.
 const RC_RADII = array<f32, 3>(0.15, 0.6, 6.0);
-const RC_MAX_SCREEN: f32 = 0.7;
+const RC_MAX_SCREEN: f32 = 1.5;
+// How often a ray's last step is halved towards what it crossed.
+const RC_REFINE: u32 = 5u;
 
 fn rc_radius(c: u32) -> f32 {
     return RC_RADII[c];
@@ -565,6 +594,74 @@ fn rc_noise(xy: vec2<u32>) -> f32 {
     return sh.noise[at / 4u][at % 4u];
 }
 
+// Where a probe's ray landed: off the screen (0), on the probe's own pixel
+// (1), on a pixel with nothing drawn (2), in front of the pixel's depth (3)
+// or behind it (4); the pixel, its distance and how far behind.
+struct Land {
+    state: u32,
+    at: vec2<u32>,
+    d: f32,
+    behind: f32,
+};
+
+fn rc_land(q_in: vec3<f32>, px: vec2<u32>) -> Land {
+    var l = Land(0u, vec2<u32>(0u), 0.0, 0.0);
+    // The pixel whose sample (at its centre + the layer's offset) is nearest.
+    let q = project(q_in) - vec3<f32>(layer.offset.x, layer.offset.y, 0.0);
+    if (q.x < 0.0 || q.y < 0.0 || q.x >= f32(g.size.x) || q.y >= f32(g.size.y)) {
+        return l;
+    }
+    l.at = vec2<u32>(u32(q.x), u32(q.y));
+    // The probe's own pixel holds its own surface, which never occludes
+    // it. Unprojected again below it came out a rounding error off p0, in a
+    // direction of its own, which passed the tangent-plane test about half
+    // the time: rows of false occlusion down to 0.6 on a floor the finer
+    // cascades span a pixel or two of.
+    if (l.at.x == px.x && l.at.y == px.y) {
+        l.state = 1u;
+        return l;
+    }
+    l.d = distance[l.at.y * g.size.x + l.at.x];
+    if (l.d < 0.0) {
+        l.state = 2u;
+        return l;
+    }
+    l.behind = q.z - l.d;
+    l.state = select(3u, 4u, l.behind > 0.0);
+    return l;
+}
+
+// A ray went from in front of the depth at `lo` to behind it, onto nothing
+// or off the screen at `hi`: the gap halved RC_REFINE times towards where.
+fn rc_refine(p: vec3<f32>, dir: vec3<f32>, lo_in: f32, hi_in: f32, px: vec2<u32>) -> f32 {
+    var lo = lo_in;
+    var hi = hi_in;
+    for (var b = 0u; b < RC_REFINE; b = b + 1u) {
+        let mid = 0.5 * (lo + hi);
+        let s = rc_land(p + dir * mid, px).state;
+        if (s == 1u || s == 3u) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return hi;
+}
+
+// Whether the surface a ray landed behind occludes the probe at `p0`
+// facing `n`: within `thickness` of it, and only from above the probe's
+// tangent plane (AO_BIAS, as `occlude`'s taps): a convex surface's own
+// never is, however steeply the pixel's one depth stands for the place
+// the step landed on.
+fn rc_occludes(l: Land, p0: vec3<f32>, n: vec3<f32>, thickness: f32) -> bool {
+    if (l.state != 4u || l.behind >= thickness) {
+        return false;
+    }
+    let s = unproject(f32(l.at.x) + 0.5 + layer.offset.x, f32(l.at.y) + 0.5 + layer.offset.y, l.d);
+    let v = s - p0;
+    return dot(v, n) > g.ao.w * sqrt(dot(v, v));
+}
+
 // One cascade's probe: its occlusion, -1 where it stands on nothing.
 @compute @workgroup_size(8, 8)
 fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -623,47 +720,53 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
         let a = 6.2831855 * fract(f32(k) * 0.618034 + turn);
         let r = sqrt(u1);
         let wdir = t1 * (r * cos(a)) + t2 * (r * sin(a)) + n * sqrt(max(1.0 - u1, 0.0));
+        // The last step in front of the depth (or the probe itself), and
+        // whether the last step landed on something drawn.
+        var last = 0.0;
+        var was_drawn = true;
         for (var i = 0u; i < steps; i = i + 1u) {
             let f = (f32(i) + jitter) / f32(steps);
             let t = radius * f * f + radius * 0.02;
-            // The pixel whose sample (at its centre + the layer's offset)
-            // is nearest.
-            let q = project(p + wdir * t) - vec3<f32>(layer.offset.x, layer.offset.y, 0.0);
-            if (q.x < 0.0 || q.y < 0.0 || q.x >= f32(w) || q.y >= f32(h)) {
+            let l = rc_land(p + wdir * t, px);
+            if (l.state == 1u || l.state == 3u) {
+                last = t;
+                was_drawn = true;
+                continue;
+            }
+            // Over nothing drawn since the last step: open sky so far.
+            if (l.state == 2u && !was_drawn) {
+                last = t;
+                continue;
+            }
+            // Behind the depth, onto nothing or off the screen since the
+            // last step: what it crossed, if anything, lies between the two.
+            // The far steps are a sixth of the reach apart and more, and
+            // the step past a surface near the screen's edge or its
+            // outline landed off it or on nothing drawn, which counted as
+            // open sky: a Cornell box's ceiling took a third of the light
+            // the floor and walls send it.
+            var hit_t = -1.0;
+            var hit = l;
+            let tr = rc_refine(p, wdir, last, t, px);
+            let lr = rc_land(p + wdir * tr, px);
+            if (rc_occludes(lr, p0, n, thickness)) {
+                hit_t = tr;
+                hit = lr;
+            } else if (rc_occludes(l, p0, n, thickness)) {
+                hit_t = t;
+            }
+            if (hit_t >= 0.0) {
+                occluded = occluded + 1.0 - hit_t / radius;
+                if (gi) {
+                    gathered = gathered + color[hit.at.y * w + hit.at.x].xyz;
+                }
+                break;
+            }
+            if (l.state == 0u) {
                 break; // off screen: open sky
             }
-            let ix = u32(q.x);
-            let iy = u32(q.y);
-            // The probe's own pixel holds its own surface, which never
-            // occludes it. Unprojected again below it came out a rounding
-            // error off p0, in a direction of its own, which passed the
-            // tangent-plane test about half the time: rows of false
-            // occlusion down to 0.6 on a floor the finer cascades span a
-            // pixel or two of.
-            if (ix == px.x && iy == px.y) {
-                continue;
-            }
-            let dq = distance[iy * w + ix];
-            if (dq < 0.0) {
-                continue;
-            }
-            let behind = q.z - dq;
-            if (behind > 0.0 && behind < thickness) {
-                // The surface the pixel holds occludes only from above the
-                // probe's tangent plane (AO_BIAS, as `occlude`'s taps): a
-                // convex surface's own never is, however steeply the pixel's
-                // one depth stands for the place the step landed on.
-                let s = unproject(f32(ix) + 0.5 + layer.offset.x, f32(iy) + 0.5 + layer.offset.y, dq);
-                let v = s - p0;
-                if (dot(v, n) > g.ao.w * sqrt(dot(v, v))) {
-                    let reach = 1.0 - t / radius;
-                    occluded = occluded + reach;
-                    if (gi) {
-                        gathered = gathered + color[iy * w + ix].xyz;
-                    }
-                    break;
-                }
-            }
+            last = t;
+            was_drawn = l.state != 2u;
         }
     }
     across[out] = occluded / f32(dirs);
@@ -1313,6 +1416,12 @@ fn shadow_sample(vi: u32, p: vec3<f32>, n: vec3<f32>, slope: f32, bias_texels: f
     k.bias = (bias_texels + min(tangent, 1.0)) * texel;
 
     var radius = sh.k0.z;
+    // shadow::local_widest: a local light's penumbra is the light's, not
+    // the map's.
+    var widest = sh.k1.y;
+    if (local) {
+        widest = sh.k1.z;
+    }
     if (pcss >= 0.0) {
         var sum = 0.0;
         var count = 0.0;
@@ -1327,7 +1436,7 @@ fn shadow_sample(vi: u32, p: vec3<f32>, n: vec3<f32>, slope: f32, bias_texels: f
             if (i % 2u == 1u) {
                 o = pair.zw;
             }
-            let d = turned(o, sh.k1.y, rot);
+            let d = turned(o, widest, rot);
             let t = shadow_tap(k, d.x, d.y);
             if (t.x < t.y) {
                 sum = sum + t.x;
@@ -1342,7 +1451,7 @@ fn shadow_sample(vi: u32, p: vec3<f32>, n: vec3<f32>, slope: f32, bias_texels: f
             if (local) {
                 width = width / max(blocker, 1e-6);
             }
-            radius = clamp(width / (2.0 * texel), sh.k1.x, sh.k1.y);
+            radius = clamp(width / (2.0 * texel), sh.k1.x, widest);
         }
     }
     let t0 = shadow_tap(k, 0.0, 0.0);
@@ -1402,7 +1511,8 @@ fn visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, rot: vec2<f32>) 
     }
     if (kind == 2u || kind == 3u) {
         let points = u32(info.w);
-        var stride = 1u;
+        // shadow::RECT_FACES a rect's or disk's point, a cube's six.
+        var stride = 5u;
         if (kind == 3u) {
             stride = 6u;
         }
@@ -1423,8 +1533,10 @@ fn visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, rot: vec2<f32>) 
             }
             let lj = d * (1.0 / sqrt(dd));
             var w = max(dot(n, lj), 0.0) / dd;
-            if (stride == 1u) {
-                w = w * max(dot(v.back.xyz, lj), 0.0);
+            if (kind == 2u) {
+                // The rect's or disk's own cosine: its first face looks
+                // along its facing.
+                w = w * max(dot(sh.views[first + j * stride].back.xyz, lj), 0.0);
             }
             if (w <= 0.0) {
                 continue;
@@ -1471,15 +1583,22 @@ fn shadow_rotation(xy: vec2<u32>) -> vec2<f32> {
     return vec2<f32>(cos(a), sin(a));
 }
 
+// The occlusion lamp `i`'s light takes, of `occ`: x (the ambient's) for a
+// lamp that casts no shadow, y for one whose shadow this frame draws.
+fn lamp_occlusion(i: u32, occ: vec2<f32>) -> f32 {
+    return select(occ.x, occ.y, sh.head.y != 0.0 && sh.lamps[i].info.x != 0.0);
+}
+
 // composite::light_seen: the surface at camera-space point `p` with the
 // packed highlight `packed` (composite::Highlight::pack): a material's
-// (light_material), else the rig's (light_rig).
-fn light(shading: u32, surface: vec3<f32>, packed: f32, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
+// (light_material), else the rig's (light_rig), scaled by `occ` (1, 1:
+// as lit).
+fn light(shading: u32, surface: vec3<f32>, packed: f32, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>, occ: vec2<f32>) -> vec3<f32> {
     let m = unpack_material(packed);
     if (shading == 0u && m.is) {
-        return light_material(surface, m, n, v, p, rot);
+        return light_material(surface, m, n, v, p, rot, occ);
     }
-    return light_rig(shading, surface, g.spec.xy, n, v, p, rot);
+    return light_rig(shading, surface, g.spec.xy, n, v, p, rot, occ);
 }
 
 // The light the ambient, the domes and each lamp by its cosine and diffuse
@@ -1506,14 +1625,17 @@ fn diffuse_light(n: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
 }
 
 // composite::light_material: the diffuse layer lit, the ambient and domes
-// reflected from the mirror direction, each lamp's GGX highlight.
-fn light_material(base: vec3<f32>, m: Material, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
+// reflected from the mirror direction, each lamp's GGX highlight; the
+// ambient, the domes and each lamp casting no shadow scaled by `occ.x`,
+// each lamp casting one by `occ.y` (lamp_occlusion).
+fn light_material(base: vec3<f32>, m: Material, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>, occ: vec2<f32>) -> vec3<f32> {
     let nv = dot(n, v);
     let layers = layers_of(base, m, max(nv, 0.0));
     var k = g.ground.xyz + (g.sky.xyz - g.ground.xyz) * (0.5 + 0.5 * n.y);
     if (u32(domes[0].x) > 0u) {
         k = k + dome_light(n);
     }
+    k = k * occ.x;
     let env = shine_along(n * (2.0 * nv) - v);
     let count = u32(g.sky.w);
     var spec = vec3<f32>(0.0);
@@ -1527,6 +1649,7 @@ fn light_material(base: vec3<f32>, m: Material, n: vec3<f32>, v: vec3<f32>, p: v
         if (shadows) {
             e = e * visibility(i, p, n, t.l, rot);
         }
+        e = e * lamp_occlusion(i, occ);
         let extra = g.lamps[i].extra;
         let nl = dot(n, t.l);
         k = k + e * (t.c * extra.x);
@@ -1537,15 +1660,15 @@ fn light_material(base: vec3<f32>, m: Material, n: vec3<f32>, v: vec3<f32>, p: v
             spec = spec + e * lobe * schlick(layers.f0, layers.f90, dot(v, h));
         }
     }
-    return layers.diffuse * k + layers.reflect * env + spec;
+    return layers.diffuse * k + layers.reflect * env * occ.x + spec;
 }
 
 // The rig's light (composite::light_seen's own path): the albedo (clay's in
 // clay shading) by the ambient, the domes and each lamp, and the Blinn
 // highlight `hl_in` (strength, exponent), each lamp's light scaled by how
 // much of it reaches the surface when the frame has shadows, the filter
-// turned by `rot`.
-fn light_rig(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>) -> vec3<f32> {
+// turned by `rot`; scaled by `occ` as in light_material.
+fn light_rig(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v: vec3<f32>, p: vec3<f32>, rot: vec2<f32>, occ: vec2<f32>) -> vec3<f32> {
     if (shading == 2u) {
         return surface;
     }
@@ -1562,6 +1685,7 @@ fn light_rig(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v
     if (u32(domes[0].x) > 0u) {
         k = k + dome_light(n);
     }
+    k = k * occ.x;
     let count = u32(g.sky.w);
     var spec = vec3<f32>(0.0);
     let shadows = sh.head.y != 0.0;
@@ -1575,6 +1699,7 @@ fn light_rig(shading: u32, surface: vec3<f32>, hl_in: vec2<f32>, n: vec3<f32>, v
         if (shadows) {
             e = e * visibility(i, p, n, t.l, rot);
         }
+        e = e * lamp_occlusion(i, occ);
         let extra = g.lamps[i].extra;
         k = k + e * (cos * extra.x);
         let nh = max(dot(n, safe_normalize(t.l + v)), 0.0);
@@ -1619,7 +1744,58 @@ fn radiance(@builtin(global_invocation_id) id: vec3<u32>) {
         color[at] = vec4<f32>(diffuse_colour(base, nd.z, n, v) * diffuse_light(n, p, rot), 0.0);
         return;
     }
-    color[at] = vec4<f32>(light_rig(g.mode.z, base, vec2<f32>(0.0), n, v, p, rot), 0.0);
+    color[at] = vec4<f32>(light_rig(g.mode.z, base, vec2<f32>(0.0), n, v, p, rot, vec2<f32>(1.0)), 0.0);
+}
+
+// The cascades' bounce (xyz) and occlusion (w) for a later sample at `p`
+// facing `n`, `d` away: the first sample's, gathered once, over the pixel
+// and its eight neighbours, from those whose first sample lay on this
+// sample's surface (within 2% of the distance off its plane and facing as
+// it does, the merge's test), weighted by how well. A pixel on an edge
+// gathered its first sample's surface only: a sample of it on the other
+// surface took that one's occlusion and bounce, and the edge came out
+// stepped where the samples smooth it. Where none lies on it, the
+// neighbour nearest to doing so; where nothing was drawn about it at the
+// first sample, none.
+fn cascades_on(xy: vec2<u32>, p: vec3<f32>, n: vec3<f32>, d: f32) -> vec4<f32> {
+    let w = g.size.x;
+    let gi = g.tier2.z != 0.0;
+    let inv_gap = 1.0 / max(0.02 * d, 1e-6);
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    var best = -1.0;
+    var nearest = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    for (var k = 0u; k < 9u; k = k + 1u) {
+        let q = vec2<i32>(xy) + vec2<i32>(i32(k % 3u) - 1, i32(k / 3u) - 1);
+        if (q.x < 0 || q.y < 0 || q.x >= i32(w) || q.y >= i32(g.size.y)) {
+            continue;
+        }
+        let at = u32(q.y) * w + u32(q.x);
+        let dq = distance[at];
+        if (dq < 0.0) {
+            continue;
+        }
+        let m = textureLoad(normal_tex, q, 0, 0);
+        let there = unproject(f32(q.x) + 0.5 + layer.offset.z, f32(q.y) + 0.5 + layer.offset.w, dq);
+        let gap = abs(dot(there - p, n)) * inv_gap;
+        let score = pow8(max(dot(n, oct_decode(m.xy)), 0.0)) / (1.0 + gap * gap);
+        var v = vec4<f32>(0.0, 0.0, 0.0, occlusion[at]);
+        if (gi) {
+            v = vec4<f32>(bounce[at].xyz, v.w);
+        }
+        if (score > best) {
+            best = score;
+            nearest = v;
+        }
+        if (gap < 1.0 && score > 0.0) {
+            sum = sum + v * score;
+            weight = weight + score;
+        }
+    }
+    if (weight > 0.0) {
+        return sum / weight;
+    }
+    return nearest;
 }
 
 // composite::resolve: this layer's sample of each pixel, lit and occluded
@@ -1646,16 +1822,36 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
         let sy = f32(id.y) + 0.5 + layer.offset.y;
         let p = unproject(sx, sy, nd.w);
         let v = towards_eye(p);
+        let n = oct_decode(nd.xy);
         var ao = 1.0;
+        var bounced = vec3<f32>(0.0);
         if (g.mode.y == 1u) {
             ao = occlusion[at];
+            if (g.tier2.z != 0.0) {
+                bounced = bounce[at].xyz;
+            }
+        }
+        // The cascades were gathered from the first sample: the others take
+        // theirs from the first sample's surface they lie on.
+        if (g.tier2.w != 0.0 && layer.index.x > 0u) {
+            let own = cascades_on(id.xy, p, n, nd.w);
+            ao = own.w;
+            bounced = own.xyz;
         }
         var rot = vec2<f32>(1.0, 0.0);
         if (sh.head.y != 0.0) {
             rot = shadow_rotation(id.xy);
         }
-        let n = oct_decode(nd.xy);
-        c = light(g.mode.z, a.xyz, nd.z, n, v, p, rot) * ao;
+        if (g.tier2.w != 0.0 && g.mode.z < 2u) {
+            // The cascades' occlusion is the sky's: the ambient, the domes
+            // and the lamps that cast no shadow take it, a lamp casting one
+            // takes its shadow alone. Taken by every light, it darkened a
+            // Cornell box's lamp-lit walls by up to half on top of their
+            // shadows (Karma: no darker than the shadows).
+            c = light(g.mode.z, a.xyz, nd.z, n, v, p, rot, vec2<f32>(ao, 1.0));
+        } else {
+            c = light(g.mode.z, a.xyz, nd.z, n, v, p, rot, vec2<f32>(1.0)) * ao;
+        }
         if (g.tier2.z != 0.0 && g.mode.z < 2u) {
             var base = a.xyz;
             if (g.mode.z == 1u) {
@@ -1663,7 +1859,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
             } else {
                 base = diffuse_colour(base, nd.z, n, v);
             }
-            c = c + base * bounce[at].xyz;
+            c = c + base * bounced;
         }
     } else {
         var t = 0.0;

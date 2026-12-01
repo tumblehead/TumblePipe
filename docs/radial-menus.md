@@ -61,7 +61,12 @@ network:
 | Render Settings | `th::render_settings::1.0` |
 | Render Vars | `th::render_vars::1.1` |
 
-All of these are LOPs, so the radial is meant for a `/stage` network. The
+All of these are LOPs. The radial opens over every network editor, but
+over any network that is not a LOP network these entries are greyed and
+their second line reads *LOPs only*; Project info, Refresh cache and the
+two network actions work everywhere. Each entry is a TumblePipe action
+(`tumblepipe.lop.import_layer`, `tumblepipe.lop.mattes`, ...), because a
+menu file's plain node slot cannot say which networks it works in. The
 nodes themselves are documented under [Nodes](nodes/index.md) — the import
 and export nodes in [Import and export](nodes/import-and-export.md), the
 render nodes in [Lighting and rendering](nodes/lighting-and-rendering.md).
@@ -72,12 +77,21 @@ Key **Alt+R**, context `network`, label **Recipes**. This menu is not a
 shipped file: at startup TumblePipe reads the definitions in
 `otls/Recipes.hda` and writes `tumblepipe_recipes.json` into your own radial menu folder (`%LOCALAPPDATA%/tumblepipe/radial_menus` on Windows, `~/.local/share/tumblepipe/radial_menus` on Linux, `~/Library/Application Support/tumblepipe/radial_menus` on macOS) with one
 slot per recipe, in the HDA's order, up to the ring's maximum of **9**. Each
-slot's label is the recipe's own label and its icon the recipe's icon; picking
-one places that recipe in the network editor and closes the radial.
+slot's icon is the recipe's icon, and its label the recipe's label made
+readable: a label that is only the type name (*th configure material
+override*) loses *th configure* and reads as a title (*Material Override*).
+Picking one places that recipe in the network editor the ring was opened
+over and closes the radial. A node you had selected in that network is
+wired into the first input of the recipe's main node.
 
-The package currently ships four recipes: *th configure forest gobo*, *th
-configure grass*, *th configure lop import* and *th configure material
-override*.
+A recipe's nodes go in one type of network, and its slice is greyed over
+any other, its second line naming the one it needs (*LOPs only*, *SOPs
+only*). Houdini places a recipe only in its own type of network: over
+another it places nothing, and the status bar says which network it needs.
+
+The package currently ships four recipes: **Forest Gobo**, **Grass** and
+**Material Override** (LOP recipes, for `/stage`) and **LOP Import** (a SOP
+recipe).
 
 Every recipe gets an action (`tumblepipe.recipe.<name>`), including any past
 the ninth, because the department menus place recipes through the same
@@ -120,8 +134,9 @@ favourites no menu is written and Alt+F does nothing.
 Key **Alt+D**, over any viewport or network editor (contexts `viewer` and
 `network`), label **Open Workfile**. The ring offers one slot per asset
 department of the project, in pool order (up to **8**), labelled with the
-department's short name in capitals (MDL, LKD, RIG, ...) or its name when
-it has none, with the icon the Asset Browser shows for that department.
+department's title as the Shift+Space department menu and **TumbleTrove ›
+Department** write it (*Model*, *Lookdev*, *Rig*, ...), with the icon the
+Asset Browser shows for that department.
 Picking one opens that department's latest workfile in this session;
 **Shift** opens it in a new Houdini instead.
 
@@ -138,9 +153,11 @@ Which asset it opens:
   editor as much as over a Solaris viewport. A shot workfile is no
   fallback: there, select an asset first.
 
-The slots show the asset's name under the label, the open workfile's own
-department is highlighted, and a slot is greyed when there is no asset or
-the asset does not have that department. An asset exported before the
+The slots show the asset's name under the label and the open workfile's
+own department is highlighted. A slot is greyed, its second line saying
+why, when there is no asset (*no asset*: nothing selected names one and
+the open scene is no asset's workfile, an untitled scene for one) or the
+asset has no workfile in that department (*no workfile*). An asset exported before the
 stamp existed is known only where a TumblePipe import node brought it in;
 otherwise it needs a new export. When there is no workfile for the
 department, a warning says so.
@@ -170,7 +187,10 @@ and the toggle is `tumblepipe.open_selected.save_without_asking`; all are
 offered in the `viewer` and `network` contexts, so the Radial editor can
 put them on any other menu. The department list is read **once, at
 startup**: a department added mid-session appears after the next launch.
-With fewer than two asset departments no menu is bound.
+With no pipeline project, or fewer than two asset departments, there is
+nothing to jump between, and Alt+D opens Radial's own department jump ring
+instead, which says why (a **Why?** slice and a **Manual** slice; see
+Radial's *Department jump* page).
 
 The department icons come from TumbleTrove's bundled icon set (groom's
 from TumblePipe's own `asset_browser/icons`), so they show without a
@@ -191,14 +211,11 @@ Project name : <name>
 User         : <user>
 Pipeline     : <path>
 Project path : <path>
-Edit path    : <path>
 ```
 
 A value that is empty reads `(unset)`; one that cannot be read at all reads
-`(error: …)` — for example `Edit path` reports an error when `TH_EDIT_PATH`
-is not in the environment, which is the normal case, since the package
-manifest does not set it. This is the quickest way to confirm which project
-and user a session is running as; see
+`(error: …)`, so one missing variable does not blank the rest. This is the
+quickest way to confirm which project and user a session is running as; see
 [Environment variables](configuration.md#environment-variables).
 
 **Refresh cache** (`tumblepipe.refresh_global_cache`, network context) calls
@@ -219,10 +236,18 @@ radial reports for a Copernicus and a VOP network.
   Radial's **Open menus with** setting (**TumbleTrove ▸ Settings… ▸
   Radial**, X by default). Over a COP network that key opens it in place
   of Radial's network menu. Change the setting and it moves with it; clear
-  it and it is unbound along with Radial's own.
-- The **VOP** (material) menu opens on **Alt+E**. Over a VOP network,
-  holding X and clicking a node is Houdini's **Visualize Output**, so the
-  menu stays off Radial's key and leaves X to Houdini there.
+  it and it is unbound along with Radial's own. It follows Radial's
+  **Network editor** switch too: off, the COP menu is unbound along with
+  Radial's network menus.
+  A Composite entry with fewer than two COPs selected does nothing and
+  says so in the status bar.
+- The **VOP** (material) menu opens on **Alt+E**, a key of its own. It
+  stays off Radial's key: over a VOP network, holding X and clicking a
+  node is Houdini's **Visualize Output**, which the menu used to take over.
+  X over a VOP network opens Radial's own **Shader Network** menu (while
+  Radial's **Network editor** switch is on), so a VOP network has both:
+  Alt+E for TumblePipe's Material menu, which places MaterialX nodes, and
+  X for Radial's Shader Network menu (see Radial's *Shader network* page).
 
 Both are bound once the Houdini UI is up, so a headless `hython` session
 has none. See
@@ -242,9 +267,12 @@ has none. See
 ## Shift+Space: the department menu
 
 TumblePipe ships one radial per department, the **stock** department menus,
-in `stock/radial_menus/<department>.json`. Each one carries
-`"when": {"department": ["<department>"]}`, so it applies only in that
-department's workfiles. These menus bring back the per-department radials TumblePipe had
+in `stock/radial_menus/<department>.json` (not `radial_menus/`, see below).
+Each one carries `"when": {"department": ["<department>"]}`, so it applies
+only in that department's workfiles, and is a Radial department menu
+(`"context": "department"`) with a `"pane"`: it opens on Radial's
+**Department menu key** over the network type in the table below, and over
+any other pane that key says where the menu is. These menus bring back the per-department radials TumblePipe had
 up to v1.20, before its menus moved from Houdini's native radial menus to
 Radial.
 
@@ -256,7 +284,7 @@ Radial.
 | lookdev | LOP | Material, Material Assigner, Lookdev Studio, COP Material Library, Material Library, Assign Material, Export Layer |
 | rig | SOP | Import Model, Skeleton, Capture, Pack Folder, Rig Doctor, Export Rig |
 | layout | LOP | Import Assets, Edit, Transform, Camera, Prune, Export Layer |
-| environment | LOP | Import Assets, Grass (recipe), Instancer, Edit, Prune, Export Layer |
+| environment | LOP | Import Assets, Grass (recipe), Point Instancer, Edit, Prune, Export Layer |
 | animation | SOP | Import Rigs, Scene Animate, Scene Invoke, Playblast, Cache, Live Playblast |
 | crowd | SOP | Agent, Crowd Source, Agent Layer, File, Cache |
 | effects | SOP | File, Pyro Solver, RBD Solver, Vellum Solver, Cache |
@@ -265,8 +293,10 @@ Radial.
 | render | LOP | Render Settings, Render Vars, LPE Tags, Mattes, Render Debug |
 | composite | COP | Import Render, Light Mix, Export Comp, LOP Import, File, Depth Cull, Gradient Map, A/B Slider |
 
-**Shift+Space** opens the menu for the workfile's department. Radial owns
-that key. The department comes from TumbleTrove: at startup TumblePipe
+**Shift+Space** opens the menu for the workfile's department. The key is
+Radial's, not TumblePipe's: its **Department menu key** setting
+(**TumbleTrove ▸ Settings… ▸ Radial**, Shift+Space by default), and the
+stock menus move with it when it changes. The department comes from TumbleTrove: at startup TumblePipe
 registers as its workfile-context provider (`tumblepipe.workfile_context`),
 which reads the `context.json` beside the open .hip. TumbleTrove re-reads it
 when you open, save as or start a new scene.
@@ -295,6 +325,6 @@ TumblePipe registers no Houdini hotkeys of its own. The only keys it claims
 are the radial keys above (**Alt+T**, **Alt+R**, **Alt+F**, **Alt+E**
 for the VOP menu over a VOP network, and **Alt+D** over any viewport or
 network editor), and only while `tumbleradial` is
-installed. **Shift+Space** belongs to Radial; TumblePipe only supplies the
-menus it opens. The COP menu claims no key; it uses whichever key Radial's
-own menus open with.
+installed. **Shift+Space** is Radial's **Department menu key**; TumblePipe
+only supplies the stock menus it opens. The COP menu claims no key; it uses
+whichever key Radial's own menus open with (**Open menus with**).

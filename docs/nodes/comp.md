@@ -80,9 +80,14 @@ Location** in MPlay to tell which.
 
 #### Reading a check render
 
-A render made with Farm Submit's **Step**
-([stepped renders](../asset-browser/submit-jobs.md#stepped-renders)) has
-only every Nth frame, and is never the shot's render. `latest` and `best`
+A render made with Farm Submit's **Check render**
+([check renders](../asset-browser/submit-jobs.md#check-renders)) is never
+the shot's render, and usually has only every Nth frame (its **Step**).
+A render on a **Step** above 1 without it is published, the shot's render
+like any other (TP #134): `latest` reads it, and **Missing Frames**
+Automatic holds each rendered frame over its gaps
+(`Automatic: holding the nearest rendered frame (a render every 2nd
+frame)`). `latest` and `best`
 read one only when the channel has no complete render in any department
 they look at: a first look at a shot rendered with Step 2 reads at once,
 as `render v0001 (check, every 2nd), 10 AOVs`. Once a complete render is
@@ -145,7 +150,8 @@ then show its first or last frame instead of black.
   same with the renders on disk, taking a check render as held.
 - **A comp that reads a check render is a check comp, never the shot's
   comp**, and so is any shot comp on a **Step** above 1, whatever it reads
-  (its frames have gaps, as a stepped render's do). It is a composite
+  (its frames have gaps). A comp of a published stepped render on Step 1
+  holds that render's frames and publishes. It is a composite
   version to look at: its frame stacks record `"published": false` in
   their `context.json` (so nothing that chooses the shot's comp takes it),
   its MP4 is written but no daily, and **Copy to edit** is skipped (Submit
@@ -163,7 +169,7 @@ then show its first or last frame instead of black.
 | Reads | | What resolved (`denoise v0004, 10 AOVs`), from what when it moved, or why nothing did; for All channels, which channel is on which output (also under the node, its comment) |
 | Time Offset | From Multi | Moves the shot's renders to where the shot sits in this scene: frame F reads the render's frame F minus the offset. **From Multi** is the shot's place on a Multi's [shared timeline](../asset-browser/multis-and-roots.md#shared-timeline), and no offset in any other workfile; **None** keeps the render on its own frames; **Manual** uses **Offset Frames**. The farm always comps each shot on its own frames, whatever this says |
 | Offset Frames | `0` | Manual only |
-| Missing Frames | Automatic | What a frame the render does not have reads as. **Automatic**: empty (black), as ever, unless the version is a check render, which holds. **Empty (Black)**: always empty. **Hold Nearest Frame**: the nearest rendered frame, the earlier one when two are as near; a frame before the render's first shows its first, one after its last its last. The line under it says what is in use and why (`Automatic: holding the nearest rendered frame (a check render, every 5th frame)`). See [Reading a check render](#reading-a-check-render) |
+| Missing Frames | Automatic | What a frame the render does not have reads as. **Automatic**: empty (black), as ever, unless the version is a check render or a published render on a Step above 1, which hold. **Empty (Black)**: always empty. **Hold Nearest Frame**: the nearest rendered frame, the earlier one when two are as near; a frame before the render's first shows its first, one after its last its last. The line under it says what is in use and why (`Automatic: holding the nearest rendered frame (a check render, every 5th frame)`). See [Reading a check render](#reading-a-check-render) |
 | Scene › Department, Version | `from_context`, `latest` | The staged shot **geometry** and **camera** read, through a [`th::import_scene`](#thimport_scene-cop) inside the node; its shot and channel are this node's (`default` for All channels) |
 | Scene › Import Geometry, Import Camera | on, on | 2.0 only. Off leaves that output empty and skips its work: with both off the scene is never imported (nothing composed, no camera cooked); with Import Geometry off the shot is composed without its payloads, for the camera alone. On, an output is still imported only while something is wired to it. Reads names a wired output left empty |
 | Scene › Reads | | What the scene imported, or why **geometry** / **camera** are still empty |

@@ -464,6 +464,12 @@ class Resolved:
     # between, and its first and last frame before and after the range
     # (:func:`held_frames`).
     check_range: Optional[tuple[int, int]] = None
+    # A published version on a Step above 1 (TP #134: a stepped render is
+    # the shot's render, animation on twos): its recorded ``(first, last,
+    # step)``. Its frames have gaps as a check render's do, so an import on
+    # Automatic holds them (:func:`hold_step`), but it is no check render:
+    # a comp of it publishes.
+    stepped: Optional[tuple[int, int, int]] = None
 
     @property
     def fields(self) -> list[str]:
@@ -515,10 +521,30 @@ def newest_version(renders: Mapping, department: str, channel: str) -> Optional[
     return None
 
 
+def hold_step(read: Resolved) -> Optional[int]:
+    """The step whose gaps a read's import holds on Automatic
+    (``pipe.hold_frames.holds``): a check render's (:attr:`Resolved.check_step`),
+    else a published stepped version's (:attr:`Resolved.stepped`, TP #134);
+    None for a version with every frame of its range."""
+    if read.check_step is not None: return read.check_step
+    return None if read.stepped is None else read.stepped[2]
+
+
+def stepped_frames(layer) -> Optional[tuple[int, int, int]]:
+    """``(first, last, step)`` a published ``layer`` records on a Step
+    above 1, None for any other (TP #134)."""
+    is_published = getattr(layer, 'is_published', None)
+    if is_published is not None and not is_published(): return None
+    get_frame_range = getattr(layer, 'get_frame_range', None)
+    frame_range = None if get_frame_range is None else get_frame_range()
+    if frame_range is None or frame_range.step_size <= 1: return None
+    return frame_range.first_frame, frame_range.last_frame, frame_range.step_size
+
+
 def check_step_of(layer) -> Optional[int]:
     """The step of ``layer`` when it is a check render a comp can read: not
-    published (Farm Submit's **Step**), and every frame it records on its
-    step on disk. None for anything else.
+    published (Farm Submit's **Check render**, TP #134), and every frame it
+    records on its step on disk. None for anything else.
 
     A check render is never a *complete* version (:func:`list_versions`).
     ``latest`` reads one only when there is no complete version to read
@@ -656,13 +682,17 @@ def _read(renders: Mapping, channel: str, department: str, version: str,
           check_step: Optional[int] = None,
           newer_check: Optional[tuple[str, int]] = None) -> Resolved:
     """:class:`Resolved` for ``department``'s ``version`` of ``channel``; a
-    check render's (``check_step``) with the range it records."""
+    check render's (``check_step``) with the range it records, a published
+    stepped version's with its frames (:attr:`Resolved.stepped`)."""
     layer = renders[department].layers[channel][version]
     check_range = None
+    stepped = None
     if check_step is not None:
         frame_range = layer.get_frame_range()
         if frame_range is not None:
             check_range = (frame_range.first_frame, frame_range.last_frame)
+    else:
+        stepped = stepped_frames(layer)
     return Resolved(
         channel = channel,
         department = department,
@@ -674,6 +704,7 @@ def _read(renders: Mapping, channel: str, department: str, version: str,
         check_step = check_step,
         newer_check = newer_check,
         check_range = check_range,
+        stepped = stepped,
     )
 
 
@@ -697,8 +728,8 @@ def resolve_render(
 
     ``latest`` is the newest *complete* version, of the highest department
     that has one (``best``). Only when no department asked has a complete
-    version does it read the newest check render (Farm Submit's **Step**:
-    every Nth frame, whole on its step), its department picked the same
+    version does it read the newest check render (Farm Submit's **Check
+    render**, whole on its step), its department picked the same
     way, and the import holds its frames over the gaps (Antoine,
     2026-11-22: a stepped first render read as nothing at all). A complete
     render is preferred over a newer check render: a check render is a
@@ -923,7 +954,7 @@ def missing_note(reads: Iterable[tuple[str, Resolved]], frames: Frames) -> str:
     from tumblepipe.pipe.hold_frames import holds
     holding, empty = [], []
     for setting, read in reads:
-        (holding if holds(setting, read.check_step) else empty).append(read)
+        (holding if holds(setting, hold_step(read)) else empty).append(read)
     notes = [held_note(holding, frames), held_note(empty, frames, BLACK)]
     return '; '.join(note for note in notes if note)
 
@@ -998,9 +1029,10 @@ def follow_pins(
 def is_check_comp(step: int, reads_check_render: bool) -> bool:
     """Whether a shot's comp is a check comp, never published (no daily, no
     Copy to edit, ``"published": false`` in its ``context.json``): on a
-    Step above 1, its frames have gaps, as a stepped render's do
-    (``farm.pipelines.render.is_check_render``); and a comp that reads a
-    check render is a look at one, whatever its step."""
+    Step above 1, its frames have gaps; and a comp that reads a check
+    render (``farm.pipelines.render.is_check_render``) is a look at one,
+    whatever its step. A comp that holds the frames of a published stepped
+    render is not one (TP #134)."""
     return step > 1 or reads_check_render
 
 
@@ -1442,7 +1474,7 @@ def rendered_range(renders: Mapping, render_department_names: Iterable[str],
         for channel, read in resolved.items()
     })
     return holding_covered_range(
-        (ranges[channel], holds(AUTO, read.check_step)) for channel, read in resolved.items()
+        (ranges[channel], holds(AUTO, hold_step(read))) for channel, read in resolved.items()
     )
 
 

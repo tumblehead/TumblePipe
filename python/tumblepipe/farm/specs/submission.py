@@ -15,12 +15,14 @@ each section's fields. The rules:
 - a Frame List (#84) that cannot be read, or reaches past the render's
   range (rolls included);
 - an Into version (#92, ``farm.specs.repair``) that cannot go with the
-  rest: no Frame List, a preview, a Step above 1, not a version name;
-- Comp beside a render that is not published: a multi-range one (beside
-  an Into version the version decides, at the farm, which reads it), or a
-  stepped one with a comp frame the render does not make (Soren,
-  2026-11-22: on frames it makes, the comp reads that render, a check
-  comp);
+  rest: no Frame List, a preview, a Step above 1, Check render ticked, not
+  a version name;
+- Comp beside a multi-range render, which is not published (beside an
+  Into version the version decides, at the farm, which reads it). Beside
+  a stepped render or a check render the comp goes on any frames, the
+  frames the render lacks held (:func:`stepped_comp_frames`); beside a
+  check render it is a check comp (:func:`comp_reads_check_render`);
+- Check render on an asset's turntable, which always publishes;
 - Comp beside a render of check frames only (no ``full_render``);
 - comp frames that end before they start, or, beside a render, reach
   outside the frames it renders (beside an Into version, outside the
@@ -84,11 +86,23 @@ def render_step(settings: dict) -> int:
     return step if step is not None and step > 0 else 1
 
 
+def render_check(settings: dict) -> bool:
+    """Whether Farm Submit's **Check render** is ticked (TP #134): the
+    render is a look, never published, on any Step. Unset (settings saved
+    or sent before it existed) is unticked: the render publishes."""
+    return settings.get('render_check') is True
+
+
 def turntable_problems(settings: dict, studio_step: int) -> list[str]:
     """Why an asset's render settings cannot render its turntable (#53),
     which is the studio's frames on the studio's step (``studio_step``):
-    a Step other than 1, or a Frame List. Empty when they can."""
+    a Step other than 1, a Frame List, or Check render ticked (a turntable
+    always publishes). Empty when they can."""
     problems = []
+    if render_check(settings):
+        problems.append(
+            "an asset's turntable is always published; untick Check render"
+        )
     if render_step(settings) != 1:
         problems.append(
             f"an asset's turntable renders on the studio's step ({studio_step}); "
@@ -103,11 +117,13 @@ def turntable_problems(settings: dict, studio_step: int) -> list[str]:
 
 def as_turntable(settings: dict) -> dict:
     """``settings`` as an asset's render sends them: no Frame List (the
-    turntable renders the studio's frames) and new versions only (Into
-    version renders whole versions there, #92). The Step reads 1 already
+    turntable renders the studio's frames), new versions only (Into
+    version renders whole versions there, #92) and no Check render (the
+    tab hides it: a turntable publishes). The Step reads 1 already
     (``grid.render_step``). :func:`turntable_problems` finds nothing in the
     result."""
-    return {**settings, 'frame_list': '', 'into_version': repair.TARGET_NEW}
+    return {**settings, 'frame_list': '', 'into_version': repair.TARGET_NEW,
+            'render_check': False}
 
 
 def rolled_range(settings: dict) -> Range | None:
@@ -218,11 +234,18 @@ def repair_problems(settings: dict) -> list[str]:
     ranges, error = frame_list(settings)
     if error is not None:
         return []
-    return repair.setup_problems(
+    problems = repair.setup_problems(
         target, ranges,
         preview=settings.get('render_mode') in PREVIEW_RENDER_MODES,
         step=render_step(settings),
     )
+    # The version stays as published as it was (TP #134): no silent drop.
+    if render_check(settings):
+        problems.append(
+            'Into version keeps the version published or not, as it was: '
+            'untick Check render'
+        )
+    return problems
 
 
 def rendered_span(settings: dict) -> Range | None:
@@ -284,17 +307,18 @@ def comp_step(settings: dict) -> int:
 
 def stepped_comp_frames(settings: dict) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
     """``(comp, render)``, each ``(first, last, step)``, of a Comp that
-    reads the stepped render beside it (:func:`comp_reads_check_render`);
-    None for any other Comp.
+    reads the stepped or check render beside it
+    (:func:`comp_holds_render`); None for any other Comp.
 
     Such a comp goes on any frames (Soren, 2026-11-23: a Step 1 comp of a
     Step 2 render; 2026-11-24: past the render too): a frame the render
     does not make is held from the nearest one it does, its first before
     its range and its last after it, and the Warnings column says how many
-    (``pipe.comp.held_text``). It is a check comp
-    (``pipe.comp.is_check_comp``). Frames that end before they start are
-    :func:`comp_frame_problems`' to refuse."""
-    if not comp_reads_check_render(settings):
+    (``pipe.comp.held_text``). Beside a check render it is a check comp
+    (:func:`comp_reads_check_render`, ``pipe.comp.is_check_comp``); beside
+    a published stepped render it publishes (TP #134). Frames that end
+    before they start are :func:`comp_frame_problems`' to refuse."""
+    if not comp_holds_render(settings):
         return None
     ranges, _error = frame_list(settings)
     if frame_ranges.is_multi(ranges):
@@ -310,19 +334,35 @@ def stepped_comp_frames(settings: dict) -> tuple[tuple[int, int, int], tuple[int
     return (first, last, comp_step(settings)), (span[0], span[1], render_step(settings))
 
 
-def comp_reads_check_render(settings: dict) -> bool:
-    """Whether the Comp reads a check render it is submitted beside: the
-    render is ticked, renders the full range (the render a comp waits
-    for), on a Step above 1, into new versions. Such a comp is a check comp
-    whatever its own Step (``pipe.comp.is_check_comp``; the farm marks it
-    so, ``pipelines.render.build``'s ``follows_check_render``), a one-frame
-    Comp on Step 1 too."""
+def _comp_beside_new_render(settings: dict) -> bool:
+    """The Comp waits for the render ticked beside it: full range (the
+    render a comp waits for), into new versions."""
     return (
         bool(settings.get('comp')) and bool(settings.get('render'))
         and settings.get('render_mode') in FULL_RENDER_MODES
-        and render_step(settings) > 1
         and not repair.is_repair(into_version(settings))
     )
+
+
+def comp_holds_render(settings: dict) -> bool:
+    """Whether the Comp reads a render beside it whose frames it may hold:
+    one on a Step above 1, or a check render (:func:`render_check`), into
+    new versions. Such a comp goes on any frames
+    (:func:`stepped_comp_frames`); the farm pins its imports to that render
+    (``pipelines.composite.chained_config``)."""
+    return _comp_beside_new_render(settings) and (
+        render_step(settings) > 1 or render_check(settings)
+    )
+
+
+def comp_reads_check_render(settings: dict) -> bool:
+    """Whether the Comp reads a check render it is submitted beside: the
+    render is ticked with **Check render** (TP #134; the Step alone no
+    longer makes one), renders the full range, into new versions. Such a
+    comp is a check comp whatever its own Step (``pipe.comp.is_check_comp``;
+    the farm marks it so, ``pipelines.render.build``'s
+    ``follows_check_render``), a one-frame Comp on Step 1 too."""
+    return _comp_beside_new_render(settings) and render_check(settings)
 
 
 def turned_off_problems(settings: dict, off: Collection[str]) -> list[str]:
@@ -402,10 +442,10 @@ def problems(
                     settings.get('comp_first_frame'), settings.get('comp_last_frame'),
                     follows,
                 ),
-                # Beside a stepped render, frames past it hold its first
-                # and last frame (Soren, 2026-11-24).
+                # Beside a stepped or check render, frames past it hold
+                # its first and last frame (Soren, 2026-11-24).
                 follows, inside=(bool(render) and not repairing
-                                 and not comp_reads_check_render(settings)),
+                                 and not comp_holds_render(settings)),
             ))
     if render and not settings.get(CHANNELS_KEY):
         checked = list(requested or ())

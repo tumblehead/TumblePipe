@@ -445,6 +445,7 @@ def chained_config(
     block: dict,
     renders: list[dict],
     follows_check_render: bool = False,
+    follows_stepped_render: bool = False,
     **kwargs,
     ) -> dict:
     """The comp a render carries (its config's ``composite`` block): a comp
@@ -452,20 +453,22 @@ def chained_config(
     else a re-comp of the shot's newest composite workfile
     (:func:`recomp_config`), which reads the renders on its own.
 
-    Beside a stepped render (``follows_check_render``; Soren, 2026-11-22)
-    the comp reads that render, a check render, and so is a check comp
-    (``settings.reads_check_render``): a re-comp's imports are pinned to
-    ``renders`` when it runs (``follows``), not left to resolve ``latest``,
-    which would read the shot's older published render. Farm Submit took
-    it on any frames, the frames the render does not make held, its first
-    and last outside its range (``farm.specs.submission.stepped_comp_frames``);
-    the worker checks the check render again
-    (``pipe.comp.check_render_refusal``)."""
+    Beside a check render (``follows_check_render``: Farm Submit's Check
+    render, TP #134; Soren, 2026-11-22) the comp reads that render and so
+    is a check comp (``settings.reads_check_render``). Beside it, or beside
+    a published render on a Step above 1 (``follows_stepped_render``), a
+    re-comp's imports are pinned to ``renders`` when it runs (``follows``),
+    not left to resolve ``latest``, which could read another version. Farm
+    Submit took such a comp on any frames, the frames the render does not
+    make held, its first and last outside its range
+    (``farm.specs.submission.stepped_comp_frames``); the worker checks a
+    check render again (``pipe.comp.check_render_refusal``). A comp beside
+    a published stepped render publishes as any other."""
     if block.get('scene') is not None:
         config = scene_config(shot_uri, block, renders, **kwargs)
     else:
         config = recomp_config(shot_uri, block, **kwargs)
-        if follows_check_render:
+        if follows_check_render or follows_stepped_render:
             config['follows'] = [
                 dict(channel = r['channel'], department = r['department'], version = r['version'])
                 for r in renders

@@ -832,16 +832,17 @@ def render_step(context: str, step: int) -> int:
 
 
 def render_disabled(
-    context: str, step: int, frame_list: str | None, target: str | None = None,
+    context: str, check: bool, frame_list: str | None, target: str | None = None,
 ) -> dict[str, str]:
     """``{key: why}`` for the Render settings the submit would ignore: those
-    a Step above 1 (``settings.step_disabled``) or a multi-range Frame List
+    a ticked Check render (``check``, ``settings.check_disabled``, TP #134;
+    the Step turns nothing off) or a multi-range Frame List
     (``settings.frame_list_disabled``, none while an Into version ``target``
     is picked, #92) turn off. None on an asset's tab."""
     if context == 'assets':
         return {}
     return {
-        **resolve.step_disabled(step),
+        **resolve.check_disabled(check),
         **resolve.frame_list_disabled(frame_list, target),
     }
 

@@ -3,7 +3,8 @@
   "name": "tumblepipe_composite",
   "label": "Composite",
   "key": "Shift+Space",
-  "context": "network.cop",
+  "context": "department",
+  "pane": "network.cop",
   "when": {
     "department": [
       "composite"
@@ -20,7 +21,7 @@
       "action": "",
       "submenu": "",
       "release_action": "",
-      "node_type": "Cop/th::import_render::1.0",
+      "node_type": "Cop/th::import_render::2.0",
       "label_override": "Import Render",
       "icon_override": null,
       "hidden": false,

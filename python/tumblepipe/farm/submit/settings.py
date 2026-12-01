@@ -200,9 +200,14 @@ FIELDS: tuple[Field, ...] = (
     # The Step (Remy, 2026-11-17): render every Nth frame of the range (or
     # of each Frame list range), counted from its first. A batch field, a
     # farm override the dialog shows: the scene authors no step for a
-    # shot's render. Above 1 the render is a check render, never published
-    # (:func:`step_disabled`).
+    # shot's render. It only sets the frames (TP #134): a stepped render is
+    # published, complete on its step (animation on twos).
     Field('render_step', 'render', 'Step', prop=None, default=1, kind='int'),
+    # Check render (TP #134), beside the Step: a look, never published (no
+    # daily, no Copy to edit, :func:`check_disabled`), on any Step. A batch
+    # field, off by default; a form saved before it reads off.
+    Field('render_check', 'render', 'Check render', prop=None, default=False,
+          kind='bool'),
     # Into version (#92, gabriel/Magnus 2026-11-21): '' renders new
     # versions; ``latest`` or a version name renders the Frame list into
     # that existing version (farm.specs.repair). A batch field: the same
@@ -911,35 +916,37 @@ def entity_warnings(
     return warnings
 
 
-def frame_list_note(text: str | None, step: int = 1) -> str:
+def frame_list_note(text: str | None, step: int = 1, check: bool = False) -> str:
     """The line under Farm Submit's Frame List field: what the typed list
-    renders on the render's ``step``, and whether it is published. The
-    rows' Warnings column checks it against each shot's range
-    (:func:`frame_list`)."""
+    renders on the render's ``step``, and whether it is published: not
+    with several ranges or with Check render ticked (``check``, TP #134);
+    a stepped render publishes. The rows' Warnings column checks it
+    against each shot's range (:func:`frame_list`)."""
     try:
         ranges = frame_ranges.normalise(frame_ranges.parse(text))
     except frame_ranges.FrameListError as e:
         return str(e)
     step = step if isinstance(step, int) and step > 1 else 1
-    if step > 1:
+    every = 'every frame' if step == 1 else f'every {ordinal(step)} frame'
+    # Said only on a step: ", every 2nd frame" after the count
+    stepped = '' if step == 1 else f', {every}'
+    if check and not frame_ranges.is_multi(ranges):
         if not ranges:
-            return (
-                f"Empty: every {ordinal(step)} frame, First → Last: "
-                f"{frame_ranges.STEPPED_NOT_PUBLISHED}."
-            )
+            return f"Empty: {every}, First → Last: {frame_ranges.CHECK_NOT_PUBLISHED}."
         return (
-            f"{frame_ranges.summary(ranges, step)}, every {ordinal(step)} frame of "
-            f"each range: {frame_ranges.STEPPED_NOT_PUBLISHED}"
+            f"{frame_ranges.summary(ranges, step)}{stepped} of "
+            f"{frame_ranges.format_ranges(ranges)}: {frame_ranges.CHECK_NOT_PUBLISHED}"
         )
     if not ranges:
-        return f"Empty: every frame, First → Last. Several ranges: {frame_ranges.NOT_PUBLISHED}."
+        return f"Empty: {every}, First → Last. Several ranges: {frame_ranges.NOT_PUBLISHED}."
     if not frame_ranges.is_multi(ranges):
         return (
-            f"{frame_ranges.summary(ranges)}: renders and publishes as "
+            f"{frame_ranges.summary(ranges, step)}{stepped}: renders and publishes as "
             f"First → Last {frame_ranges.format_ranges(ranges)}"
         )
     return (
-        f"{frame_ranges.summary(ranges)}: {frame_ranges.NOT_PUBLISHED} "
+        f"{frame_ranges.summary(ranges, step)}{stepped and stepped + ' of each range'}: "
+        f"{frame_ranges.NOT_PUBLISHED} "
         "(no daily, no Copy to edit, no Comp); the frames stay on disk to view"
     )
 
@@ -1088,19 +1095,19 @@ def frame_list_disabled(text: str | None, target: str | None = None) -> dict[str
     return {key: why for key in MULTI_RANGE_IGNORED}
 
 
-#: The Render settings a stepped render ignores, as a multi-range one does.
-STEPPED_IGNORED = ('copy_to_edit',)
+#: The Render settings a check render ignores, as a multi-range one does.
+CHECK_IGNORED = ('copy_to_edit',)
 
 
-def step_disabled(step: int | None) -> dict[str, str]:
-    """``{setting key: why}`` for the Render settings a shot render on
-    ``step`` makes the submit ignore: none on step 1, else the ones a
-    stepped render ignores (:data:`STEPPED_IGNORED`), shown off with the
-    reason rather than dropped silently."""
-    if not isinstance(step, int) or isinstance(step, bool) or step <= 1:
+def check_disabled(check: bool) -> dict[str, str]:
+    """``{setting key: why}`` for the Render settings a shot render with
+    **Check render** ticked makes the submit ignore (:data:`CHECK_IGNORED`),
+    shown off with the reason rather than dropped silently; none unticked.
+    The Step disables nothing (TP #134): a stepped render publishes."""
+    if check is not True:
         return {}
-    why = f"Off while Step is {step}: {frame_ranges.STEPPED_NOT_PUBLISHED}."
-    return {key: why for key in STEPPED_IGNORED}
+    why = f"Off while Check render is ticked: {frame_ranges.CHECK_NOT_PUBLISHED}."
+    return {key: why for key in CHECK_IGNORED}
 
 
 def rendered_frames(resolved: dict) -> int | None:
@@ -1119,33 +1126,43 @@ def rendered_frames(resolved: dict) -> int | None:
 
 
 def step_warnings(resolved: dict) -> list[str]:
-    """The Warnings-column line of a stepped shot render: how many frames
-    it makes, and that it is not published (so skips Copy to edit)."""
+    """The Warnings-column line of a stepped or check shot render: on a
+    Step above 1, how many frames it makes (published, complete on its
+    step, TP #134); with Check render ticked, that it is not published (so
+    no daily, and Copy to edit skipped)."""
     step = submission.render_step(resolved)
-    if not resolved.get('render') or step <= 1:
+    check = submission.render_check(resolved)
+    if not resolved.get('render') or (step <= 1 and not check):
         return []
-    count = rendered_frames(resolved)
-    text = f"every {ordinal(step)} frame"
-    if count is not None:
-        text += f" ({count} frame{'s' if count != 1 else ''})"
-    text += f": {frame_ranges.STEPPED_NOT_PUBLISHED}, no daily"
-    if resolved.get('copy_to_edit'):
-        text += ', Copy to edit skipped'
-    return [text]
+    parts = []
+    if step > 1:
+        count = rendered_frames(resolved)
+        text = f"every {ordinal(step)} frame"
+        if count is not None:
+            text += f" ({count} frame{'s' if count != 1 else ''})"
+        parts.append(text)
+    if check:
+        text = f"{frame_ranges.CHECK_NOT_PUBLISHED}, no daily"
+        if resolved.get('copy_to_edit'):
+            text += ', Copy to edit skipped'
+        parts.append(text)
+    return [': '.join(parts)]
 
 
 def comp_step_warnings(resolved: dict) -> list[str]:
     """The Warnings-column line of a check comp: not published, so no daily
-    (and Copy to edit skipped), as a stepped render
+    (and Copy to edit skipped), as a check render
     (``pipe.comp.is_check_comp``). A Comp on a Step above 1 is one, and so
-    is a Comp beside a stepped render, which reads that check render
+    is a Comp beside a check render, which reads it
     (``submission.comp_reads_check_render``), on any Step. A comp that
     reads a check render on disk is one too, which only the farm knows
-    when it resolves the imports. A Comp on frames the stepped render does
-    not make names how many it holds (``submission.stepped_comp_frames``,
+    when it resolves the imports. A Comp on frames the render beside it
+    does not make names how many it holds (``submission.stepped_comp_frames``,
     ``pipe.comp.held_text``): ``comp every frame of 1001-1122 from a render
     every 2nd frame: 61 frames held (black on an import set to Missing
-    Frames: Empty), a check comp, ...``."""
+    Frames: Empty), a check comp, ...``; beside a published stepped render
+    (TP #134) the line names the frames held and nothing more, for that
+    comp publishes."""
     from tumblepipe.pipe import comp
     if not resolved.get('comp'):
         return []
@@ -1156,10 +1173,15 @@ def comp_step_warnings(resolved: dict) -> list[str]:
     # says so (the worker's log names which).
     held = '' if beside is None else comp.held_text(
         beside[0], [beside[1]], comp.HELD_UNLESS_EMPTY)
+    reads_check = submission.comp_reads_check_render(resolved)
     note = comp.check_comp_note(
-        step, submission.comp_reads_check_render(resolved),
-        bool(resolved.get('comp_copy_to_edit')), held,
+        step, reads_check, bool(resolved.get('comp_copy_to_edit')),
+        held if reads_check else '',
     )
+    if held and not reads_check:
+        # Beside a published stepped render: the frames held, and only a
+        # comp on a Step above 1 of its own is a check comp.
+        return [f"comp {held}" + (f"; {note}" if note else '')]
     return [f"comp {note}"] if note else []
 
 

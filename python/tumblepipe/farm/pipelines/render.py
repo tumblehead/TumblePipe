@@ -69,13 +69,15 @@ def banded_priorities(tasks: dict) -> dict:
     return tasks
 
 
-def is_check_render(entity_uri: Uri, step_size: int) -> bool:
-    """Whether a render is a check render, never published: a shot's on a
-    step above 1 (Farm Submit's Step, Remy 2026-11-17). Its frames have
-    gaps, and a shot's render feeds a daily, the edit and comps, which
-    want every frame. An asset's turntable renders on the studio's step
-    and publishes as ever."""
-    return step_size > 1 and entity_uri.segments[0] == 'shots'
+def is_check_render(entity_uri: Uri, settings: dict) -> bool:
+    """Whether a render of render ``settings`` is a check render, never
+    published: a shot's with Farm Submit's **Check render** ticked
+    (``settings.check_render``, TP #134), on any step. The Step only sets
+    which frames render: a stepped render without it is the shot's render,
+    complete on its step (animation on twos, Magnus 2026-12-01). A config
+    with no ``check_render`` (one written before TP #134) is published. An
+    asset's turntable always publishes."""
+    return render_pipeline_spec.is_check_render(settings) and entity_uri.segments[0] == 'shots'
 
 
 def _shot(config: dict, staging_path: Path) -> post_render.Shot:
@@ -94,7 +96,7 @@ def _shot(config: dict, staging_path: Path) -> post_render.Shot:
         cut_range = _cut_range(settings),
         preview_frames = _preview_frames(settings),
         frame_ranges = frame_ranges.from_config(settings),
-        check_render = is_check_render(entity_uri, settings['step_size'])
+        check_render = is_check_render(entity_uri, settings)
     )
 
 
@@ -407,11 +409,12 @@ def build(
                              version = review_versions[channel])
                         for channel in slapcomp_channels
                     ],
-                    # Beside a stepped render (Soren, 2026-11-22) the comp
-                    # reads this render, a check render: a check comp.
-                    follows_check_render = (
-                        repair is None and is_check_render(shot.entity_uri, shot.step_size)
-                    ),
+                    # Beside a check render (TP #134; Soren, 2026-11-22)
+                    # the comp reads this render: a check comp. Beside a
+                    # published stepped one it reads it too (pinned, its
+                    # frames held over the gaps) and publishes.
+                    follows_check_render = repair is None and shot.check_render,
+                    follows_stepped_render = repair is None and shot.step_size > 1,
                     user_name = settings['user_name'],
                     purpose = settings['purpose'],
                     # A repair comps its whole version (#92)

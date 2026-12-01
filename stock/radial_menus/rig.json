@@ -3,7 +3,8 @@
   "name": "tumblepipe_rig",
   "label": "Rig",
   "key": "Shift+Space",
-  "context": "network.sop",
+  "context": "department",
+  "pane": "network.sop",
   "when": {
     "department": [
       "rig"
@@ -30,7 +31,7 @@
       "action": "",
       "submenu": "",
       "release_action": "",
-      "node_type": "Sop/skeleton",
+      "node_type": "Sop/kinefx::skeleton",
       "label_override": "Skeleton",
       "icon_override": "SOP_skeleton",
       "hidden": false,
@@ -40,7 +41,7 @@
       "action": "",
       "submenu": "",
       "release_action": "",
-      "node_type": "Sop/jointcapturebiharmonic",
+      "node_type": "Sop/kinefx::jointcapturebiharmonic",
       "label_override": "Capture",
       "icon_override": "SOP_jointcapturebiharmonic",
       "hidden": false,
@@ -60,7 +61,7 @@
       "action": "",
       "submenu": "",
       "release_action": "",
-      "node_type": "Sop/rigdoctor",
+      "node_type": "Sop/kinefx::rigdoctor",
       "label_override": "Rig Doctor",
       "icon_override": "SOP_rigdoctor",
       "hidden": false,

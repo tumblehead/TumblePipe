@@ -6,7 +6,9 @@ Two entry points, and they are the whole surface:
   ``script_action`` parm tag;
 - ``create_recipe`` — the radial Recipes menu (``pipe.houdini.radial``).
 
-``create_floating_network_editor`` and ``randomize_color`` are not called
+``recipe_anchor_node`` reads the node out of what Houdini's recipe call
+returns, for ``create_recipe``. ``create_floating_network_editor`` and
+``randomize_color`` are not called
 from outside this module; they exist because ``create_cop_reference`` calls
 them.
 
@@ -76,11 +78,47 @@ def randomize_color(items: list[hou.NetworkMovableItem], unify_items: bool) -> N
        item.setColor(hou.Color(r, g, b))
 
 #region create recipe
-def create_recipe(recipe: str, **kwargs):
-    selection = hou.selectedItems()
-    node_data = hou.data.applyTabToolRecipe(name = recipe, kwargs = kwargs)
-    if not node_data: return
-    central_node = node_data["objects"]["central_node"]
-    if len(selection) > 0 and central_node:
-         selection = hou.selectedItems()[0]
-         central_node.setInput(0, selection)
+def recipe_anchor_node(result) -> "hou.Node | None":
+    """The node a tab-tool recipe was placed around, from what
+    ``hou.data.applyTabToolRecipe`` returned.
+
+    Houdini 21 and 22 return a dict with ``anchor_node`` (beside
+    ``network_editor`` and ``items``); older builds returned
+    ``{"objects": {"central_node": ...}}``. None when neither is there,
+    which is also what a recipe that placed nothing returns.
+    """
+    if not isinstance(result, dict):
+        return None
+    anchor = result.get("anchor_node")
+    if anchor is not None:
+        return anchor
+    objects = result.get("objects")
+    if isinstance(objects, dict):
+        return objects.get("central_node")
+    return None
+
+
+def create_recipe(recipe: str, **options):
+    """Apply the tab-tool recipe *recipe* and wire its anchor node's first
+    input to the node selected before, when that node is in the same
+    network and the anchor has an input (LOP Import's anchor, a LOP Import
+    SOP, has none: wiring it raised ``hou.InvalidInput``). Returns the
+    anchor node, None when nothing was placed.
+
+    *options* are ``hou.data.applyTabToolRecipe``'s own: ``network_editor``
+    (the editor to place in), ``parent``, and so on. They used to go in
+    one ``kwargs=`` option, which Houdini does not read, so the editor was
+    never passed and a LOP recipe over a SOP network built a new LOP
+    network at /obj. Given the editor, Houdini places nothing over a
+    network of another type and logs why.
+    """
+    selected = hou.selectedNodes()
+    result = hou.data.applyTabToolRecipe(name=recipe, **options)
+    anchor = recipe_anchor_node(result)
+    if anchor is None or not selected:
+        return anchor
+    source = selected[0]
+    if (source != anchor and source.parent() == anchor.parent()
+            and anchor.type().maxNumInputs() > 0):
+        anchor.setInput(0, source)
+    return anchor

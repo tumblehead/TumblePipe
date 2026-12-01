@@ -844,10 +844,12 @@ the playblast shows the posed characters and not the rigs.
 
 ## Recipes (`th::th_configure_*`)
 
-Five node-cluster recipes ship as Data operators in
+Four node-cluster recipes ship as Data operators in
 [`otls/Recipes.hda`](../../otls/Recipes.hda). They have no Tab submenu;
 place them from the **Alt+R** recipes radial
-([Radial menus → Alt+R](../radial-menus.md#altr-recipes)). Each drops a
+([Radial menus → Alt+R](../radial-menus.md#altr-recipes)), where they read
+**Forest Gobo**, **Grass**, **LOP Import** and **Material Override**, each
+greyed over a network of the wrong type. Each drops a
 small pre-wired network you then retarget:
 
 - **th configure forest gobo** (LOP) — a disk light with a gobo light

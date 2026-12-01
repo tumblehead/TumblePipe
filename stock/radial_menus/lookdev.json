@@ -3,7 +3,8 @@
   "name": "tumblepipe_lookdev",
   "label": "Lookdev",
   "key": "Shift+Space",
-  "context": "network.lop",
+  "context": "department",
+  "pane": "network.lop",
   "when": {
     "department": [
       "lookdev"

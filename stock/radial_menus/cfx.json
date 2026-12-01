@@ -3,7 +3,8 @@
   "name": "tumblepipe_cfx",
   "label": "Cfx",
   "key": "Shift+Space",
-  "context": "network.sop",
+  "context": "department",
+  "pane": "network.sop",
   "when": {
     "department": [
       "cfx"

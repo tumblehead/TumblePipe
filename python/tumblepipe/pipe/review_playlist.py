@@ -24,7 +24,7 @@ one's frame range. The player shows a stack's layers as rows over its
 track and can hide each. A shot never opens on a stack while it has a plain
 take: every stack is of a version that has one.
 
-A *check render* (Farm Submit's Step above 1) records ``published: false``
+A *check render* (Farm Submit's Check render) records ``published: false``
 in its ``context.json`` (``paths.render.is_published``): its frames are
 complete on its step, so it plays, but it is never the shot's render. Its
 takes (its EXRs, the stacks of them, and the render department's review
@@ -321,7 +321,7 @@ def default_take(takes: list[Take]) -> int:
     animation after one cut at render would never open (wifi_retina). Never
     a stack while there is a plain take: a stack is a closer look at a
     version, not what a shot is. Never a check render: it is not the
-    shot's render (Farm Submit's Step), though it is there to pick."""
+    shot's render (Farm Submit's Check render), though it is there to pick."""
     published = [index for index, take in enumerate(takes) if not take.check]
     plain = [index for index in published if not takes[index].is_stack]
     movies = [index for index in plain if takes[index].kind == 'movie']

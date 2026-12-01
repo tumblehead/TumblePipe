@@ -1662,7 +1662,9 @@ impl Gpu {
         for (k, &(ox, oy)) in offsets.iter().enumerate() {
             let first = table.len() as u32;
             table.extend(composite::spirals(k, layers).into_iter().map(|(c, s, along)| [c, s, along, 0.0]));
-            let layer = PostLayer { offset: [ox, oy, 0.0, 0.0], index: [k as u32, first, 0, 0] };
+            // xy this layer's offset, zw the first's: the cascades are
+            // gathered from it, and every layer resolves them against it.
+            let layer = PostLayer { offset: [ox, oy, offsets[0].0, offsets[0].1], index: [k as u32, first, 0, 0] };
             layer_bytes[k * layer_stride..][..std::mem::size_of::<PostLayer>()].copy_from_slice(bytes(&[layer]));
         }
         self.queue.write_buffer(&spirals, 0, bytes(&table));
@@ -2233,7 +2235,7 @@ impl Gpu {
             proj: [unproject.p[0], unproject.p[1], unproject.p[2], unproject.p[3]],
             proj_w: [unproject.p[4], unproject.p[5], (proj[5].abs() * h as f64 * 0.5) as f32, composite::AO_MAX_SCREEN * h as f32],
             tiers01: [t0.0, t0.1, t1.0, t1.1],
-            tier2: [t2.0, t2.1, bounce as u32 as f32, 0.0],
+            tier2: [t2.0, t2.1, bounce as u32 as f32, (frame.ao && frame.ao_cascades) as u32 as f32],
             ao: [composite::AO_FADE_PX.0, composite::AO_FADE_PX.1, composite::AO_GAIN, composite::AO_BIAS],
             light: lights.head,
             clay: [clay[0], clay[1], clay[2], 1.0 / layers as f32],
@@ -2264,9 +2266,11 @@ impl Gpu {
             };
             let full = (groups.0, groups.1, 1);
             // The probe gather's occlusion is gathered once, from the first
-            // sample, and lights every sample: it is broad enough that the
-            // samples' own came out no closer to Karma's, at eight times the
-            // cost.
+            // sample: it is broad enough that the samples' own came out no
+            // closer to Karma's, at eight times the cost. Each sample takes
+            // it from the first sample's surface it lies on (`post.wgsl`
+            // cascades_on), so an outline stays as smooth as the samples
+            // make it.
             for layer in 0..layers {
                 if frame.ao && !(cascades && layer > 0) {
                     dispatch(&self.post.distances, layer, full);
@@ -3241,7 +3245,15 @@ mod tests {
                 })
                 .collect();
             let f = Frame { shading, ao: false, shadows, lights, ..frame(w, h, samples) };
-            let (color, depth) = compare(&f, &meshes);
+            // The boxes turn about y only: a side landing on a column of
+            // samples is decided differently by the two rasterisers all the
+            // way down it (seed e9dba7: a dark blue box's right side, one of
+            // four samples in or out down a column of four pixels on black),
+            // which differences_but_columns allows two columns of.
+            let cpu = raster::render(&f, &meshes);
+            let gpu = render(&f, &meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")))?;
+            let share = 1.0 / crate::blur::layers(&f, &meshes) as f32 + 1e-4;
+            let (color, depth) = differences_but_columns(&cpu, &gpu, false, share, h);
             let allowed = DIFFERING.max(1.5 / (w * h) as f32);
             prop_assert!(depth <= allowed && color <= allowed, "{} of the pixels differ in colour, {} in depth ({}x{}, {} samples)",
                          color, depth, w, h, samples);
@@ -3388,6 +3400,249 @@ mod tests {
         assert!(most <= 1e-3, "a metal floor took {most} of its light more from the bounce");
         let (_, given) = floor_bounce(dielectric, metal);
         assert!(given <= 0.02 * takes, "a metal ball gave the floor {given} (a dielectric one {takes})");
+    }
+
+    /// Layer `k` of a render buffer as a render buffer of its own.
+    fn layer_of(buffer: &Samples, k: usize) -> Samples {
+        let plane = buffer.width * buffer.height;
+        let at = k * plane..(k + 1) * plane;
+        let part = |v: &Vec<[f32; 4]>| if v.is_empty() { Vec::new() } else { v[at.clone()].to_vec() };
+        Samples {
+            width: buffer.width,
+            height: buffer.height,
+            offsets: vec![buffer.offsets[k]],
+            albedo: buffer.albedo[at.clone()].to_vec(),
+            normal: buffer.normal[at.clone()].to_vec(),
+            depth: buffer.depth[at.clone()].to_vec(),
+            ids: buffer.ids.clone(),
+            accum: part(&buffer.accum),
+            reveal: if buffer.reveal.is_empty() { Vec::new() } else { buffer.reveal[at].to_vec() },
+            near: buffer.near.clone(),
+        }
+    }
+
+    /// The radiance cascades are gathered once, from the first sample, and
+    /// every other sample takes the occlusion and bounce of the first
+    /// sample's surface it lies on: on an outline, a sample on the surface
+    /// behind takes that surface's, not the one in front the pixel's first
+    /// sample saw. A pixel there is the mean of its samples each gathered
+    /// on its own (each layer through the post pass alone), give or take
+    /// the half pixel the layer moved by; the first sample's occlusion for
+    /// every sample, as before, was three times further off.
+    #[test]
+    fn each_sample_takes_the_cascades_of_its_own_surface() {
+        let (w, h, samples) = (120, 90, 8);
+        let (fp, ft) = floor();
+        let a = boxed([-0.5, -0.4, 0.0], [0.6, 0.6, 0.6], 0.4);
+        let b = boxed([0.9, -0.6, -1.0], [0.4, 0.4, 0.4], -0.3);
+        let one = [IDENTITY];
+        let meshes = [
+            Mesh { base_color: [0.8, 0.3, 0.2], ..mesh(&a.0, &a.1, &one) },
+            Mesh { base_color: [0.2, 0.5, 0.8], ..mesh(&b.0, &b.1, &one) },
+            Mesh { base_color: [0.6; 3], ..mesh(&fp, &ft, &one) },
+        ];
+        let plane = w * h;
+        // An outline: every sample on a surface, and the samples' own
+        // occlusions more than 0.2 apart.
+        let mut outline = vec![false; plane];
+        for shading in [Shading::Occlusion, Shading::Lit] {
+            let f = Frame { shading, ao_cascades: true, ..frame(w, h, samples) };
+            let buffer = raster::render_buffer(&f, &meshes);
+            let all = resolve(&f, &buffer).expect("GPU post pass");
+            let alone: Vec<Image> =
+                (0..samples).map(|k| resolve(&Frame { samples: 1, ..f }, &layer_of(&buffer, k)).expect("GPU post pass")).collect();
+            if shading == Shading::Occlusion {
+                for (i, edge) in outline.iter_mut().enumerate() {
+                    let (least, most) = alone.iter().fold((f32::MAX, 0.0f32), |(a, b), s| (a.min(s.color[i][0]), b.max(s.color[i][0])));
+                    *edge = (0..samples).all(|k| buffer.depth[k * plane + i] < 1.0) && most - least > 0.2;
+                }
+            }
+            let (mut own, mut first, mut edges) = (0.0f32, 0.0f32, 0);
+            for i in (0..plane).filter(|&i| outline[i]) {
+                edges += 1;
+                for c in 0..3 {
+                    let want = alone.iter().map(|a| a.color[i][c]).sum::<f32>() / samples as f32;
+                    own += (all.color[i][c] - want).abs();
+                    // The first sample's occlusion for every sample (the
+                    // occlusion shading is the occlusion alone).
+                    first += (alone[0].color[i][c] - want).abs();
+                }
+            }
+            assert!(edges > 20, "{shading:?}: only {edges} outline pixels");
+            let (own, first) = (own / (3 * edges) as f32, first / (3 * edges) as f32);
+            eprintln!("{shading:?}: {edges} outline pixels, off by {own:.4} (the first sample's alone {first:.4})");
+            // Measured: the occlusion 0.052 off (0.16 with the first
+            // sample's for all), the lit picture 0.023 (0.039).
+            if shading == Shading::Occlusion {
+                assert!(own <= 0.5 * first, "the outline's occlusion is off by {own}, the first sample's alone by {first}");
+            } else {
+                assert!(own <= 0.03, "the lit outline is off by {own} from its samples gathered each on its own");
+            }
+        }
+    }
+
+    /// The light one surface takes from another: a floor before a lamp-lit
+    /// wall (the lamp along the floor, which it leaves unlit), nothing
+    /// behind them, takes at each point the wall's light times the share of
+    /// the probes' rays that reach the wall: cosine-weighted over the
+    /// hemisphere, none within AO_BIAS of the floor, from 2% of the reach
+    /// above it and past the probe's first step (`post.wgsl` `probes`),
+    /// here worked out ray by ray. Within 5%, band by band of distance from
+    /// the wall (1% measured); the march took 83 to 93% of it: the step
+    /// past the wall's upper part left the screen or landed on nothing
+    /// drawn, which counted as open sky.
+    #[test]
+    fn the_bounce_onto_a_floor_is_the_wall_light_its_rays_reach() {
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let (w, h) = (400, 400);
+        // The floor up to the wall: x -2..2, y -1..0.5 at z -1, facing +z.
+        let floor_at = vec![[-6.0f32, -1.0, 4.0], [6.0, -1.0, 4.0], [6.0, -1.0, -1.0], [-6.0, -1.0, -1.0]];
+        let wall_at = vec![[-2.0f32, -1.0, -1.0], [2.0, -1.0, -1.0], [2.0, 0.5, -1.0], [-2.0, 0.5, -1.0]];
+        let quad = vec![[0u32, 1, 2], [0, 2, 3]];
+        let one = [IDENTITY];
+        let matte = composite::Highlight::NONE;
+        let floor_grey = 0.5f32;
+        let meshes = [
+            Mesh { base_color: [floor_grey; 3], highlight: matte, ..mesh(&floor_at, &quad, &one) },
+            Mesh { base_color: [0.8; 3], highlight: matte, ..mesh(&wall_at, &quad, &one) },
+        ];
+        // Along -Z: the wall's whole light, none of the floor's.
+        let lamp = SceneLight::placed(LightShape::Distant, [1.0; 3], true, false, 0.53, [0.0, 1.0, 1.0, 1.0], &IDENTITY);
+        let lights = SceneLights::new(&[SceneLight { specular: 0.0, ..lamp }]);
+        // Framed so the wall's top edge is near the frame's (the steps past
+        // it leave the screen).
+        let zoom = 1.6;
+        let (world_to_clip, view_to_world) = pitched(47.0, 2.0, 4.0, zoom, w, h);
+        let f = Frame { world_to_clip, view_to_world, lights, ao_cascades: true, ..frame(w, h, 1) };
+        let gpu = |f: &Frame| render(f, &meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
+        let (full, open) = (gpu(&f), gpu(&Frame { ao: false, ..f }));
+        let m = &view_to_world;
+        let eye = [m[12], m[13], m[14]];
+        // Each pixel's ray through its centre.
+        let ray = |x: usize, y: usize| -> [f64; 3] {
+            let v = [((x as f64 + 0.5) / w as f64 * 2.0 - 1.0) / zoom, (1.0 - (y as f64 + 0.5) / h as f64 * 2.0) / zoom, -1.0];
+            std::array::from_fn(|c| v[0] * m[c] + v[1] * m[4 + c] + v[2] * m[8 + c])
+        };
+        // The wall's light: its middle pixel's, unoccluded.
+        let middle = {
+            let mut best = (f64::MAX, 0);
+            for y in 0..h {
+                let d = ray(w / 2, y);
+                let t = (-1.0 - eye[2]) / d[2];
+                let off = (eye[1] + d[1] * t + 0.25).abs();
+                if off < best.0 {
+                    best = (off, y * w + w / 2);
+                }
+            }
+            best.1
+        };
+        let wall_light = open.color[middle][0] as f64;
+        assert!(wall_light > 0.1, "the wall is lit {wall_light}");
+        // The share of a floor point's rays that reach the wall: u (the
+        // squared sine off the normal, up to 1 - AO_BIAS^2) and the turn
+        // even over a grid, from the point lifted 2% of the reach, past the
+        // first 2% of it, the hit above the tangent plane by AO_BIAS.
+        let (bias, reach) = (composite::AO_BIAS as f64, 6.0f64);
+        let share = |p: [f64; 3]| -> f64 {
+            let (nu, nt) = (48, 96);
+            let mut hits = 0;
+            let lifted = [p[0], p[1] + 0.02 * reach, p[2]];
+            for i in 0..nu {
+                let u = (i as f64 + 0.5) / nu as f64 * (1.0 - bias * bias);
+                for j in 0..nt {
+                    let a = std::f64::consts::TAU * (j as f64 + 0.5) / nt as f64;
+                    let d = [u.sqrt() * a.cos(), (1.0 - u).sqrt(), u.sqrt() * a.sin()];
+                    if d[2] >= 0.0 {
+                        continue;
+                    }
+                    let t = (-1.0 - lifted[2]) / d[2];
+                    let q = [lifted[0] + d[0] * t, lifted[1] + d[1] * t, -1.0];
+                    let v = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+                    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                    if t > 0.02 * reach && t < reach && q[0].abs() < 2.0 && q[1] < 0.5 && v[1] > bias * len {
+                        hits += 1;
+                    }
+                }
+            }
+            hits as f64 / (nu * nt) as f64
+        };
+        let edges = [0.25, 0.5, 0.8, 1.2, 1.6];
+        let mut bands = [(0.0f64, 0.0f64, 0usize); 4];
+        for y in (0..h).step_by(3) {
+            for x in (0..w).step_by(3) {
+                let i = y * w + x;
+                let d = ray(x, y);
+                let t = (-1.0 - eye[1]) / d[1];
+                let p = [eye[0] + d[0] * t, -1.0, eye[2] + d[2] * t];
+                let away = p[2] + 1.0;
+                if t <= 0.0 || full.depth[i] >= 1.0 || p[0].abs() > 1.2 || !(edges[0]..edges[4]).contains(&away) {
+                    continue;
+                }
+                let band = edges.iter().rposition(|&e| away >= e).unwrap().min(3);
+                bands[band].0 += (full.color[i][0] / floor_grey) as f64;
+                bands[band].1 += wall_light * share(p);
+                bands[band].2 += 1;
+            }
+        }
+        let bands = bands.map(|(took, want, n)| (took / n.max(1) as f64, want / n.max(1) as f64, n));
+        for (k, &(took, want, n)) in bands.iter().enumerate() {
+            eprintln!(
+                "{}..{} from the wall ({n} pixels): took {took:.4}, its rays reach {want:.4} ({:.2})",
+                edges[k],
+                edges[k + 1],
+                took / want
+            );
+        }
+        for (k, &(took, want, n)) in bands.iter().enumerate() {
+            assert!(n > 20, "only {n} floor pixels {}..{} from the wall", edges[k], edges[k + 1]);
+            assert!((took / want - 1.0).abs() <= 0.05, "{}..{} from the wall the floor took {took}, not {want}", edges[k], edges[k + 1]);
+        }
+    }
+
+    /// The cascades' occlusion is the sky's: a lamp whose shadow the frame
+    /// draws takes its shadow alone, so the probe gather only ever adds to
+    /// its light (the bounce). Boxes on a floor under a distant light
+    /// casting, no ambient: no pixel is darker than with the occlusion off,
+    /// where the occlusion is deep. It darkened a Cornell box's lamp-lit
+    /// walls by up to half, on top of their shadows.
+    #[test]
+    fn a_shadowed_lamp_takes_its_shadow_not_the_cascades_occlusion() {
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let (w, h) = (120, 90);
+        let (fp, ft) = floor();
+        let a = boxed([-0.5, -0.4, 0.0], [0.6, 0.6, 0.6], 0.4);
+        let b = boxed([0.3, -0.6, -0.4], [0.4, 0.4, 0.4], -0.3);
+        let one = [IDENTITY];
+        let meshes = [mesh(&a.0, &a.1, &one), mesh(&b.0, &b.1, &one), Mesh { base_color: [0.6; 3], ..mesh(&fp, &ft, &one) }];
+        // From above and in front, turned down 60 degrees about X.
+        let (s, c) = 60f64.to_radians().sin_cos();
+        let mut m = IDENTITY;
+        (m[5], m[6], m[9], m[10]) = (c, -s, s, c);
+        let lights = SceneLights::new(&[SceneLight::placed(LightShape::Distant, [1.0; 3], true, false, 0.53, [0.0, 1.0, 1.0, 1.0], &m)]);
+        for shading in [Shading::Lit, Shading::Clay] {
+            let f = Frame { shading, lights, shadows: true, ao_cascades: true, ..frame(w, h, 1) };
+            let gpu = |f: &Frame| render(f, &meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
+            let (full, open) = (gpu(&f), gpu(&Frame { ao: false, ..f }));
+            let occlusion = gpu(&Frame { shading: Shading::Occlusion, ..f });
+            let mut deep = 0;
+            for i in 0..w * h {
+                if full.depth[i] >= 1.0 {
+                    continue;
+                }
+                let lit = open.color[i][..3].iter().sum::<f32>();
+                deep += (occlusion.color[i][0] < 0.8 && lit > 0.05) as usize;
+                for ch in 0..3 {
+                    assert!(
+                        full.color[i][ch] >= open.color[i][ch] * (1.0 - 1e-4) - 1e-5,
+                        "{shading:?}: pixel {i} channel {ch} is {} with the cascades, {} without (occlusion {})",
+                        full.color[i][ch],
+                        open.color[i][ch],
+                        occlusion.color[i][0]
+                    );
+                }
+            }
+            assert!(deep > 50, "{shading:?}: only {deep} lit pixels occluded below 0.8");
+        }
     }
 
     /// The probe gather's occlusion (`post.wgsl` `probes`) drawn alone: a
@@ -3640,10 +3895,55 @@ mod tests {
             let occlusion = gpu(&Frame { shading: Shading::Occlusion, ..lit })?;
             let full_k = gpu_of(&lit, &dimmed)?;
             let open_k = gpu_of(&Frame { ao: false, ..lit }, &dimmed)?;
+            // The box's faces as placed, for a ray through each pixel
+            // centre from the camera (at z = 5, 90 degree view, down -z):
+            // the face it meets, as (distance, |cos| to the ray).
+            let placed: Vec<Vec3> = bp.iter().map(|&q| math::transform_point(q, &tilt)).collect();
+            let box_hit = |i: usize| {
+                let (px, py) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+                let dir = math::normalize([px / w as f32 * 2.0 - 1.0, 1.0 - py / h as f32 * 2.0, -1.0]);
+                let eye = [0.0f32, 0.0, 5.0];
+                let mut nearest: Option<(f32, f32)> = None;
+                for &[a, b, c] in bt.iter() {
+                    let (a, b, c) = (placed[a as usize], placed[b as usize], placed[c as usize]);
+                    let (e1, e2) = (math::sub(b, a), math::sub(c, a));
+                    let pv = math::cross(dir, e2);
+                    let det = math::dot(e1, pv);
+                    if det.abs() < 1e-12 {
+                        continue;
+                    }
+                    let tv = math::sub(eye, a);
+                    let u = math::dot(tv, pv) / det;
+                    let qv = math::cross(tv, e1);
+                    let v = math::dot(dir, qv) / det;
+                    let t = math::dot(e2, qv) / det;
+                    if u < 0.0 || v < 0.0 || u + v > 1.0 || t <= 0.0 || nearest.is_some_and(|(n, _)| n <= t) {
+                        continue;
+                    }
+                    let facing = math::dot(math::normalize(math::cross(e1, e2)), dir).abs();
+                    nearest = Some((t, facing));
+                }
+                nearest
+            };
+            let hits: Vec<Option<(f32, f32)>> = (0..w * h).map(box_hit).collect();
+            // A box face within 15 degrees of edge-on, or a pixel on the
+            // box's outline (it or a neighbour misses the box where the
+            // other meets it): the bounce resolve blends the box's own
+            // samples in there, and the box's colour bounced onto the box
+            // goes as k squared, not k. A known limit, not checked.
+            let skip = |i: usize| {
+                let (x, y) = (i % w, i / w);
+                let near = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
+                hits[i].is_some_and(|(_, facing)| facing < 75f32.to_radians().cos())
+                    || near.iter().flatten().any(|&j| hits[j].is_some() != hits[i].is_some())
+            };
             let total: f32 = color.iter().sum();
             let mut most = 0.0f32;
             for i in 0..w * h {
                 if full.depth[i] >= 1.0 {
+                    continue;
+                }
+                if skip(i) {
                     continue;
                 }
                 let o = occlusion.color[i][0];
@@ -3752,12 +4052,22 @@ mod tests {
             for i in (0..w * h).filter(|&i| full.depth[i] < 1.0) {
                 let o = occlusion.color[i][0];
                 for (c, top) in brightest.iter().enumerate() {
-                    let bounced = full.color[i][c] - open.color[i][c] * o;
+                    // A pixel is its light times the occlusion plus the
+                    // bounce; with shadows, a lamp casting one is spared
+                    // the occlusion (`post.wgsl` lamp_occlusion), so the
+                    // bounce lies between the pixel less its light and less
+                    // its light occluded.
+                    let (least, most_bounced) = if shadows {
+                        (full.color[i][c] - open.color[i][c], full.color[i][c] - open.color[i][c] * o)
+                    } else {
+                        let b = full.color[i][c] - open.color[i][c] * o;
+                        (b, b)
+                    };
                     let base = if clay { composite::CLAY_ALBEDO[c] } else { albedo.color[i][c] };
                     let most = base * top;
-                    prop_assert!(bounced >= -1e-4 - 1e-4 * open.color[i][c], "the bounce took light away at pixel {}, channel {}: {}", i, c, bounced);
-                    prop_assert!(bounced <= most * 1.001 + 1e-4,
-                                 "pixel {} bounced {} in channel {}, more than its colour {} times the brightest light {}", i, bounced, c, base, top);
+                    prop_assert!(most_bounced >= -1e-4 - 1e-4 * open.color[i][c], "the bounce took light away at pixel {}, channel {}: {}", i, c, most_bounced);
+                    prop_assert!(least <= most * 1.001 + 1e-4,
+                                 "pixel {} bounced {} in channel {}, more than its colour {} times the brightest light {}", i, least, c, base, top);
                 }
             }
         }
@@ -3872,7 +4182,11 @@ mod tests {
         let f = Frame { shadows: true, lights, ..frame(64, 48, 1) };
         let plan = shadow::Plan::new(&f, &meshes).expect("the lights cast");
         let n = shadow::AREA_POINTS;
-        assert_eq!(plan.views.len(), shadow::CASCADES + 6 * n + n, "a distant, a sphere and a rect light's views, from {n} points each");
+        assert_eq!(
+            plan.views.len(),
+            shadow::CASCADES + 6 * n + shadow::RECT_FACES * n,
+            "a distant, a sphere and a rect light's views, from {n} points each"
+        );
         assert_eq!(shadow::gpu_data(Some(&plan)).len(), fixed + GPU_VIEW * plan.views.len());
     }
 

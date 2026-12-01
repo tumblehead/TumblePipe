@@ -3,7 +3,8 @@
   "name": "tumblepipe_environment",
   "label": "Environment",
   "key": "Shift+Space",
-  "context": "network.lop",
+  "context": "department",
+  "pane": "network.lop",
   "when": {
     "department": [
       "environment"
@@ -40,9 +41,9 @@
       "action": "",
       "submenu": "",
       "release_action": "",
-      "node_type": "Lop/instancer",
-      "label_override": "Instancer",
-      "icon_override": "LOP_instancer",
+      "node_type": "Lop/pointinstancer",
+      "label_override": "Point Instancer",
+      "icon_override": "LOP_pointinstancer",
       "hidden": false,
       "close_on_select": false
     },

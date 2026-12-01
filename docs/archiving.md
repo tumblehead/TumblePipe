@@ -48,7 +48,7 @@ one before it is kept instead. *Full* keeps every finished version.
 **Caches** and **renders** (frames, playblasts, dailies) are left out unless
 you tick them. Then only their latest finished version goes in. On
 HideAndReek the renders alone were 2.2 TB. A render's latest is its newest
-full one: a check render (Farm Submit's Step above 1) or a partial Frame List
+full one: a check render (Farm Submit's Check render) or a partial Frame List
 render is never it, however new, so the newest full render behind it is the
 one that goes in (with its review movie).
 
@@ -265,7 +265,7 @@ goes only when none of these is true:
 | it was **written to in the last two days** | it may be rendering |
 | it holds a **`.keep` file** | put an empty file named `.keep` in a version folder to keep it whatever else is true: a delivered render |
 
-A check render (Farm Submit's Step) is never the shot's render, so it goes
+A check render (Farm Submit's Check render) is never the shot's render, so it goes
 by age alone, under the same guards.
 
 A version whose `context.json` is there but cannot be read (a save that was

@@ -130,11 +130,13 @@ def _load_frame_range(context_path: Path) -> Optional[BlockRange]:
 
 def is_published(context_path: Path) -> bool:
     """Whether the version whose ``context.json`` is ``context_path`` may be
-    read as the shot's render: False for a check render (Farm Submit's Step,
-    ``farm.pipelines.post_render.Shot.check_render``), which records
-    ``published: false``. Its frames are complete on its step and stay on
-    disk to view, but have gaps a comp, the edit or a daily cannot use.
-    False too for a ``context.json`` that is there but cannot be read
+    read as the shot's render: False for a check render (Farm Submit's
+    Check render, ``farm.pipelines.post_render.Shot.check_render``), which
+    records ``published: false``: a look, its frames complete on its step
+    and on disk to view. The step alone decides nothing (TP #134): a
+    published stepped version is the shot's render, complete on its step
+    (:meth:`Layer.is_complete`), and versions written as stepped check
+    renders before then still record ``published: false``. False too for a ``context.json`` that is there but cannot be read
     (:data:`UNREADABLE`): the version is not usable, and the ones before it
     still resolve. A version with no ``context.json`` stays published."""
     context = _read_context(context_path)

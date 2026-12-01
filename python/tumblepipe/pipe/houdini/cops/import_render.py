@@ -127,7 +127,7 @@ worker sets every import to None: a farm comp writes the shot's own frames.
 A frame the render does not have reads as empty, so a pre-roll cooks.
 **Missing Frames** (``pipe.hold_frames``; Remy, 2026-11-18) can hold the
 nearest rendered frame instead, and does by default for a check render
-(Farm Submit's Step: every Nth frame). The Version menu offers check
+(Farm Submit's Check render). The Version menu offers check
 renders by hand, and ``latest`` reads the newest one when the channel has
 no complete render to read (a complete render wins over a newer check
 render; ``pipe.comp.resolve_render``). The frames a version has are those its
@@ -848,11 +848,13 @@ def parse_held(text: str) -> dict:
 def held_ranges(setting: str, reads: dict) -> dict:
     """What each channel read holds: ``{channel: (first, last, step)}`` for
     the channels whose missing frames hold the nearest rendered one
-    (``hold_frames.holds``), from the range the version records. A version
-    with no record holds nothing (its frames are not known)."""
+    (``hold_frames.holds``: a check render's or a published stepped
+    version's gaps on Automatic, ``comp.hold_step``), from the range the
+    version records. A version with no record holds nothing (its frames
+    are not known)."""
     held = dict()
     for channel, resolved in reads.items():
-        if not hold_frames.holds(setting, resolved.check_step): continue
+        if not hold_frames.holds(setting, comp.hold_step(resolved)): continue
         frame_range = next(
             (aov.get_frame_range() for aov in resolved.aovs.values()), None)
         if frame_range is None: continue
@@ -1028,7 +1030,8 @@ class ImportRender(TimeOffsetNode, EntityNode):
         parm = self.native().parm(MISSING_LABEL_PARM)
         if parm is None: return
         parm.set(hold_frames.missing_label(
-            self.get_missing_setting(), [r.check_step for r in reads.values()]))
+            self.get_missing_setting(), [r.check_step for r in reads.values()],
+            [None if r.stepped is None else r.stepped[2] for r in reads.values()]))
 
     def read_channels(self) -> list[str]:
         """The channels the node reads: its channel, or for all channels

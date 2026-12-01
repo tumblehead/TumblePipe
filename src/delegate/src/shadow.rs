@@ -14,10 +14,10 @@
 //!   view frustum, so its size does not change as the camera turns, and its
 //!   centre is snapped to whole texels counted from the world origin, so
 //!   its texels stay put on the world as the camera moves (no shimmer).
-//! - **Rect and disk**: a perspective map along the light's facing (one per
-//!   point it casts from, below), wide
-//!   enough for the scene (at most [`MAX_HALF_ANGLE`] off its axis; past it,
-//!   unshadowed).
+//! - **Rect and disk**: one map layer holding [`RECT_FACES`] 90 degree
+//!   perspective faces for each point it casts from (below): the one along
+//!   its facing, two thirds of the layer each way, and the four beside it,
+//!   a third each. Nothing behind the light is lit, so it has no back face.
 //! - **Sphere and cylinder** (points): one map layer holding six 90 degree
 //!   faces (a cube about the light, along the world axes) for each of the
 //!   [`MAX_CUBES`] nearest the camera; the rest cast none.
@@ -88,6 +88,15 @@ pub(crate) const PCF_RADIUS: f32 = 3.0;
 /// Percentage-closer soft shadows: the filter's least and greatest radius
 /// in texels; the blocker search reaches the greatest.
 pub(crate) const PCSS_RADIUS: (f32, f32) = (2.5, 6.0);
+
+/// A local light's widest PCSS radius (and blocker search) in texels of a
+/// `size` layer: [`PCSS_RADIUS`]'s, as many times over as the layer is
+/// 512 wide. Its penumbra is set by the light's size, not the map's: at
+/// 6 texels of a 2048 layer each casting point's shadow kept a hard edge,
+/// four of them stepped across one wide penumbra.
+pub(crate) fn local_widest(size: usize) -> f32 {
+    PCSS_RADIUS.1 * (size as f32 / 512.0).max(1.0)
+}
 /// Map layers a frame draws at most: a distant light takes CASCADES, a rect,
 /// disk or point light one.
 pub(crate) const MAX_LAYERS: usize = 16;
@@ -98,8 +107,9 @@ pub(crate) const AREA_POINTS: usize = 4;
 /// A map's view is this many texels wider on each side than what it must
 /// hold, so the widest filter round a point inside never leaves it.
 pub(crate) const GUARD: f32 = 8.0;
-/// A rect or disk light's map reaches at most this far off its axis.
-pub(crate) const MAX_HALF_ANGLE: f64 = 80.0;
+/// The views a rect or disk light casts from each of its points: the face
+/// along its facing and the four beside it ([`Plan::single_from`]).
+pub(crate) const RECT_FACES: usize = 5;
 /// The blue noise tile's side ([`noise`]).
 pub(crate) const NOISE: usize = 64;
 
@@ -203,8 +213,8 @@ impl View {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LampShadow {
     /// [`KIND_NONE`], [`KIND_CASCADES`] (CASCADES views from `first`),
-    /// [`KIND_SINGLE`] (`points` views from `first`) or [`KIND_CUBE`] (six
-    /// for each of its `points` from `first`).
+    /// [`KIND_SINGLE`] ([`RECT_FACES`] for each of its `points` from
+    /// `first`) or [`KIND_CUBE`] (six for each of its `points` from `first`).
     pub kind: u32,
     pub first: usize,
     /// What sizes its soft shadows: a distant light's tan of its angular
@@ -241,6 +251,18 @@ pub(crate) struct Plan {
 /// two from 256 to 2048 (1024 at 1080p).
 pub(crate) fn map_size(w: usize, h: usize) -> usize {
     (w.max(h) / 2).max(1).next_power_of_two().clamp(256, 2048)
+}
+
+/// A layer's side when a rect, disk, sphere or cylinder light casts: twice
+/// its longer side, as a power of two from 256 to 2048 (2048 from 513
+/// pixels on). A local light's views share a layer (five or six faces, the
+/// beside faces a third of it), and the contact shadow of a box on the
+/// floor 2 m under a ceiling light is a few centimetres: at half the side
+/// (512 at 1K) its faces' texels were 12 mm there; at the side (1024) a
+/// low box seen through a beside face still lost its foot (3 cm texels on
+/// a floor the light grazes from 3.5 m).
+pub(crate) fn local_map_size(w: usize, h: usize) -> usize {
+    (2 * w.max(h).max(1)).next_power_of_two().clamp(256, 2048)
 }
 
 /// Whether `mesh` casts shadows: it is drawn opaque and casts.
@@ -457,10 +479,11 @@ impl Plan {
         }
         let Bounds { all, seen, seen_corners } = scene_bounds(frame, meshes)?;
         let camera = Camera::new(frame);
-        let size = map_size(frame.width, frame.height);
         let scene = corners(&all);
         // The lamps as Lighting::new makes them: the scene lights but domes.
         let lamps: Vec<&SceneLight> = frame.lights.as_slice().iter().filter(|l| l.shape != LightShape::Dome).collect();
+        let local = lamps.iter().take(MAX_LIGHTS).any(|l| l.shadow && !matches!(l.shape, LightShape::Distant | LightShape::Dome));
+        let size = if local { local_map_size(frame.width, frame.height) } else { map_size(frame.width, frame.height) };
         // The point lights nearest the camera get cubes.
         let mut points: Vec<usize> =
             (0..lamps.len()).filter(|&i| lamps[i].shadow && matches!(lamps[i].shape, LightShape::Sphere | LightShape::Cylinder)).collect();
@@ -659,24 +682,32 @@ impl Plan {
         LampShadow { kind: KIND_SINGLE, first, softness: width / points_across(points), points, bounds: [0.0; CASCADES + 1] }
     }
 
-    /// One map of a rect or disk light, from `at`, in the next layer.
+    /// A rect or disk light's [`RECT_FACES`] faces from `at`, in the next
+    /// layer: the one along its facing, two thirds of the layer each way,
+    /// and the four beside it (its right, left, up and down), a third each,
+    /// 90 degrees wide, so whatever it lights is in one of them. Nothing
+    /// behind it is lit, so it has no back face. One map as wide as the
+    /// seen boxes' corners needed went to 80 degrees off the axis whenever
+    /// one was beside or behind the light (a room's ceiling corners, for a
+    /// light under it): texels of 46 mm on the floor 2 m down at 1K.
     fn single_from(&mut self, camera: &Camera, l: &SceneLight, seen: &[[f64; 3]], at: [f64; 3]) {
         let forward = normalize64(d3(l.facing));
-        // As wide as the seen corners need; one beside or behind the light
-        // takes it to the widest.
-        let mut half: f64 = 5f64.to_radians();
-        for &c in seen {
-            let v = sub64(c, at);
-            let along = dot64(v, forward);
-            let across = (dot64(v, v) - along * along).max(0.0).sqrt();
-            half = half.max(if along <= 0.0 { MAX_HALF_ANGLE.to_radians() } else { across.atan2(along) });
-        }
-        let side = self.size as f64;
-        let tan = half.min(MAX_HALF_ANGLE.to_radians()).tan() * side / (side - 2.0 * GUARD as f64);
+        let [r, u, _] = basis(scale64(forward, -1.0));
+        let (big, small) = (self.size * 2 / 3, self.size / 3);
         let (near, far) = Plan::reach(at, seen);
-        let up = if forward[1].abs() < 0.99 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
-        let view = self.perspective(camera, at, forward, up, tan, near, far, [0, 0, self.size]);
-        self.views.push(view);
+        let faces: [([f64; 3], [f64; 3], [usize; 3]); RECT_FACES] = [
+            (forward, u, [0, 0, big]),
+            (r, forward, [big, 0, small]),
+            (scale64(r, -1.0), forward, [big, small, small]),
+            (u, forward, [0, big, small]),
+            (scale64(u, -1.0), forward, [small, big, small]),
+        ];
+        for (dir, up, rect) in faces {
+            let side = rect[2] as f64;
+            let tan = side / (side - 2.0 * GUARD as f64);
+            let view = self.perspective(camera, at, dir, up, tan, near, far, rect);
+            self.views.push(view);
+        }
         self.layers += 1;
     }
 
@@ -814,12 +845,17 @@ fn draw_depth(tri: [[f32; 4]; 3], rect: [usize; 3], size: usize, out: &[AtomicU3
     if len < 3 {
         return;
     }
+    // In f64 from here: a vertex clipped to the near plane lands hundreds
+    // of thousands of texels off, and f32 barycentrics that far out were
+    // off by enough (amplified by the depth's 1/w) to shadow a floor with
+    // itself in a local light's side face by a centimetre.
     let [x0, y0, side] = rect;
-    let t = side as f32;
-    let mut s = [[0.0f32; 3]; 4];
+    let t = side as f64;
+    let mut s = [[0.0f64; 3]; 4];
     for (o, c) in s.iter_mut().zip(&poly[..len]) {
+        let c = c.map(f64::from);
         let iw = 1.0 / c[3];
-        *o = [x0 as f32 + (c[0] * iw * 0.5 + 0.5) * t, y0 as f32 + (0.5 - c[1] * iw * 0.5) * t, c[2] * iw * 0.5 + 0.5];
+        *o = [x0 as f64 + (c[0] * iw * 0.5 + 0.5) * t, y0 as f64 + (0.5 - c[1] * iw * 0.5) * t, c[2] * iw * 0.5 + 0.5];
     }
     for i in 1..len - 1 {
         let v = [s[0], s[i], s[i + 1]];
@@ -827,8 +863,8 @@ fn draw_depth(tri: [[f32; 4]; 3], rect: [usize; 3], size: usize, out: &[AtomicU3
         if !area.is_finite() || area.abs() < 1e-12 {
             continue;
         }
-        let lo = |a: usize| v.iter().map(|p| p[a]).fold(f32::MAX, f32::min);
-        let hi = |a: usize| v.iter().map(|p| p[a]).fold(f32::MIN, f32::max);
+        let lo = |a: usize| v.iter().map(|p| p[a]).fold(f64::MAX, f64::min);
+        let hi = |a: usize| v.iter().map(|p| p[a]).fold(f64::MIN, f64::max);
         let min_x = ((lo(0) - 0.5).ceil() as i64).max(x0 as i64);
         let max_x = ((hi(0) - 0.5).floor() as i64).min((x0 + side) as i64 - 1);
         let min_y = ((lo(1) - 0.5).ceil() as i64).max(y0 as i64);
@@ -838,14 +874,14 @@ fn draw_depth(tri: [[f32; 4]; 3], rect: [usize; 3], size: usize, out: &[AtomicU3
         }
         let edges = [(v[1], v[2]), (v[2], v[0]), (v[0], v[1])];
         for y in min_y..=max_y {
-            let py = y as f32 + 0.5;
+            let py = y as f64 + 0.5;
             for x in min_x..=max_x {
-                let px = x as f32 + 0.5;
+                let px = x as f64 + 0.5;
                 let b = edges.map(|(a, c)| ((c[0] - a[0]) * (py - a[1]) - (c[1] - a[1]) * (px - a[0])) / area);
                 if b[0] < 0.0 || b[1] < 0.0 || b[2] < 0.0 {
                     continue;
                 }
-                let z = b[0] * v[0][2] + b[1] * v[1][2] + b[2] * v[2][2];
+                let z = (b[0] * v[0][2] + b[1] * v[1][2] + b[2] * v[2][2]) as f32;
                 if !(0.0..=1.0).contains(&z) {
                     continue;
                 }
@@ -1139,15 +1175,8 @@ impl Lookup<'_> {
                 v
             }
             KIND_SINGLE | KIND_CUBE => {
-                let stride = if s.kind == KIND_CUBE { 6 } else { 1 };
-                let view = |j: usize| {
-                    let views = &self.plan.views[s.first + j * stride..s.first + (j + 1) * stride];
-                    if stride == 1 {
-                        &views[0]
-                    } else {
-                        Self::facing(views, p)
-                    }
-                };
+                let stride = if s.kind == KIND_CUBE { 6 } else { RECT_FACES };
+                let view = |j: usize| Self::facing(&self.plan.views[s.first + j * stride..s.first + (j + 1) * stride], p);
                 if s.points <= 1 {
                     return self.sample(view(0), p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot);
                 }
@@ -1162,8 +1191,10 @@ impl Lookup<'_> {
                     }
                     let lj = math::scale(d, 1.0 / dd.sqrt());
                     let mut w = math::dot(n, lj).max(0.0) / dd;
-                    if stride == 1 {
-                        w *= math::dot(v.axes[2], lj).max(0.0);
+                    if s.kind == KIND_SINGLE {
+                        // The rect's or disk's own cosine: its first face
+                        // looks along its facing.
+                        w *= math::dot(self.plan.views[s.first + j * stride].axes[2], lj).max(0.0);
                     }
                     if w <= 0.0 {
                         continue;
@@ -1250,6 +1281,7 @@ impl Lookup<'_> {
         };
 
         let turned = |o: [f32; 2], radius: f32| ((rot.0 * o[0] - rot.1 * o[1]) * radius, (rot.1 * o[0] + rot.0 * o[1]) * radius);
+        let widest = if local { local_widest(size) } else { PCSS_RADIUS.1 };
         let radius = match pcss {
             None => PCF_RADIUS,
             Some(softness) => {
@@ -1260,7 +1292,7 @@ impl Lookup<'_> {
                     count += 1.0;
                 }
                 for o in SEARCH {
-                    let (du, dv) = turned(o, PCSS_RADIUS.1);
+                    let (du, dv) = turned(o, widest);
                     let (s, d) = tap(du, dv);
                     if s < d {
                         sum += s;
@@ -1272,7 +1304,7 @@ impl Lookup<'_> {
                 } else {
                     let blocker = sum / count;
                     let width = if local { (r - blocker) * softness / blocker.max(1e-6) } else { (r - blocker) * softness };
-                    (width / (2.0 * texel)).clamp(PCSS_RADIUS.0, PCSS_RADIUS.1)
+                    (width / (2.0 * texel)).clamp(PCSS_RADIUS.0, widest)
                 }
             }
         };
@@ -1315,7 +1347,8 @@ pub(crate) const GPU_VIEW: usize = 10;
 /// What `post.wgsl` looks shadows up with (its `Shadows`, vec4 by vec4): a
 /// head (map size, 1 = on, cascades, noise side), the constants (normal
 /// offset, least N.L, filter radius, cascade blend; PCSS's least and
-/// greatest radius; the depth biases), each lamp's kind, first view,
+/// greatest radius, and a local light's greatest ([`local_widest`]); the
+/// depth biases), each lamp's kind, first view,
 /// softness and points and its cascade boundaries, the Poisson disc and the blocker
 /// search (two taps a vec4), the blue noise (four values a vec4) and the
 /// views ([`GPU_VIEW`] each, at least one). Every number the GPU uses comes
@@ -1325,7 +1358,7 @@ pub(crate) fn gpu_data(plan: Option<&Plan>) -> Vec<[f32; 4]> {
     let mut out = vec![
         [plan.map_or(1, |p| p.size) as f32, plan.is_some() as u32 as f32, CASCADES as f32, NOISE as f32],
         [NORMAL_OFFSET, MIN_NL, PCF_RADIUS, CASCADE_BLEND],
-        [PCSS_RADIUS.0, PCSS_RADIUS.1, 0.0, 0.0],
+        [PCSS_RADIUS.0, PCSS_RADIUS.1, local_widest(plan.map_or(1, |p| p.size)), 0.0],
         [DEPTH_BIAS[0], DEPTH_BIAS[1], DEPTH_BIAS[2], 0.0],
     ];
     for i in 0..MAX_LIGHTS {

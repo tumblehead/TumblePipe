@@ -3,7 +3,8 @@
   "name": "tumblepipe_groom",
   "label": "Groom",
   "key": "Shift+Space",
-  "context": "network.sop",
+  "context": "department",
+  "pane": "network.sop",
   "when": {
     "department": [
       "groom"

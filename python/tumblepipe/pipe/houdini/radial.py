@@ -11,14 +11,19 @@ its own package, python package ``tumbleradial``. The pipeline's menus are:
   :func:`_bind_context_menus`).
 - the department jump on :data:`SELECTION_MENU_KEY`, over every viewport
   and network editor: open a department workfile of the selected asset, or
-  of the open workfile's own asset.
+  of the open workfile's own asset. Without a project, or with fewer than
+  two departments, Radial's own ring on that key says why
+  (:func:`_radial_jump_menu`).
 - ``radial_menus/tumblepipe_pipeline.json``: a static custom menu shipped
-  with the package (ASSET / RENDER submenus of pipeline HDAs).
+  with the package (ASSET / RENDER submenus of pipeline HDAs). Its LOP
+  slices are actions (:data:`PIPELINE_NODE_ACTIONS`), greyed over any
+  other network.
 - ``tumblepipe_recipes.json`` + ``tumblepipe_asset_favorites.json``:
   generated at startup from the live Recipes.hda and asset-browser
   favorites, so they cannot drift from what exists. They are written to
   :func:`user_menu_dir`, never into the package, and only in a graphical
-  session.
+  session. A recipe's slice is greyed over a network of another type than
+  the one its nodes go in (:func:`recipe_category`).
 """
 
 from pathlib import Path
@@ -70,6 +75,7 @@ def register(pipeline_path: Path) -> None:
     import tumbleradial as radial
 
     _register_general_actions(radial)
+    _register_pipeline_node_actions(radial)
     context_menus = {
         "network.cop": _build_cop_menu(radial),
     }
@@ -77,6 +83,8 @@ def register(pipeline_path: Path) -> None:
         (VOP_MENU_KEY, "network.vop"): _build_vop_menu(radial),
     }
     selection_menu = _build_selection_menu(radial)
+    if selection_menu is None:
+        selection_menu = _radial_jump_menu(radial)
     if selection_menu is not None:
         for context in SELECTION_MENU_CONTEXTS:
             keyed_menus[(SELECTION_MENU_KEY, context)] = selection_menu
@@ -188,6 +196,112 @@ def _register_general_actions(radial) -> None:
     )
 
 
+# ── The pane a ring opened over ──────────────────────────────────────────────
+
+def _ring_network_editor():
+    """The network editor the open (or just closed) ring was opened over,
+    or None when it was opened over anything else.
+
+    While a ring is showing ``hou.ui.paneTabUnderCursor()`` returns None
+    (the cursor is over the ring), so Radial's own record of the pane at
+    key-down, ``hou.session._radial_source_pane``, answers then.
+    """
+    import hou
+    pane = hou.ui.paneTabUnderCursor()
+    if pane is None:
+        pane = getattr(getattr(hou, "session", None), "_radial_source_pane", None)
+    return pane if isinstance(pane, hou.NetworkEditor) else None
+
+
+def _over_network_of(category: str) -> bool:
+    """Whether the ring was opened over a network that holds *category*
+    nodes (``"Lop"``). True when the pane cannot be told, so a slice is
+    never greyed for want of knowing."""
+    pane = _ring_network_editor()
+    if pane is None:
+        return True
+    try:
+        return pane.pwd().childTypeCategory().name() == category
+    except Exception:  # noqa: BLE001  a pane closed under the ring: unknown
+        return True
+
+
+def only_in_label(category: str) -> str:
+    """The second line of a slice greyed because its nodes go in a
+    *category* network: ``"Lop"`` -> ``LOPs only``."""
+    return f"{category.upper()}s only"
+
+
+# ── The pipeline radial's nodes (Alt+T) ──────────────────────────────────────
+#
+# radial_menus/tumblepipe_pipeline.json opens over every network editor, but
+# its Asset and Render slices place LOPs. As plain node_type slots they were
+# lit everywhere and, over a SOP or COP network, placed nothing and only
+# logged "unknown node type". A slot cannot say where it applies; an action
+# can, so the menu names these actions and they grey out over any network
+# but a LOP one.
+
+#: Action key -> (label, node type) of every node slice of the pipeline
+#: radial. All are LOPs.
+PIPELINE_NODE_ACTIONS = {
+    "tumblepipe.lop.import_layer":    ("Import Layer",    "Lop/th::import_layer::1.0"),
+    "tumblepipe.lop.import_assets":   ("Import Assets",   "Lop/th::import_assets::2.0"),
+    "tumblepipe.lop.export_layer":    ("Export Layer",    "Lop/th::export_layer::1.0"),
+    "tumblepipe.lop.mattes":          ("Mattes",          "Lop/th::mattes::1.0"),
+    "tumblepipe.lop.lpe_tags":        ("LPE Tags",        "Lop/th::lpe_tags::1.0"),
+    "tumblepipe.lop.render_settings": ("Render Settings", "Lop/th::render_settings::1.0"),
+    "tumblepipe.lop.render_vars":     ("Render Vars",     "Lop/th::render_vars::1.1"),
+}
+
+
+def _node_type_icon(node_type: str) -> str:
+    """The icon of ``"Category/name"``, "" when Houdini does not know it."""
+    try:
+        import hou
+        category, _, name = node_type.partition("/")
+        found = hou.nodeType(hou.nodeTypeCategories().get(category), name)
+        return (found.icon() or "") if found is not None else ""
+    except Exception:  # noqa: BLE001  headless stub, no such category
+        return ""
+
+
+def _node_type_icon_fn(node_type: str):
+    """An ``icon_fn`` drawing *node_type*'s own icon. Registration runs
+    from pythonrc, before Houdini has loaded the package's HDAs, so the
+    icon is looked up when the ring is drawn (once found, it is kept);
+    until then the slice draws a box."""
+    found: list[str] = []
+
+    def _icon() -> str:
+        if not found:
+            icon = _node_type_icon(node_type)
+            if not icon:
+                return "lucide:box"
+            found.append(icon)
+        return found[0]
+    return _icon
+
+
+def _register_pipeline_node_actions(radial) -> None:
+    """Register :data:`PIPELINE_NODE_ACTIONS`: each places its node in the
+    network under the cursor, and is greyed, its second line reading
+    *LOPs only*, when the ring was opened over a network of another
+    type."""
+    for key, (label, node_type) in PIPELINE_NODE_ACTIONS.items():
+        category = node_type.partition("/")[0]
+        radial.register_action(
+            key=key,
+            label=label,
+            callback=radial.make_node_callback(node_type),
+            icon="lucide:box",
+            icon_fn=_node_type_icon_fn(node_type),
+            enabled=lambda category=category: _fits(category),
+            sublabel_fn=lambda category=category: (
+                "" if _fits(category) else only_in_label(category)),
+            contexts=("network",),
+        )
+
+
 # ── COP (Copernicus) context menu ────────────────────────────────────────────
 #
 # Ported from the native radialmenu/definitions/cop.json + cop/composite.json.
@@ -196,13 +310,16 @@ def _register_general_actions(radial) -> None:
 
 def _cop_nodes_call(fn_name: str, *args):
     """Callback running a tumblepipe.tools.coputils helper on the selection.
-    A helper refusing the selection (NodeError) shows a message."""
+    A helper refusing the selection (NodeError) puts its message in the
+    status bar as a warning, as every other ring does, not in a dialog."""
     def _cb():
         import hou
-        from tumblepipe.pipe.houdini.nodes import node_errors_as_message
+        from tumblepipe.pipe.houdini.nodes import NodeError
         from tumblepipe.tools import coputils
-        with node_errors_as_message("COP menu"):
+        try:
             getattr(coputils, fn_name)(list(hou.selectedNodes()), *args)
+        except NodeError as exc:  # control flow: the helper refused the selection
+            hou.ui.setStatusMessage(str(exc), severity=hou.severityType.Warning)
     return _cb
 
 
@@ -436,9 +553,36 @@ def _open_selected_callback(department: str, new_instance: bool):
 
 
 def department_slot_label(department) -> str:
-    """What a department's slice reads: its short label in capitals (MDL),
-    or its name when it has none."""
-    return department.short.upper() if department.short else department.name
+    """What a department's slice reads: its title, as Radial's department
+    menu (Shift+Space) and TumbleTrove's Department menu write it
+    (``tumbletrove.context.department_label``: ``model`` -> ``Model``).
+
+    It used to be the short label in capitals, else the bare name, so one
+    ring read ``EX`` beside ``model`` where Shift+Space read ``Examples``
+    and ``Model``."""
+    name = department.name
+    try:
+        from tumbletrove.context import department_label
+        return str(department_label(name))
+    except Exception:  # noqa: BLE001  an older TumbleTrove: the same rule here
+        return name[:1].upper() + name[1:]
+
+
+#: A greyed department slice's second line: why it cannot open.
+NO_ASSET_REASON = "no asset"
+NO_WORKFILE_REASON = "no workfile"
+
+
+def department_slot_sublabel(department: str, asset: str, active) -> str:
+    """A department slice's second line: the asset it opens, or why it is
+    greyed (:data:`NO_ASSET_REASON` when the jump has no asset: nothing
+    selected names one and the open scene is no asset's workfile;
+    :data:`NO_WORKFILE_REASON` when the asset has no workfile there)."""
+    if not asset:
+        return NO_ASSET_REASON
+    if department not in active:
+        return NO_WORKFILE_REASON
+    return asset
 
 
 def _ui_available() -> bool:
@@ -483,8 +627,9 @@ def register_open_selected_actions(radial, departments) -> list[str]:
     jump entity's active departments (:func:`_build_selection_menu`); a
     slice is greyed while the jump has no entity (:func:`_selected_asset`)
     or the department is not active on it. Its second line names the
-    entity it would open, and the open workfile's own department is
-    highlighted.
+    entity it would open, or why it is greyed
+    (:func:`department_slot_sublabel`), and the open workfile's own
+    department is highlighted.
     """
     # Icons only where a radial can be drawn: every hython, farm tasks
     # included, registers these actions, and would otherwise import the
@@ -499,7 +644,7 @@ def register_open_selected_actions(radial, departments) -> list[str]:
             label=department_slot_label(department),
             callback=_open_selected_callback(name, False),
             icon=department_icon(name) if gui else "lucide:folder",
-            sublabel_fn=lambda: _selected_asset()[0],
+            sublabel_fn=lambda name=name: department_slot_sublabel(name, *_selected_asset()),
             enabled=lambda name=name: name in _selected_asset()[1],
             state_fn=lambda name=name: _jump_read()[2] == name,
             shift_callback=_open_selected_callback(name, True),
@@ -600,6 +745,34 @@ def _build_selection_menu(radial):
     return menu
 
 
+def _radial_jump_menu(radial):
+    """Radial's own department jump ring (``tumbleradial.department_jump``),
+    for when TumblePipe has none to bind: no project, or fewer than two
+    departments. Its ring says why (*Why?* and *Manual* slices). None with a
+    Radial that has no department jump, or without a UI.
+
+    Radial binds its jump on the same key only when TumblePipe does not
+    have :func:`_build_selection_menu`, which this TumblePipe has, so it
+    leaves the key alone and, without this, Alt+D opened nothing at all.
+    The ring asks TumblePipe whether it owns the key; here it is told no,
+    so it reads the project and says why it cannot open.
+    """
+    if not _ui_available():
+        return None
+    try:
+        from tumbleradial import department_jump
+        pipe = department_jump.TumblePipe.load()
+        if pipe is None:
+            return None
+        pipe.owns_menu = lambda: False
+        jump = department_jump.Jump(radial, loader=lambda: pipe, gui=True)
+        jump.tp = pipe
+        return jump.menu
+    except Exception:  # noqa: BLE001  a Radial without the jump, or a changed one
+        logger.debug("Radial's department jump is unavailable", exc_info=True)
+        return None
+
+
 # ── Binding the context menus ────────────────────────────────────────────────
 
 #: Owner name for the COP / VOP bindings, so a chord change can withdraw
@@ -614,6 +787,27 @@ _CONTEXT_MENU_SOURCE = "tumblepipe.context_menus"
 VOP_MENU_KEY = "Alt+E"
 
 
+#: Context prefix -> Radial's setting that switches its menus on the
+#: *Open menus with* key on and off over that kind of network editor,
+#: most specific first (Radial's ``trigger.PANE_SETTINGS`` / ``GATED_BY``:
+#: *Network editor* covers every network editor but a LOP one).
+_PANE_SWITCHES = {
+    "network.lop": "enable_network_lop",
+    "network": "enable_network",
+}
+
+
+def _pane_switched_on(settings, context: str) -> bool:
+    """Whether Radial's pane switch for *context* is on (the one of its
+    most specific prefix in :data:`_PANE_SWITCHES`). A context with no
+    switch, or a setting Radial does not have, counts as on."""
+    for prefix, key in _PANE_SWITCHES.items():
+        if context == prefix or context.startswith(prefix + "."):
+            value = settings.get(key)
+            return True if value is None else bool(value)
+    return True
+
+
 def _bind_context_menus(radial, menus: dict, keyed: dict | None = None) -> None:
     """Bind the network context menus.
 
@@ -621,8 +815,11 @@ def _bind_context_menus(radial, menus: dict, keyed: dict | None = None) -> None:
     its *Open menus with* setting (``trigger_key``, X by default), so they
     open where the shipped network menu would. When that setting changes
     they move with it, and an empty setting unbinds them, as it does
-    Radial's own menus. *keyed* ((chord, context) -> menu) bind on a chord
-    of their own and stay there whatever the setting says.
+    Radial's own menus. They follow Radial's pane switches too
+    (:func:`_pane_switched_on`): with *Network editor* off, the COP menu
+    is unbound along with Radial's network menus. *keyed* ((chord,
+    context) -> menu) bind on a chord of their own and stay there whatever
+    the settings say.
 
     Binding installs the chord's controller on Houdini's UI event loop. A
     headless session therefore binds nothing, and a GUI session binds once
@@ -645,10 +842,11 @@ def _bind_context_menus(radial, menus: dict, keyed: dict | None = None) -> None:
             if not chord:
                 return
             for context, menu in menus.items():
-                radial.bind(chord, context, menu, source=_CONTEXT_MENU_SOURCE)
+                if _pane_switched_on(settings, context):
+                    radial.bind(chord, context, menu, source=_CONTEXT_MENU_SOURCE)
 
     def _on_setting_changed(key, _value):
-        if key == "trigger_key":
+        if key == "trigger_key" or key in _PANE_SWITCHES.values():
             _rebind()
 
     settings.subscribe(_on_setting_changed)
@@ -663,15 +861,92 @@ def _safe_action_key(prefix: str, raw: str) -> str:
         c if (c.isalnum() or c in ".-_") else "_" for c in raw)
 
 
-def _recipe_callback(recipe_name: str):
+def _recipe_callback(recipe_name: str, label: str, category):
+    """Place the recipe in the network editor the ring was opened over
+    (the first one, when it was opened over something else). One that
+    places nothing, over a network of another type, says so in the status
+    bar. *category* answers the recipe's network type (or None)."""
     def _cb():
+        pane = _ring_network_editor()
+
         def _do():
             import hou
             from tumblepipe.tools.utils import create_recipe
-            pane = hou.ui.paneTabOfType(hou.paneTabType.NetworkEditor)
-            create_recipe(recipe_name, pane=pane, autoplace=False)
+            editor = pane or hou.ui.paneTabOfType(hou.paneTabType.NetworkEditor)
+            options = {"network_editor": editor} if editor is not None else {}
+            if create_recipe(recipe_name, **options) is None:
+                needs = category()
+                where = (f" goes in a {needs.upper()} network" if needs
+                         else " placed nothing here")
+                hou.ui.setStatusMessage(
+                    f"Recipe {label}{where}.", severity=hou.severityType.Warning)
         _defer(_do)
     return _cb
+
+
+#: The section of a recipe HDA that holds the recipe (Houdini's
+#: ``hrecipes``), and in it the network type its nodes go in.
+RECIPE_DATA_SECTION = "data.recipe.json"
+
+
+def recipe_category(recipe_data: str) -> str | None:
+    """The node type category of the network a recipe's nodes go in
+    (``"Lop"``, ``"Sop"``), from its :data:`RECIPE_DATA_SECTION` text:
+    ``properties.nodetype_category``, where Houdini's recipe storage reads
+    it. None when the text does not say. The recipe HDA's own category is
+    ``Data`` for every recipe, so it says nothing."""
+    try:
+        properties = json.loads(recipe_data).get("properties") or {}
+    except (TypeError, ValueError, AttributeError):
+        return None
+    category = properties.get("nodetype_category") if isinstance(properties, dict) else None
+    return category if isinstance(category, str) and category else None
+
+
+def _recipe_category_reader(definition):
+    """A function answering *definition*'s :func:`recipe_category`, read
+    on its first call and kept: the section holds the whole recipe, so it
+    is read when a ring first paints the slice, not at startup."""
+    read: list = []
+
+    def category() -> str | None:
+        if not read:
+            text = None
+            try:
+                section = definition.sections().get(RECIPE_DATA_SECTION)
+                text = section.contents() if section is not None else None
+            except Exception:  # noqa: BLE001  an unreadable definition: unknown
+                logger.debug("reading %s's recipe failed", definition, exc_info=True)
+            read.append(recipe_category(text) if text else None)
+        return read[0]
+    return category
+
+
+#: Words a recipe label keeps in capitals.
+_LABEL_ACRONYMS = frozenset({"lop", "sop", "cop", "vop", "dop", "top", "chop",
+                             "obj", "usd", "lpe", "aov", "fx", "ik", "fk"})
+
+
+def recipe_label(description: str, recipe_name: str) -> str:
+    """A recipe slice's label.
+
+    A real description is kept. The shipped recipes' descriptions are
+    their type names with spaces (``th configure material override``),
+    which ran past the ring: those lose the ``th`` and ``configure``
+    words and read as titles, acronyms in capitals (``Material
+    Override``, ``LOP Import``).
+    """
+    text = " ".join((description or "").split())
+    bare = recipe_name.split("::")[-1] if "::" in recipe_name else recipe_name
+    if text and text.lower() != bare.replace("_", " ").lower():
+        return text
+    words = bare.replace("_", " ").split()
+    for prefix in ("th", "configure"):
+        if len(words) > 1 and words[0].lower() == prefix:
+            words = words[1:]
+    return " ".join(
+        word.upper() if word.lower() in _LABEL_ACRONYMS else word[:1].upper() + word[1:]
+        for word in words) or recipe_name
 
 
 def _register_recipe_actions(radial) -> list[dict]:
@@ -681,7 +956,10 @@ def _register_recipe_actions(radial) -> list[dict]:
 
     Every recipe gets an action, not just the nine the ring has room for:
     the stock department menus (``stock/radial_menus``) name recipes by
-    action key too.
+    action key too. The ring opens over every network editor, and a
+    recipe's slice is greyed, its second line naming the network it needs,
+    over a network of another type (:func:`recipe_category`): the shipped
+    recipes are LOP ones and one SOP one (LOP Import).
     """
     import hou
     recipe_file = hou.text.expandString('$TH_PIPELINE_PATH/otls/Recipes.hda')
@@ -692,17 +970,27 @@ def _register_recipe_actions(radial) -> list[dict]:
         type_name = definition.nodeTypeName()
         # applyTabToolRecipe wants the unversioned recipe name.
         recipe_name = type_name.rsplit('::', 1)[0] if type_name.count('::') > 1 else type_name
-        label = definition.description() or recipe_name
+        label = recipe_label(definition.description(), recipe_name)
+        category = _recipe_category_reader(definition)
         action_key = _safe_action_key("tumblepipe.recipe.", recipe_name)
         radial.register_action(
             key=action_key,
             label=label,
-            callback=_recipe_callback(recipe_name),
+            callback=_recipe_callback(recipe_name, label, category),
             icon=definition.icon() or "lucide:package",
+            enabled=lambda category=category: _fits(category()),
+            sublabel_fn=lambda category=category: (
+                "" if _fits(category()) else only_in_label(category())),
             contexts=("network",),
         )
         ring_items.append(_ring_slot(action_key, close_on_select=True))
     return ring_items
+
+
+def _fits(category: str | None) -> bool:
+    """Whether nodes of *category* go in the network the ring was opened
+    over; True when the category is not known."""
+    return category is None or _over_network_of(category)
 
 
 # ── Asset-favorites radial (generated from asset-browser favorites) ─────────

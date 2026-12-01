@@ -18,8 +18,12 @@ config = {
         'tile_count': 'int',
         'first_frame': 'int',
         'last_frame': 'int',
-        'step_size': 'int',     # a shot's above 1 (Farm Submit's Step) is a
-                                # check render: never published; a comp
+        'step_size': 'int',     # every Nth frame (Farm Submit's Step); a
+                                # stepped render publishes, complete on its
+                                # step (TP #134)
+        'check_render': 'bool', # optional, default False (TP #134): a
+                                # shot's is a check render (Farm Submit's
+                                # Check render), never published; a comp
                                 # after it is a check comp (valid_comp_after)
         'batch_size': 'int',
         'copy_to_edit': 'bool',
@@ -104,11 +108,32 @@ def valid_render_settings(settings) -> bool:
     if not check_int(settings, 'step_size'): return False
     if settings['step_size'] < 1: return False
     if not check_int(settings, 'batch_size'): return False
+    if not valid_check_render(settings): return False
     if not valid_cut_range(settings): return False
     if not valid_preview_frame_list(settings, settings['step_size']): return False
     if not frame_ranges.valid_entry(settings): return False
     if not repair.valid_entry(settings): return False
     return True
+
+
+#: The render settings key of Farm Submit's **Check render** (TP #134).
+CHECK_RENDER_KEY = 'check_render'
+
+
+def valid_check_render(settings) -> bool:
+    """An optional ``check_render`` bool. Absent is False: a config written
+    before TP #134, or by a script, renders a published render, on any
+    step. A repair (``farm.specs.repair``) leaves its version as published
+    as it was, so it takes no ``check_render`` True."""
+    if CHECK_RENDER_KEY not in settings: return True
+    if not check_bool(settings, CHECK_RENDER_KEY): return False
+    return not (settings[CHECK_RENDER_KEY] and repair.CONFIG_KEY in settings)
+
+
+def is_check_render(settings: dict) -> bool:
+    """Whether render ``settings`` ask for a check render (Farm Submit's
+    **Check render**, TP #134), whatever the step: absent reads False."""
+    return settings.get(CHECK_RENDER_KEY, False) is True
 
 
 def comped_span(settings: dict) -> dict:
@@ -125,19 +150,23 @@ def valid_comp_after(settings: dict, task_keys, composite) -> bool:
     The comp follows the full render (a preview-only render has none) of
     one range: a multi-range render is not published (#84), and a repair
     (#92) leaves its version as published as it was, so its version
-    decides. Beside a render on a Step above 1 (no repair: a repair is on
-    Step 1) the comp reads that check render and is a check comp
-    (``pipelines.render``'s ``follows_check_render``): its frames may reach
-    past the render's, held from its first and last frame
-    (``submission.stepped_comp_frames``, v1.128.0). Otherwise it comps the
-    frames the render makes, so its own frames lie inside them."""
+    decides. Beside a render on a Step above 1 or a check render (no
+    repair: a repair is on Step 1 and never a check render) the comp reads
+    that render, its frames held over the gaps: its frames may reach past
+    the render's, held from its first and last frame
+    (``submission.stepped_comp_frames``, v1.128.0). Beside a check render
+    it is a check comp (``pipelines.render``'s ``follows_check_render``,
+    TP #134); beside a published stepped render it publishes. Otherwise it
+    comps the frames the render makes, so its own frames lie inside them."""
     from tumblepipe.farm.specs.composite import valid_recomp
     if not valid_recomp(composite): return False
     if 'full_render' not in task_keys: return False
     span = comped_span(settings)
     if repair.CONFIG_KEY in settings and not span['published']: return False
     if frame_ranges.CONFIG_KEY in span: return False
-    if repair.CONFIG_KEY not in settings and settings.get('step_size', 1) > 1:
+    if repair.CONFIG_KEY not in settings and (
+        settings.get('step_size', 1) > 1 or is_check_render(settings)
+    ):
         return True
     if composite.get('first_frame', span['first_frame']) < span['first_frame']: return False
     if composite.get('last_frame', span['last_frame']) > span['last_frame']: return False

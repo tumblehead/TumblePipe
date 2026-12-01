@@ -255,6 +255,9 @@ class RenderPlan:
     frame_ranges_entry: dict
     overrides: dict
     repair: dict | None = None
+    # Farm Submit's Check render (TP #134): a shot's check render, never
+    # published; never a turntable's or a repair's.
+    check: bool = False
 
 
 @dataclass(frozen=True)
@@ -337,6 +340,14 @@ def _resolve(entity_uri: Uri, entity_context: str, settings: dict, kinds) -> Ent
             raise BatchSubmitError(
                 f"Invalid render step for {entity_uri}: {render_step!r} (a whole "
                 "number from 1)"
+            )
+        # Check render (TP #134): a look, never published, on any Step. A
+        # submission without the key (a script, an older Farm Submit)
+        # renders a published render, as the Step alone no longer decides.
+        render_check = settings.get('render_check', False)
+        if not isinstance(render_check, bool):
+            raise BatchSubmitError(
+                f"Invalid Check render for {entity_uri}: {render_check!r} (true or false)"
             )
         denoise = settings['denoise']
         copy_to_edit = settings['copy_to_edit']
@@ -531,17 +542,19 @@ def _resolve(entity_uri: Uri, entity_context: str, settings: dict, kinds) -> Ent
                     f"{frame_ranges.NOT_PUBLISHED}"
                 )
                 copy_to_edit = False
-        # A stepped shot render is a check render, never published
+        # A ticked Check render is never published
         # (pipelines.render.is_check_render): the same as a multi-range one.
-        if render_step > 1 and not asset_turntable and repair_entry is None:
-            logging.info(
-                f"{entity_uri}: rendering every {render_step} frames; "
-                f"{frame_ranges.STEPPED_NOT_PUBLISHED}"
-            )
+        # The Step alone only sets the frames (TP #134): a stepped render
+        # publishes, complete on its step. Farm Submit shows Copy to edit
+        # off beside it (settings.check_disabled).
+        if render_step > 1:
+            logging.info(f"{entity_uri}: rendering every {render_step} frames")
+        if render_check and not asset_turntable and repair_entry is None:
+            logging.info(f"{entity_uri}: {frame_ranges.CHECK_NOT_PUBLISHED}")
             if copy_to_edit:
                 logging.warning(
                     f"{entity_uri}: Copy to edit skipped: "
-                    f"{frame_ranges.STEPPED_NOT_PUBLISHED}"
+                    f"{frame_ranges.CHECK_NOT_PUBLISHED}"
                 )
                 copy_to_edit = False
         # The Preview Frames List, read against the frames this render
@@ -667,6 +680,7 @@ def _resolve(entity_uri: Uri, entity_context: str, settings: dict, kinds) -> Ent
             frame_ranges_entry=frame_ranges_entry,
             overrides=_build_render_overrides(settings, is_turntable=asset_turntable),
             repair=repair_entry,
+            check=render_check and not asset_turntable and repair_entry is None,
         ) if do_render else None,
         playblast=PlayblastPlan(
             department=pb_department,
@@ -767,6 +781,8 @@ def _render_request(plan: EntityPlan, user_name: str) -> dict:
             first_frame=render.first_frame,
             last_frame=render.last_frame,
             step_size=render.step,
+            # Only a ticked one: a request without the key publishes.
+            **({'check_render': True} if render.check else {}),
             batch_size=render.batch_size,
             copy_to_edit=render.copy_to_edit,
             cut_range=list(render.cut_range),

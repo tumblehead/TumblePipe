@@ -26,8 +26,11 @@ bare pane (only what the section builder touches) and pins:
   8. A remembered Preview tick restores its row shown (or hidden).
   9. The render's Step (Remy, 2026-11-17) sits on the Frames row and is
      sent as render_step; above 1 the note says the list renders every
-     Nth frame and is not published, Copy to edit goes off (saying why),
-     and the timelines take the step; back on 1 all comes back.
+     Nth frame and publishes (TP #134), Copy to edit stays on, and the
+     timelines take the step. Check render (TP #134) sits beside it, off,
+     sent as render_check; ticked, the note says check renders are not
+     published and Copy to edit goes off (saying why); unticked all comes
+     back. The Assets tab hides it and sends it off.
  10. Precision (Remy, 2026-11-17): hovering names the frame a click lands
      on, a drag names its first and last frame, Ctrl+wheel zooms about the
      pointer and Shift+wheel pans (a plain wheel scrolls the form), a click
@@ -322,12 +325,31 @@ def main() -> int:
     values = pane._form_values()
     check("the form sends the step as render_step", values.get('render_step') == 2,
           repr(values.get('render_step')))
-    check("the note says every 2nd frame, not published",
-          'every 2nd frame' in note.text() and frame_ranges.STEPPED_NOT_PUBLISHED in note.text(),
+    check("the note says every 2nd frame, never that it is not published",
+          'every 2nd frame' in note.text()
+          and frame_ranges.STEPPED_NOT_PUBLISHED not in note.text()
+          and frame_ranges.CHECK_NOT_PUBLISHED not in note.text(),
           note.text())
-    check("a step above 1 disables Copy to edit, saying why, and sends none",
-          not copy.isEnabled() and frame_ranges.STEPPED_NOT_PUBLISHED in copy.toolTip()
+    check("a step above 1 leaves Copy to edit on and sends it",
+          copy.isEnabled() and copy.isChecked() and values['copy_to_edit'] is True,
+          f"enabled={copy.isEnabled()} tip={copy.toolTip()!r}")
+    check_box = pane._rnd_check
+    check("Check render sits on the Frames row beside the Step, off, sent as render_check",
+          check_box.parentWidget() is frames_row and not check_box.isChecked()
+          and values.get('render_check') is False, repr(values.get('render_check')))
+    check_box.setChecked(True)
+    values = pane._form_values()
+    check("Check render ticked: sent, the note says not published",
+          values.get('render_check') is True
+          and frame_ranges.CHECK_NOT_PUBLISHED in note.text(), note.text())
+    check("Check render disables Copy to edit, saying why, and sends none",
+          not copy.isEnabled() and frame_ranges.CHECK_NOT_PUBLISHED in copy.toolTip()
           and copy.isChecked() and values['copy_to_edit'] is False,
+          f"enabled={copy.isEnabled()} tip={copy.toolTip()!r}")
+    check_box.setChecked(False)
+    values = pane._form_values()
+    check("Check render unticked gives Copy to edit back",
+          copy.isEnabled() and copy.toolTip() == 'the own tooltip' and values['copy_to_edit'] is True,
           f"enabled={copy.isEnabled()} tip={copy.toolTip()!r}")
     field.setText('1001-1030 1040-1055')
     check("a list on a step counts each range's frames on it",
@@ -475,6 +497,11 @@ def main() -> int:
     check("the Assets tab hides the Step with the frames (a turntable's own step)",
           not _row_visible(asset_pane, asset_pane._rnd_step.parentWidget())
           and asset_pane._render_step() == 1)
+    asset_pane._rnd_check.setChecked(True)
+    check("the Assets tab hides Check render and sends it off (a turntable publishes)",
+          not _row_visible(asset_pane, asset_pane._rnd_check.parentWidget())
+          and asset_pane._form_values().get('render_check') is False)
+    asset_pane._rnd_check.setChecked(False)
     from tumblepipe.pipe import turntable  # noqa: PLC0415
     studio = turntable.farm_frames()
     asset_pane._rnd_frame_list.setText('1001-1004 1008')

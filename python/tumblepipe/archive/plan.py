@@ -14,7 +14,7 @@ anything outside the pipeline (client material, the edit, delivery) unless
 ``_config/archive.json`` includes it. Caches and renders are derived and
 only go in when asked (``with_caches`` / ``with_renders``), and then only
 their latest complete version. A render's latest is its newest *published*
-version: a check render (Farm Submit's Step, ``published: false``) or a
+version: a check render (Farm Submit's Check render, ``published: false``) or a
 partial Frame List render (``frame_ranges``) is never it, and is left out
 (``Reason.CHECK_RENDER``, ``Reason.PARTIAL_RENDER``). A render whose
 ``context.json`` is there but cannot be read counts as unpublished too, and
@@ -55,7 +55,7 @@ class Reason:
     CACHE_OLD = 'older cache version'
     RENDER = 'render (opt in with renders)'
     RENDER_OLD = 'older render version'
-    CHECK_RENDER = 'check render (stepped, never published)'
+    CHECK_RENDER = 'check render (never published)'
     UNREADABLE_RECORD = "render whose context.json can't be read (never the shot's render)"
     PARTIAL_RENDER = 'partial render (frame list or several ranges, never the full render)'
     NOT_PIPELINE = 'not pipeline data (client material, edit, delivery)'

@@ -24,7 +24,7 @@ project's bytes. A version folder goes only when all of these hold:
 - it holds no ``.keep`` file: put one in a version to keep it whatever
   else is true (a delivered render).
 
-A **check render** (``published: false``: Farm Submit's Step) is never the
+A **check render** (``published: false``: Farm Submit's Check render) is never the
 shot's render, so it goes by age alone (``check_render_days``), under the
 same guards, and its review movie with it.
 

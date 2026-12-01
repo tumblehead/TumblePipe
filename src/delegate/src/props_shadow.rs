@@ -652,7 +652,7 @@ proptest! {
             let views = match s.kind {
                 shadow::KIND_CASCADES => shadow::CASCADES,
                 shadow::KIND_CUBE => 6 * s.points,
-                _ => s.points,
+                _ => shadow::RECT_FACES * s.points,
             };
             prop_assert!(s.points == 1 || (s.points == shadow::AREA_POINTS && s.kind != shadow::KIND_CASCADES));
             next += views;
@@ -887,4 +887,549 @@ fn the_abi_shadow_switches_reach_the_core() {
     let curve_on = draw(1, 0, 0, Some(0));
     assert!(darker(&curve_on, &curve_off) > 10, "the curve shadows only {} pixels", darker(&curve_on, &curve_off));
     assert_eq!(draw(1, 0, 0, Some(1)), curve_off, "a curve's no_shadow casts none");
+}
+
+/// The room the local-light properties stand in: a floor (y = 0) `ROOM`
+/// each way, and walled, a back and two side walls and a ceiling at
+/// `CEILING` (the front open to the camera), as a Cornell box.
+const ROOM: f32 = 2.0;
+const CEILING: f32 = 2.4;
+
+/// A box resting on the floor: its footprint's centre, its half sizes and
+/// its turn about Y.
+#[derive(Clone, Copy, Debug)]
+struct Resting {
+    at: [f32; 2],
+    half: Vec3,
+    yaw: f32,
+}
+
+impl Resting {
+    /// Its own x and z axes, on the floor.
+    fn axes(&self) -> (Vec3, Vec3) {
+        let (s, c) = self.yaw.sin_cos();
+        ([c, 0.0, -s], [s, 0.0, c])
+    }
+
+    fn centre(&self) -> Vec3 {
+        [self.at[0], self.half[1], self.at[1]]
+    }
+
+    fn shape(&self) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let (ax, az) = self.axes();
+        let c = self.centre();
+        let points = (0..8)
+            .map(|i| {
+                let s = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+                let (x, y, z) = (s(1) * self.half[0], s(2) * self.half[1], s(4) * self.half[2]);
+                [c[0] + ax[0] * x + az[0] * z, c[1] + y, c[2] + ax[2] * x + az[2] * z]
+            })
+            .collect();
+        let faces = [[0u32, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+        (points, faces.iter().flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]]).collect())
+    }
+
+    /// Whether the segment from `p` to `q` (its ends left out) passes
+    /// through the box: the slab test in its own frame.
+    fn blocks(&self, p: [f64; 3], q: [f64; 3]) -> bool {
+        let (ax, az) = self.axes();
+        let c = self.centre();
+        let local = |v: [f64; 3]| {
+            let d = [v[0] - c[0] as f64, v[1] - c[1] as f64, v[2] - c[2] as f64];
+            [d[0] * ax[0] as f64 + d[2] * ax[2] as f64, d[1], d[0] * az[0] as f64 + d[2] * az[2] as f64]
+        };
+        let (a, b) = (local(p), local(q));
+        let (mut t0, mut t1) = (1e-6f64, 1.0f64 - 1e-6);
+        for k in 0..3 {
+            let h = self.half[k] as f64;
+            let d = b[k] - a[k];
+            if d.abs() < 1e-12 {
+                if a[k].abs() >= h {
+                    return false;
+                }
+                continue;
+            }
+            let (u, v) = ((-h - a[k]) / d, (h - a[k]) / d);
+            t0 = t0.max(u.min(v));
+            t1 = t1.min(u.max(v));
+            if t0 >= t1 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether floor point (x, z) is under it, or within `pad` of it.
+    fn covers(&self, x: f32, z: f32, pad: f32) -> bool {
+        let (ax, az) = self.axes();
+        let d = [x - self.at[0], z - self.at[1]];
+        (d[0] * ax[0] + d[1] * ax[2]).abs() < self.half[0] + pad && (d[0] * az[0] + d[1] * az[2]).abs() < self.half[2] + pad
+    }
+}
+
+fn resting() -> impl Strategy<Value = Resting> {
+    ([-1.4f32..1.4, -1.4f32..1.4], [0.08f32..0.4, 0.025f32..0.3, 0.08f32..0.4], -1.6f32..1.6).prop_map(|(at, half, yaw)| Resting {
+        at,
+        half,
+        yaw,
+    })
+}
+
+/// A rect, disk or sphere light over the room, anywhere from 1.6 up to
+/// just under the ceiling, a rect or disk facing down within 30 degrees.
+fn a_local_light() -> impl Strategy<Value = SceneLight> {
+    (
+        prop::sample::select(vec![LightShape::Rect, LightShape::Disk, LightShape::Sphere]),
+        [-1.2f32..1.2, 1.6f32..2.3, -1.2f32..1.2],
+        prop::bool::weighted(0.5),
+        0.0f32..0.55,
+        0.0f32..360.0,
+        0.15f32..0.6,
+    )
+        .prop_map(|(shape, at, under, lean, turn, size)| {
+            let radius = 0.25 * size;
+            let t = turn.to_radians();
+            let b = math::normalize([-lean * t.cos(), 1.0, -lean * t.sin()]);
+            // Under the ceiling: a rect's or disk's highest corner 5 mm
+            // below it (its half diagonal, 0.64 of its size, raised by its
+            // lean), a sphere's surface too.
+            let reach = if shape == LightShape::Sphere { radius } else { 0.65 * size * (1.0 - b[1] * b[1]).max(0.0).sqrt() };
+            let y = if under { CEILING - 0.005 - reach } else { at[1].min(CEILING - 0.3) };
+            let up = if b[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+            let r = math::normalize(math::cross(up, b));
+            SceneLight::placed(
+                shape,
+                [10.0; 3],
+                true,
+                false,
+                0.0,
+                [radius, size, 0.8 * size, size],
+                &rigid([r, math::cross(b, r), b], [at[0], y, at[2]]),
+            )
+        })
+}
+
+/// The room's shapes: the floor first, then (walled) the walls and the
+/// ceiling, then the boxes.
+fn room(boxes: &[Resting], walled: bool) -> Vec<(Vec<Vec3>, Vec<[u32; 3]>)> {
+    let (r, c) = (ROOM, CEILING);
+    let quad = |p: [Vec3; 4]| (p.to_vec(), vec![[0u32, 1, 2], [0, 2, 3]]);
+    let mut shapes = vec![quad([[-r, 0.0, -r], [-r, 0.0, r], [r, 0.0, r], [r, 0.0, -r]])];
+    if walled {
+        shapes.push(quad([[-r, c, -r], [r, c, -r], [r, c, r], [-r, c, r]]));
+        shapes.push(quad([[-r, 0.0, -r], [r, 0.0, -r], [r, c, -r], [-r, c, -r]]));
+        shapes.push(quad([[-r, 0.0, -r], [-r, c, -r], [-r, c, r], [-r, 0.0, r]]));
+        shapes.push(quad([[r, 0.0, -r], [r, 0.0, r], [r, c, r], [r, c, -r]]));
+    }
+    shapes.extend(boxes.iter().map(Resting::shape));
+    shapes
+}
+
+/// A local light's shadows in a room: the plan, its maps, the frame and
+/// the points it casts from, and world to camera space.
+struct Lit {
+    plan: shadow::Plan,
+    maps: shadow::Maps,
+    frame: Frame,
+    points: Vec<[f64; 3]>,
+    to_camera: Mat4,
+    /// Where the room's origin is in the world ([`Lit::moved`]).
+    origin: Vec3,
+}
+
+impl Lit {
+    fn new(boxes: &[Resting], walled: bool, light: SceneLight, width: usize) -> Option<Lit> {
+        Lit::moved(boxes, walled, light, width, [0.0; 3])
+    }
+
+    /// [`Lit::new`] with the whole world (the room, its boxes, the light
+    /// and the camera) moved by `origin`: the room's meshes placed there
+    /// as instances, `light` already moved.
+    fn moved(boxes: &[Resting], walled: bool, light: SceneLight, width: usize, origin: Vec3) -> Option<Lit> {
+        let shapes = room(boxes, walled);
+        let place = [rigid([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin)];
+        let meshes: Vec<Mesh> = shapes.iter().map(|(p, t)| mesh(p, t, &place)).collect();
+        let height = width * 3 / 4;
+        let shift = |v: Vec3| [v[0] + origin[0], v[1] + origin[1], v[2] + origin[2]];
+        let camera = perspective(look_at(shift([0.0, 2.0, 6.5]), shift([0.0, 0.5, 0.0])), 0.42, 4.0 / 3.0);
+        let frame = frame(camera, (width, height), &[light], true);
+        let plan = shadow::Plan::new(&frame, &meshes)?;
+        let maps = shadow::render_maps(&plan, &meshes);
+        let points = shadow::casting_points(&light, plan.lamps[0].points);
+        Some(Lit { plan, maps, frame, points, to_camera: rigid_inverse(&camera.1), origin })
+    }
+
+    fn camera_point(&self, v: Vec3) -> Vec3 {
+        let p = math::transform_point4(v, &self.to_camera);
+        [p[0] as f32, p[1] as f32, p[2] as f32]
+    }
+
+    /// The light reaching floor point (x, z) by the shadow lookup, its
+    /// filter turned eight ways and averaged.
+    fn visibility(&self, light: &SceneLight, x: f32, z: f32) -> f32 {
+        let o = self.origin;
+        let w = [x + o[0], o[1], z + o[2]];
+        let p = self.camera_point(w);
+        let n = math::normalize(math::sub(self.camera_point([0.0, 1.0, 0.0]), self.camera_point([0.0; 3])));
+        let l = math::normalize(math::sub(self.camera_point(light.position), p));
+        let look = shadow::Lookup { plan: &self.plan, maps: &self.maps };
+        (0..8).map(|t| look.visibility(0, p, n, l, shadow::rotation(t as f32 / 8.0 + 0.0625))).sum::<f32>() / 8.0
+    }
+
+    /// Whether floor point (x, z) is lit by every point the light casts
+    /// from at a cosine of 0.3 or more (and, a rect or disk, in front of it
+    /// by as much), and on screen.
+    fn lit_facing(&self, light: &SceneLight, x: f32, z: f32) -> bool {
+        let p = [x as f64, 0.0, z as f64];
+        pixel(&self.frame, [x, 0.0, z]).is_some()
+            && self.points.iter().all(|c| {
+                let d = sub3(*c, p);
+                let len = dot3(d, d).sqrt();
+                let front = light.shape == LightShape::Sphere || -dot3(d, light.facing.map(f64::from)) > 0.3 * len;
+                d[1] > 0.3 * len && front
+            })
+    }
+
+    /// The exact shadow at floor point (x, z): Some(true) when the boxes
+    /// hide every casting point from it, Some(false) when none, else none.
+    fn exact(&self, boxes: &[Resting], x: f32, z: f32) -> Option<bool> {
+        let p = [x as f64, 0.0, z as f64];
+        let hidden = self.points.iter().filter(|c| boxes.iter().any(|b| b.blocks(p, **c))).count();
+        match hidden {
+            0 => Some(false),
+            h if h == self.points.len() => Some(true),
+            _ => None,
+        }
+    }
+
+    /// [`Lit::exact`], the same at every point `margin` round (x, z).
+    fn settled(&self, boxes: &[Resting], x: f32, z: f32, margin: f32) -> Option<bool> {
+        let s = self.exact(boxes, x, z)?;
+        for k in 0..12 {
+            let a = std::f32::consts::TAU * k as f32 / 12.0;
+            for r in [0.5 * margin, margin] {
+                if self.exact(boxes, x + r * a.cos(), z + r * a.sin())? != s {
+                    return None;
+                }
+            }
+        }
+        Some(s)
+    }
+
+    /// For each casting point, the texel of the view a floor point is
+    /// looked up in (the view of its stride it is most in front of), over
+    /// the point's distance from the casting point.
+    fn texels(&self, x: f32, z: f32) -> Vec<f32> {
+        let s = &self.plan.lamps[0];
+        let stride = (self.plan.views.len() - s.first) / s.points;
+        let p = self.camera_point([x, 0.0, z]);
+        (0..s.points)
+            .map(|j| {
+                let views = &self.plan.views[s.first + j * stride..s.first + (j + 1) * stride];
+                let w = |v: &shadow::View| {
+                    let m = &v.camera_to_clip;
+                    p[0] * m[0][3] + p[1] * m[1][3] + p[2] * m[2][3] + m[3][3]
+                };
+                let v = views.iter().max_by(|a, b| w(a).total_cmp(&w(b))).expect("a view");
+                let d = sub3(self.points[j], [x as f64, 0.0, z as f64]);
+                v.texel * w(v) / dot3(d, d).sqrt() as f32
+            })
+            .collect()
+    }
+
+    /// The widest texel a casting point's map lays on the floor at (x, z):
+    /// its [`Lit::texels`] times the distance, over the sine of the light's
+    /// height above the floor there (a texel stretches along a floor the
+    /// light grazes).
+    fn footprint(&self, x: f32, z: f32) -> f32 {
+        let p = [x as f64, 0.0, z as f64];
+        self.texels(x, z)
+            .iter()
+            .zip(&self.points)
+            .map(|(t, c)| {
+                let d = sub3(*c, p);
+                let len = dot3(d, d).sqrt();
+                t * (len * len / d[1].max(1e-6)) as f32
+            })
+            .fold(0.0, f32::max)
+    }
+}
+
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// How far (scene units, a room 4 wide) from any edge of the exact shadow
+/// a floor point must be for the lookup to agree with it: a few of the
+/// texels `a_local_lights_texels_stay_small_where_it_lights` allows, times
+/// the widest filter and the normal offset.
+const SETTLED: f32 = 0.08;
+
+/// The filter's reach in texels (its widest PCSS radius, 6, and the normal
+/// offset): where the light grazes the floor a texel lays long on it, and
+/// the margin grows to this many of them ([`Lit::footprint`]).
+const FILTER_TEXELS: f32 = 7.0;
+
+/// How far from a wall a floor point must be for the ray-cast check: the
+/// filter's taps beside a wall's foot land on the wall, nearer the light
+/// than the floor's plane carried on under it, and count it as a blocker
+/// (a depth map holds no normals to tell a wall from a caster). Up to half
+/// the light 10 cm out at 640 pixels for a light aimed into a far corner;
+/// the boxes' own contacts are what the checks are about.
+const WALL_CLEAR: f32 = 0.25;
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
+
+    /// Boxes resting on a floor, in a room or not, under a rect, disk or
+    /// sphere light anywhere over them (right under the ceiling too): where
+    /// a ray cast from every point the light casts from says a floor point
+    /// is in shadow (or lit), and the same at every point SETTLED round it,
+    /// the shadow lookup says so too: under 0.1 of the light, or over 0.9.
+    /// The exact visibility is the plan's own model (its casting points),
+    /// so what this checks is the maps: their resolution and fit, the
+    /// biases and the filter.
+    #[test]
+    fn shadows_agree_with_a_ray_cast(
+        boxes in prop::collection::vec(resting(), 1..4),
+        walled: bool,
+        light in a_local_light(),
+        width in prop::sample::select(vec![640usize, 1024, 1536]),
+    ) {
+        let Some(lit) = Lit::new(&boxes, walled, light, width) else { return Err(TestCaseError::fail("the light casts nothing")) };
+        let (mut dark, mut clear) = (0, 0);
+        for i in 0..76 {
+            for j in 0..76 {
+                let (x, z) = (-1.9 + 0.05 * i as f32, -1.9 + 0.05 * j as f32);
+                let by_wall = walled && (x.abs() > ROOM - WALL_CLEAR || z < WALL_CLEAR - ROOM);
+                if by_wall || boxes.iter().any(|b| b.covers(x, z, 0.01)) || !lit.lit_facing(&light, x, z) {
+                    continue;
+                }
+                let margin = SETTLED.max(FILTER_TEXELS * lit.footprint(x, z));
+                let Some(blocked) = lit.settled(&boxes, x, z, margin) else { continue };
+                let v = lit.visibility(&light, x, z);
+                if blocked {
+                    prop_assert!(v < 0.1, "({x}, {z}) is hidden from the light but lit {v}");
+                    dark += 1;
+                } else {
+                    prop_assert!(v > 0.9, "({x}, {z}) sees the whole light but is lit {v}");
+                    clear += 1;
+                }
+            }
+        }
+        prop_assert!(clear > 100, "{clear} lit and {dark} shadowed points checked");
+    }
+
+    /// The floor right at a resting box's foot, 1.5 cm out from each of its
+    /// bottom edges, is in shadow wherever the box hides the whole light
+    /// from it (and from every point 3 cm round): the box stands on the
+    /// floor and does not hover over it. A shadow map whose texels or
+    /// filter are wide next to a low box washed its contact shadow out.
+    #[test]
+    fn a_resting_box_shadows_its_own_base(
+        boxes in prop::collection::vec(resting(), 1..4),
+        walled: bool,
+        light in a_local_light(),
+        width in prop::sample::select(vec![640usize, 1024, 1536]),
+    ) {
+        let Some(lit) = Lit::new(&boxes, walled, light, width) else { return Err(TestCaseError::fail("the light casts nothing")) };
+        let mut checked = 0;
+        for (k, b) in boxes.iter().enumerate() {
+            let (ax, az) = b.axes();
+            for (out, along, reach, span) in [(ax, az, b.half[0], b.half[2]), (az, ax, b.half[2], b.half[0])] {
+                for side in [-1.0f32, 1.0] {
+                    for s in 1..10 {
+                        let t = (s as f32 / 5.0 - 1.0) * span * 0.9;
+                        let (x, z) = (
+                            b.at[0] + out[0] * side * (reach + 0.015) + along[0] * t,
+                            b.at[1] + out[2] * side * (reach + 0.015) + along[2] * t,
+                        );
+                        if boxes.iter().enumerate().any(|(m, o)| m != k && o.covers(x, z, 0.04)) || !lit.lit_facing(&light, x, z) {
+                            continue;
+                        }
+                        if lit.settled(&boxes, x, z, 0.03) != Some(true) {
+                            continue;
+                        }
+                        let v = lit.visibility(&light, x, z);
+                        prop_assert!(v < 0.2, "at the foot of box {k} ({x}, {z}), hidden from the light, the floor is lit {v}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        // Many lights see round every side of a low box: there is nothing
+        // to check then.
+        let _ = checked;
+    }
+
+    /// Wherever a rect, disk or sphere light lights the seen floor of a room
+    /// (its ceiling level with the light, or above it), each map's texel
+    /// there is at most 8 / (the frame's longer side) of the point's
+    /// distance from the light: under 8 mm at 1 m in a 1024 frame. One map
+    /// as wide as 80 degrees off the light's axis (the ceiling's corners
+    /// beside a light right under it widened it) had texels of 23 /
+    /// side, 46 mm on the floor 2 m below.
+    #[test]
+    fn a_local_lights_texels_stay_small_where_it_lights(
+        boxes in prop::collection::vec(resting(), 0..3),
+        light in a_local_light(),
+        width in prop::sample::select(vec![640usize, 1024, 1536, 2048]),
+    ) {
+        let Some(lit) = Lit::new(&boxes, true, light, width) else { return Err(TestCaseError::fail("the light casts nothing")) };
+        let bound = 8.0 / width as f32;
+        let mut checked = 0;
+        for i in 0..20 {
+            for j in 0..20 {
+                let (x, z) = (-1.9 + 0.2 * i as f32, -1.9 + 0.2 * j as f32);
+                if boxes.iter().any(|b| b.covers(x, z, 0.0)) || !lit.lit_facing(&light, x, z) {
+                    continue;
+                }
+                for t in lit.texels(x, z) {
+                    prop_assert!(t <= bound, "at ({x}, {z}) a texel is {t} of the distance, over {bound}");
+                }
+                checked += 1;
+            }
+        }
+        prop_assert!(checked > 10, "only {checked} lit floor points");
+    }
+}
+
+/// Across the wide penumbra a big rect light throws past a wall-like box,
+/// the floor brightens smoothly, as Karma's does: no jump of a tenth of
+/// the light or more between points 1 cm apart. Each casting point's
+/// shadow has a hard edge of its own, and a filter capped at the distant
+/// lights' radius in texels of a fine local map left the four of them as
+/// steps.
+#[test]
+fn a_wide_lights_penumbra_has_no_steps() {
+    let boxes = [Resting { at: [0.0, 0.0], half: [0.05, 0.5, 0.5], yaw: 0.0 }];
+    let light = SceneLight::placed(
+        LightShape::Rect,
+        [10.0; 3],
+        true,
+        false,
+        0.0,
+        [0.3, 0.6, 0.6, 0.6],
+        &rigid([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [-0.6, 2.0, 0.0]),
+    );
+    let lit = Lit::new(&boxes, false, light, 1024).expect("the light casts");
+    let row: Vec<f32> = (0..150).map(|i| lit.visibility(&light, 0.06 + 0.01 * i as f32, 0.0)).collect();
+    assert!(row[0] < 0.1 && row[149] > 0.9, "no penumbra crossed: {row:?}");
+    let jump = row.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    assert!(jump < 0.1, "the penumbra steps by {jump}: {row:?}");
+}
+
+/// Along the foot of a box standing under a big rect light, 1 cm out from
+/// each bottom edge, wherever the whole light (256 points over it, each
+/// weighted by the light it gives) is all but hidden, the floor is dark:
+/// the penumbra of an edge touching the floor closes to nothing at it.
+/// Sizing the filter from the average blocker the search found (the box's
+/// top as well as its side) leaves a lit lip along the foot by the corners.
+/// Sizing it from the nearest blocker closed the lip but made the filter
+/// width jump across a tall box's wall shadow, so it was dropped: contact
+/// shadows (a short ray march in the depth buffer) are to close the foot,
+/// and this is their acceptance test until they land.
+#[test]
+#[ignore = "the shadow-map filter alone leaves a lit lip at the foot; contact shadows will close it"]
+fn a_boxs_foot_is_dark_where_the_light_is_hidden() {
+    let boxes = [Resting { at: [0.35, 0.3], half: [0.3, 0.3, 0.3], yaw: 0.3 }];
+    let at = [0.0f32, 2.0, 0.0];
+    let light = SceneLight::placed(
+        LightShape::Rect,
+        [10.0; 3],
+        true,
+        false,
+        0.0,
+        [0.2, 0.5, 0.4, 0.5],
+        &rigid([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], at),
+    );
+    let lit = Lit::new(&boxes, false, light, 1024).expect("the light casts");
+    // The light's own axes, as shadow::casting_points takes them.
+    let z = light.facing.map(|v| -v as f64);
+    let x = light.axis.map(f64::from);
+    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    let (w, h) = (light.width.abs() as f64, light.height.abs() as f64);
+    let area = |p: [f64; 3]| {
+        let (mut seen, mut all) = (0.0, 0.0);
+        for i in 0..16 {
+            for j in 0..16 {
+                let (a, b) = ((i as f64 + 0.5) / 16.0 - 0.5, (j as f64 + 0.5) / 16.0 - 0.5);
+                let q: [f64; 3] = std::array::from_fn(|k| at[k] as f64 + x[k] * a * w + y[k] * b * h);
+                let d = sub3(q, p);
+                let len2 = dot3(d, d);
+                let weight = (d[1] / len2.sqrt()).max(0.0) * (dot3(d, z) / len2.sqrt()).max(0.0) / len2;
+                all += weight;
+                if !boxes[0].blocks(p, q) {
+                    seen += weight;
+                }
+            }
+        }
+        seen / all
+    };
+    let b = boxes[0];
+    let (ax, az) = b.axes();
+    let mut checked = 0;
+    for (along, out, reach, depth) in [(az, ax, b.half[2], b.half[0]), (ax, az, b.half[0], b.half[2])] {
+        for side in [-1.0f32, 1.0] {
+            for t in 0..25 {
+                let s = (t as f32 / 24.0 * 2.0 - 1.0) * reach;
+                let o = side * (depth + 0.01);
+                let (px, pz) = (b.at[0] + along[0] * s + out[0] * o, b.at[1] + along[2] * s + out[2] * o);
+                if !lit.lit_facing(&light, px, pz) || area([px as f64, 0.0, pz as f64]) > 0.02 {
+                    continue;
+                }
+                let v = lit.visibility(&light, px, pz);
+                assert!(v < 0.1, "at ({px}, {pz}) by the box's foot the light is hidden but the floor is lit {v}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 10, "only {checked} points by the foot checked");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 8, ..ProptestConfig::default() })]
+
+    /// The same room, boxes, light and camera moved together by whole
+    /// metres anywhere up to 60 km off the origin cast the same shadows:
+    /// the floor's lookup over a grid matches the unmoved one to within a
+    /// hundredth on average (a twentieth at worst, a filter tap landing a
+    /// texel over). The light and the grid sit on a 1/64 m lattice, so the
+    /// moved scene is the same scene to the bit in f32; what is checked is
+    /// that the views are composed in f64 and only the camera-relative rest
+    /// reaches f32.
+    #[test]
+    fn a_moved_world_casts_the_same_shadows(
+        boxes in prop::collection::vec(resting(), 1..3),
+        light in a_local_light(),
+        origin in [-60_000i32..60_000, -1000i32..1000, -60_000i32..60_000],
+    ) {
+        let origin = origin.map(|v| v as f32);
+        let mut light = light;
+        light.position = light.position.map(|v| (v * 64.0).round() / 64.0);
+        let Some(here) = Lit::new(&boxes, true, light, 640) else { return Err(TestCaseError::fail("the light casts nothing")) };
+        let mut away = light;
+        away.position = [light.position[0] + origin[0], light.position[1] + origin[1], light.position[2] + origin[2]];
+        let Some(there) = Lit::moved(&boxes, true, away, 640, origin) else { return Err(TestCaseError::fail("the moved light casts nothing")) };
+        let (mut sum, mut worst, mut n) = (0.0f32, 0.0f32, 0);
+        for i in 0..20 {
+            for j in 0..20 {
+                let (x, z) = (-1.875 + 0.1875 * i as f32, -1.875 + 0.1875 * j as f32);
+                if !here.lit_facing(&light, x, z) {
+                    continue;
+                }
+                let d = (here.visibility(&light, x, z) - there.visibility(&away, x, z)).abs();
+                sum += d;
+                worst = worst.max(d);
+                n += 1;
+            }
+        }
+        prop_assume!(n > 20);
+        prop_assert!(sum / n as f32 <= 0.01, "moved by {origin:?} the shadows differ by {} on average", sum / n as f32);
+        prop_assert!(worst <= 0.05, "moved by {origin:?} a floor point's shadow differs by {worst}");
+    }
 }

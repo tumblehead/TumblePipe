@@ -31,9 +31,12 @@ Source: [`otls/vop_th.triplanar_projection.1.0`](../../otls/vop_th.triplanar_pro
 In a VOP network **Alt+E** (see
 [Radial menus → COP and VOP network context menus](../radial-menus.md#cop-and-vop-network-context-menus))
 opens a **VOP** menu registered from
-[`startup.py`](../../python/tumblepipe/startup.py) (`_build_vop_menu`). It
+[`radial.py`](../../python/tumblepipe/pipe/houdini/radial.py) (`_build_vop_menu`). It
 is not on Radial's X key: over a VOP network, holding X and clicking a node
-is Houdini's Visualize Output.
+is Houdini's Visualize Output. X there opens Radial's own **Shader
+Network** menu instead, so a VOP network has both: Alt+E for this
+Material menu, which places MaterialX nodes, and X for Radial's (see
+Radial's *Shader network* page).
 It began as a port of Houdini's own `vop.json` radial and now works like
 Radial's own network menus: four submenus (Image, Adjust, Generators,
 Utility) and a **Surface** centre (release: Standard Surface; open it for
@@ -44,7 +47,7 @@ type and icon against the installed Houdini. It only exists while the
 
 | Submenu | Items (node placed) |
 |---|---|
-| Image | Image (`mtlximage`), Tiled Image (`mtlxtiledimage`), Image Sequence (`mtlximagesequence`), Triplanar (`mtlxtriplanarprojection`) |
+| Image | Image (`mtlximage`), Tiled Image (`mtlxtiledimage`), Triplanar (`mtlxtriplanarprojection`); an image sequence is an Image with `<frame>` in its file |
 | Adjust | Remap (`mtlxremap`), Color Correct (`mtlxcolorcorrect`) |
 | Generators | Constant (`mtlxconstant`), Noise (`mtlxfractal3d`), Occlusion (`mtlxambientocclusion`), Voronoi (`kma_voronoinoise3d`), Geometry Color (`mtlxgeomcolor`), Geometry Property (`mtlxgeompropvalue`), Curvature (`kma_curvature`) |
 | Utility | Normal Map (`mtlxnormalmap`), Bump (`mtlxbump`), Multiply (`mtlxmultiply`), Add (`mtlxadd`), Subtract (`mtlxsubtract`), Divide (`mtlxdivide`) |

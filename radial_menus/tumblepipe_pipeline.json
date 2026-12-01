@@ -71,21 +71,21 @@
       "label": "Asset",
       "items": [
         {
-          "node_type": "Lop/th::import_layer::1.0",
+          "action": "tumblepipe.lop.import_layer",
           "label_override": "Import Layer",
           "icon_override": null,
           "hidden": false,
           "close_on_select": true
         },
         {
-          "node_type": "Lop/th::import_assets::2.0",
+          "action": "tumblepipe.lop.import_assets",
           "label_override": "Import Assets",
           "icon_override": null,
           "hidden": false,
           "close_on_select": true
         },
         {
-          "node_type": "Lop/th::export_layer::1.0",
+          "action": "tumblepipe.lop.export_layer",
           "label_override": "Export Layer",
           "icon_override": null,
           "hidden": false,
@@ -97,28 +97,28 @@
       "label": "Render",
       "items": [
         {
-          "node_type": "Lop/th::mattes::1.0",
+          "action": "tumblepipe.lop.mattes",
           "label_override": "Mattes",
           "icon_override": null,
           "hidden": false,
           "close_on_select": true
         },
         {
-          "node_type": "Lop/th::lpe_tags::1.0",
+          "action": "tumblepipe.lop.lpe_tags",
           "label_override": "LPE Tags",
           "icon_override": null,
           "hidden": false,
           "close_on_select": true
         },
         {
-          "node_type": "Lop/th::render_settings::1.0",
+          "action": "tumblepipe.lop.render_settings",
           "label_override": "Render Settings",
           "icon_override": null,
           "hidden": false,
           "close_on_select": true
         },
         {
-          "node_type": "Lop/th::render_vars::1.1",
+          "action": "tumblepipe.lop.render_vars",
           "label_override": "Render Vars",
           "icon_override": null,
           "hidden": false,

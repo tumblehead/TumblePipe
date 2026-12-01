@@ -3,7 +3,8 @@
   "name": "tumblepipe_light",
   "label": "Light",
   "key": "Shift+Space",
-  "context": "network.lop",
+  "context": "department",
+  "pane": "network.lop",
   "when": {
     "department": [
       "light"

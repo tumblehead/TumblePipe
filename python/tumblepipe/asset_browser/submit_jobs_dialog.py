@@ -2542,22 +2542,32 @@ class _ContextPane(QWidget):
         self._rnd_first = self._spin('first_frame', -1_000_000, 1_000_000)
         self._rnd_last = self._spin('last_frame', -1_000_000, 1_000_000)
         # The Step (Remy, 2026-11-17): every Nth frame, a farm override the
-        # dialog shows (no th:: node authors a shot render's step). Above 1
-        # the render is a check render: never published, so Copy to edit
-        # goes off (_apply_frame_list_disabled) and a Comp beside it is
-        # refused (resolve.entity_errors).
+        # dialog shows (no th:: node authors a shot render's step). It only
+        # sets the frames (TP #134): a stepped render is published.
         self._rnd_step = self._spin('render_step', 1, 1000)
         self._rnd_step.setToolTip(
             "Render every Nth frame of the range (1: every frame), counted "
             "from the first frame, or from the first of each Frame list "
-            "range. Above 1 it is a check render: rendered, denoised and "
-            "made into a movie (each frame held until the next), but not "
-            "published: no daily, no Copy to edit, no Comp."
+            "range. A stepped render is the shot's render like any other "
+            "(animation on twos, say): published, its movie and comps "
+            "holding each frame until the next. Tick Check render for a "
+            "look that is not published."
+        )
+        # Check render (TP #134), beside the Step: a look, never published,
+        # on any Step, so Copy to edit goes off (_apply_frame_list_disabled)
+        # and a Comp beside it is a check comp. Off on every opening: it is
+        # not remembered.
+        self._rnd_check = QCheckBox("Check render")
+        self._rnd_check.setToolTip(
+            "A check render to look at: rendered, denoised and made into a "
+            "movie, but not published: no daily, no Copy to edit, and a Comp "
+            "beside it is a check comp. Comps and the review playlist read "
+            "it only when picked by hand. Untick it for the shot's render."
         )
         frames_row = self._row(
             self._rnd_first, "→", self._rnd_last,
             self._revert('first_frame', 'last_frame'),
-            "Step", self._rnd_step, revert=('render_step',),
+            "Step", self._rnd_step, self._rnd_check, revert=('render_step',),
         )
         form.addRow("Frames:", frames_row)
         # The Frame List (#84): only some ranges of each shot. Two or more
@@ -2585,7 +2595,10 @@ class _ContextPane(QWidget):
 
         def _frame_list_noted(*_a):
             self._rnd_frame_list_note.setText(
-                resolve.frame_list_note(self._rnd_frame_list.text(), self._render_step())
+                resolve.frame_list_note(
+                    self._rnd_frame_list.text(), self._render_step(),
+                    self._render_check(),
+                )
             )
             self._apply_frame_list_disabled()
 
@@ -2597,6 +2610,7 @@ class _ContextPane(QWidget):
         # The step changes what the list renders, and what is published
         # (the field's own registration recomputes the rows).
         self._rnd_step.valueChanged.connect(_frame_list_noted)
+        self._rnd_check.toggled.connect(_frame_list_edited)
         form.addRow("Frame list:", self._rnd_frame_list)
         # Pick the ranges on a timeline too (Remy, 2026-11-13): it writes
         # the field, and typing there redraws it.
@@ -3229,8 +3243,9 @@ class _ContextPane(QWidget):
             resolve.CHANNEL_LIST_KEY: self._rnd_channels.checked_items(),
             'render_mode': self._render_mode() or 'full',
             'standalone': self._rnd_standalone.isChecked(),
-            # Off (not sent) while a multi-range Frame List or a Step above
-            # 1 disables it; the tick itself is kept for when that ends.
+            'render_check': self._render_check(),
+            # Off (not sent) while a multi-range Frame List or Check render
+            # disables it; the tick itself is kept for when that ends.
             'copy_to_edit': (
                 self._rnd_copy_edit.isChecked()
                 and 'copy_to_edit' not in self._render_disabled()
@@ -3294,20 +3309,25 @@ class _ContextPane(QWidget):
         """The Render's Step field (``grid.render_step``)."""
         return grid.render_step(self._context, self._rnd_step.value())
 
+    def _render_check(self) -> bool:
+        """The Render's Check render box (TP #134); never on an asset's
+        tab, where a turntable always publishes and the box is hidden."""
+        return self._context != 'assets' and self._rnd_check.isChecked()
+
     def _render_disabled(self) -> dict[str, str]:
-        """What the Render's Step, Frame list and Into version fields make
-        the submit ignore (``grid.render_disabled``)."""
+        """What the Render's Check render, Frame list and Into version
+        fields make the submit ignore (``grid.render_disabled``)."""
         return grid.render_disabled(
-            self._context, self._render_step(), self._rnd_frame_list.text(),
+            self._context, self._render_check(), self._rnd_frame_list.text(),
             self._into_target(),
         )
 
     def _apply_frame_list_disabled(self) -> None:
-        """Disable what a multi-range Frame List or a Step above 1 makes the
-        submit ignore (:meth:`_render_disabled`), its tooltip saying why;
-        give each back as it was (tick and tooltip) once the list is
-        cleared or is one range and the step is 1. No silent override: the
-        artist sees the box off."""
+        """Disable what a multi-range Frame List or a ticked Check render
+        makes the submit ignore (:meth:`_render_disabled`), its tooltip
+        saying why; give each back as it was (tick and tooltip) once the
+        list is cleared or is one range and Check render is unticked. No
+        silent override: the artist sees the box off."""
         targets = self._frame_list_targets
         disabled = self._render_disabled()
         for key, (widget, tooltip) in targets.items():

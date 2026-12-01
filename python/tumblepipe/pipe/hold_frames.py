@@ -1,14 +1,17 @@
 """Holding the nearest rendered frame: what th::import_render's **Missing
 Frames** does.
 
-Remy, 2026-11-18: a check render (Farm Submit's **Step**, every Nth frame)
-read into a comp was black on the frames between the rendered ones. A
+Remy, 2026-11-18: a check render (every Nth frame) read into a comp was
+black on the frames between the rendered ones. Since TP #134 a stepped
+render can be the shot's published render too (animation on twos), and an
+import on Automatic holds its gaps the same way. A
 version records the frames it has (``context.json``: first, last and step),
 so which frame is nearest is arithmetic, done by the File COP's own frame
 expression: nothing lists a directory when a frame cooks.
 
 * :func:`holds`: whether a version's missing frames hold, from the parm
-  and whether the version is a check render;
+  and whether the version has gaps (a check render, or a published
+  stepped one);
 * :func:`held_frame`: the rendered frame a scene frame shows, the nearest
   one, the earlier one when two are as near;
 * :func:`hold_expression`: the same as an HScript expression for a File
@@ -30,11 +33,13 @@ MODES = (AUTO, EMPTY, HOLD)
 def holds(setting: str, check_step: Optional[int]) -> bool:
     """Whether a version's missing frames hold the nearest rendered one.
 
-    ``setting`` is the **Missing Frames** parm; ``check_step`` the version's
-    step when it is a check render (``pipe.paths.render.check_step``), None
-    for a published one. Automatic (and anything unknown, as an old scene
-    may hold) holds a check render only: a published version has every
-    frame of its range, and a frame outside it stays empty, as before.
+    ``setting`` is the **Missing Frames** parm; ``check_step`` the step
+    whose gaps the version has (``pipe.comp.hold_step``): a check render's
+    (``pipe.paths.render.check_step``), or a published version's on a Step
+    above 1 (TP #134); None for a version with every frame of its range.
+    Automatic (and anything unknown, as an old scene may hold) holds those
+    only: a version with every frame of its range leaves a frame outside
+    it empty, as before.
     """
     if setting == HOLD: return True
     if setting == EMPTY: return False
@@ -79,18 +84,34 @@ HELD_TEXT = 'holding the nearest rendered frame'
 EMPTY_TEXT = 'empty (black) where the render has no frame'
 
 
-def missing_label(setting: str, check_steps: Iterable[Optional[int]]) -> str:
+def _stepped_note(steps: list[int]) -> str:
+    if not steps: return ''
+    if len(steps) > 1: return 'stepped renders'
+    return f'a render every {ordinal(steps[0])} frame'
+
+
+def missing_label(setting: str, check_steps: Iterable[Optional[int]],
+                  stepped: Iterable[Optional[int]] = ()) -> str:
     """What the node says under **Missing Frames**: what happens to a frame
     the render does not have, and why when Automatic chose.
 
-    ``check_steps`` has one entry per channel read (:func:`holds`' second
-    argument). Nothing read yet: empty.
+    ``check_steps`` has one entry per channel read: the step of a check
+    render, else None. ``stepped``, when given, one per channel too: the
+    step of a published version on a Step above 1 (TP #134), else None;
+    Automatic holds those as well. Nothing read yet: empty.
     """
     read = list(check_steps)
     if not read: return ''
+    steps = list(stepped) or [None] * len(read)
     checks = sorted({step for step in read if step is not None})
-    held = [holds(setting, step) for step in read]
-    note = _check_note(checks)
+    published = sorted({
+        step for check, step in zip(read, steps) if check is None and step is not None
+    })
+    held = [
+        holds(setting, check if check is not None else step)
+        for check, step in zip(read, steps)
+    ]
+    note = ', '.join(n for n in (_check_note(checks), _stepped_note(published)) if n)
     if setting == HOLD:
         return HELD_TEXT[0].upper() + HELD_TEXT[1:] + (f' ({note})' if note else '')
     if setting == EMPTY:
@@ -98,5 +119,7 @@ def missing_label(setting: str, check_steps: Iterable[Optional[int]]) -> str:
     if all(held):
         return f'Automatic: {HELD_TEXT} ({note})'
     if any(held):
-        return f'Automatic: {HELD_TEXT} on the check renders, empty (black) elsewhere'
+        where = 'check renders' if not published else (
+            'stepped renders' if not checks else 'check and stepped renders')
+        return f'Automatic: {HELD_TEXT} on the {where}, empty (black) elsewhere'
     return f'Automatic: {EMPTY_TEXT} (not a check render)'

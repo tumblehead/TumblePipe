@@ -74,7 +74,7 @@ pub struct Take {
     /// available or newest (#86).
     #[serde(default, skip_serializing_if = "is_false")]
     pub multi_range: bool,
-    /// Of a check render (Farm Submit's Step: its `context.json` says
+    /// Of a check render (Farm Submit's Check render: its `context.json` says
     /// `published: false`), never published: listed to pick by hand (its
     /// label says so), picked only by its version pinned, never as best
     /// available, newest or the take a shot opens on.

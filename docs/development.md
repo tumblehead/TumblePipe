@@ -190,16 +190,41 @@ to a linted one.
 
 No hook runs the tests: a pre-push hook used to, and it was removed because
 it ran on every push, branch deletions included, and blocked pushes whenever
-the shell lacked the test environment. Run the preflight below (its `tests`
-stage is the minigun property suite, `rust` the Rust crates' own tests,
-`hdas` the binary-HDA check, `qt` the Qt widget harnesses offscreen, and
-`hython` the Houdini-side harnesses under hython) before pushing work. Work
-that touches a window or dialog (anything under `asset_browser/`,
+the shell lacked the test environment.
+
+**Before a push, run only what your change touches:**
+
+```bash
+uv run --no-project python .ci/preflight.py --changed
+```
+
+It compares your work tree with `origin/master` (`--changed <base>` for another
+base, `--dry-run` for the plan alone), prints which areas, Rust crates and test
+modules it selected and why, and runs just those: ruff on the changed files,
+fmt, clippy and test of the crates the change is in (the delegate tested only
+in release with its `gpu` feature, a superset of its slow debug run; its native build and husk smoke renders take minutes and run
+before a release tag, `--only delegate`), and the minigun modules that reach
+the change, with a budget of 4 + 2 seconds a module. The aim is about 30
+seconds and the maximum is ten minutes. A foundation (the `util` or `config`
+layer, a `tests/_*.py` helper, `hpm.toml`, the project template) or a path that
+maps to no test and no crate runs the full suite and says so. The whole output
+goes to a log file whose path is printed; read it instead of tailing. How the
+mapping works, and why it is derived from the tests' imports rather than
+listed, is in `tests/README.md` ("Before a push: only the changed area").
+
+**The full suite is for release tags.** The rest of this section is about the
+full run, and the stages `--changed` leaves out. The preflight below runs
+them all (its `tests` stage is the minigun property suite, `rust` the Rust
+crates' own tests, `hdas` the binary-HDA check, `qt` the Qt widget harnesses
+offscreen, and `hython` the Houdini-side harnesses under hython) before a
+release tag. `--only` runs single stages when a push needs one that
+`--changed` leaves out. Work that touches a window or dialog (anything under `asset_browser/`,
 `config_editor/`, `farm/manager/` or `pipe/houdini/ui/`) needs at least
 `preflight.py --only qt`, about 25 seconds. Work that touches an HDA
 (`otls/`) or anything Houdini-side (`pipe/houdini/`, the templates, an HDA's
 Python) needs `preflight.py --only hython` too, about 75 seconds with a
-Houdini licence. `--only` takes several stages: `--only lint qt hython`.
+Houdini licence. `--only` takes several stages: `--only lint qt hython`
+(`--changed` prints "not run here" when a change wants `qt` or `hython`).
 
 The minigun suite runs no crate's `cargo test`, so a green suite says
 nothing about the wizard, the resolver, the delegate or the player. Work
@@ -212,7 +237,7 @@ The release *tag* pipeline only builds and publishes (`.woodpecker/`) — it
 does not lint and does not test. It starts only for version tags
 (`ref: "refs/tags/v*"` in every workflow's `when:`), so another tag, such as
 an `archive/<branch>` tag kept when a branch is deleted, starts nothing. So one command runs everything, and it is
-what to run before tagging:
+what to run before tagging (before a push, `--changed` above is the fast run):
 
 ```bash
 uv run --no-project python .ci/preflight.py
@@ -3315,7 +3340,9 @@ The scene lights cast shadows (TP #109 phase 1; `src/shadow.rs`). Each
 frame (a blurred frame once, its chunks share them) makes a `shadow::Plan`
 of light views and draws the opaque casters into their depth maps, one
 square layer of `map_size` texels (half the frame's longer side, a power
-of two, 256 to 2048) each; `composite::light_seen` scales each lamp's light
+of two, 256 to 2048) each, or `local_map_size` (twice the longer side, so
+2048 from 513 pixels on) when a rect, disk, sphere or cylinder light casts;
+`composite::light_seen` scales each lamp's light
 by `shadow::Lookup::visibility`. The GPU draws the same views
 (`shadow.wgsl`, depth only, the instances' object-to-view matrices composed
 in f64 on the CPU) and `post.wgsl` mirrors the lookup line for line, every
@@ -3329,9 +3356,16 @@ structs by `gpu_data_is_laid_out_as_post_wgsl_reads_it`).
   turns) with a guard band for the filter, its centre snapped to whole
   texels from the world origin so a moving camera does not make the shadows
   crawl. The last 15% of a cascade fades into the next (smoothstep).
-- **Rect and disk lights:** a perspective map along the light's facing (one
-  per point it casts from, below),
-  fitted to the corners of what is seen (80 degrees at most).
+- **Rect and disk lights:** `RECT_FACES` (5) perspective faces in one layer
+  per point it casts from (below): one along the light's facing, two thirds
+  of the layer each way, and the four beside it (right, left, up, down), a
+  third each, 90 degrees wide, so whatever the light lights is in one of
+  them (nothing behind it is lit: no back face). One map fitted to the
+  corners of what was seen went to 80 degrees off the axis under a ceiling
+  (texels of 46 mm on the floor 2 m down at 1K) and the boxes on the floor
+  hovered over their shadows. The CPU's depth pass sets up its triangles in
+  f64: a vertex clipped to the near plane lands far off the side faces, and
+  f32 barycentrics shadowed a floor with itself there by a centimetre.
 - **Sphere and cylinder lights:** six faces in one layer (a 3 x 2 grid of
   tiles), for the 4 nearest the camera (`MAX_CUBES`); the rest cast none. A
   treatAsPoint sphere is a point: its filter is not widened by its radius
@@ -3357,7 +3391,10 @@ structs by `gpu_data_is_laid_out_as_post_wgsl_reads_it`).
   perspective maps) less a per-cascade bias and a slope bias (at most a
   texel); 25 Poisson taps turned per pixel by a 64 x 64 void-and-cluster
   blue noise; the filter widened by a blocker search (PCSS) on cascade 0 and
-  for local lights. An empty texel is infinitely far: comparing against a
+  for local lights, a local light's up to `local_widest` texels (6 for each
+  512 of the layer: its penumbra is the light's size, and capped at 6 texels
+  of a 2048 layer each casting point's hard edge showed, four steps across
+  one wide penumbra). An empty texel is infinitely far: comparing against a
   plane beyond the map's far end is what speckled grazing surfaces.
 - **Who casts:** a mesh or curve drawn opaque (see-through ones cast
   nothing) whose Karma render visibility (`primvars:karma:object:rendervisibility`,
@@ -3389,14 +3426,25 @@ interval split, which azeroth found loses thin occluders.
   middle pixel, looking in 4, 16 and 64 cosine-weighted directions over the
   hemisphere about its normal (none within `AO_BIAS` of the tangent plane),
   turned per probe by the shadows' blue noise, 8, 12 and 16 steps out to
-  `RC_RADII` 0.15, 0.6 and 6 scene units (at most `RC_MAX_SCREEN`, 70%
-  of the frame's height, faded in past a pixel as the tiers are). A step
+  `RC_RADII` 0.15, 0.6 and 6 scene units (at most `RC_MAX_SCREEN`, 1.5
+  times the frame's height, faded in past a pixel as the tiers are). A step
   hits where the depth holds a surface in front of it (less than the reach
   behind) whose point lies above the probe's tangent plane: a convex
   surface's own never does, however steeply one pixel's depth stands for
-  the place the step landed on. A probe's occlusion is the mean over its
-  directions of 1 - t / reach at the first hit; the probes sit in the
-  `across` buffer (free until the blur).
+  the place the step landed on. The steps grow apart with the square of
+  the distance (the last a sixth of the reach and more), so where one
+  lands behind the depth, on nothing drawn or off the screen, the gap since
+  the last step in front is halved `RC_REFINE` (5) times towards what the
+  ray crossed (`rc_refine`), and the surface there is the hit if it
+  occludes, else the step's own as before. Without it the step past a
+  surface near the frame's edge or a model's outline landed off the screen
+  or on nothing drawn and counted as open sky: on a Cornell box framed whole
+  the ceiling took a third of the light the floor and walls send it. A
+  probe's occlusion is the mean over its directions of 1 - t / reach at the
+  first hit; the probes sit in the `across` buffer (free until the blur).
+  (The reach was held to 70% of the frame's height through 1.138: the
+  Cornell ceiling could not reach the floor it is lit from, a fifth darker;
+  past 1.5 nothing changed.)
 - **Merge:** `occlude_cascades` takes each cascade's four nearest probes
   bilinearly, weighted by how well their depth and normal agree with the
   pixel's (the blur's weights), and the pixel's occlusion is the most any
@@ -3422,14 +3470,33 @@ interval split, which azeroth found loses thin occluders.
   took its own light back (version 1.136's bounce before release).
   `blur_bounce_across` / `blur_bounce_down` smooth it over 16 pixels (every
   other one, the same surface by the same test), since a probe's few directions show as blotches a probe
-  wide; `accumulate` adds it times the surface's colour. So the picture is
-  the light times the occlusion plus one bounce of the ambient and the
-  lamps. Albedo and occlusion shading have no lighting to bounce.
-- **Once a frame:** gathered from the first sample only and lighting every
-  sample (`post_pass`): per sample it came out no closer to Karma's at
-  eight times the cost. At 1920 x 1080 with 8 samples on an RTX 3070 the
-  post pass takes 12 ms with the bounce, against 13 ms with screen-space
-  occlusion, on a room with a sun and a dome.
+  wide; `accumulate` adds it times the surface's colour. A ray's mean is
+  cosine-weighted, so it is the light the surface takes in the units
+  `accumulate` multiplies by its colour (no factor of pi). Albedo and
+  occlusion shading have no lighting to bounce.
+- **The sky's occlusion:** the occlusion scales the ambient, the domes and
+  each lamp that casts no shadow (the headlight rig's, one with
+  `inputs:shadow:enable` off, any with shadows off), while a lamp whose
+  shadow the frame draws takes its shadow alone (`post.wgsl`
+  `lamp_occlusion`, `light`'s `occ`). So the picture is the sky's light
+  times the occlusion, the shadowed lamps' light, and one bounce of both.
+  Taken by every light, as the screen-space occlusion still is, it darkened
+  a Cornell box's lamp-lit back wall to 0.54 of its light on top of its
+  shadows (Karma: no darker than the shadows).
+- **Once a frame:** gathered from the first sample only (`post_pass`): per
+  sample it came out no closer to Karma's at eight times the cost. Every
+  other sample takes it in `accumulate` from the first sample's on its own
+  surface (`cascades_on`): over the pixel and its eight neighbours, those
+  whose first sample lay within 2% of the sample's distance off its plane
+  and faced as it does, weighted by how well; where none does, the nearest
+  to doing so; where nothing was drawn about it, none. Taken from the
+  pixel's own first sample, a sample across an outline took the other
+  surface's occlusion and bounce, and with 8 samples the outline came out
+  stepped where the screen-space occlusion and none draw it smooth (a
+  Cornell box at 1K: 0.028 off the samples gathered each on their own along
+  its outlines, 0.0056 now, against 0.0024 off them). At 1920 x 1080 with 8
+  samples on an RTX 3070 the post pass takes 12 ms with the bounce, against
+  13 ms with screen-space occlusion, on a room with a sun and a dome.
 - **Against Karma:** on a corner, spheres and stacked boxes under a dome
   the occlusion follows a Karma render with no bounces with correlation
   0.83 over 16-pixel blocks (0.69 with the last cascade at 2.4 units and
@@ -3439,11 +3506,20 @@ interval split, which azeroth found loses thin occluders.
   published figure (0.76) was measured with, so its reference had bounces.
   On a red and green room with a sun and a dome, the bounce (one bounce
   less none) follows Karma's with correlation 0.84 / 0.73 / 0.76 per
-  channel, at about four fifths of its strength.
+  channel, at about four fifths of its strength. On a Cornell box framed
+  whole (512 px, a rect light under the ceiling, Karma at diffuse limit 1
+  less its glossy reflections, which TumbleView does not trace): the whole
+  frame 0.034 to Karma's 0.0375 (0.021 through 1.138), the back wall and
+  the short box's front within 3% (the wall 0.054 before), the ceiling,
+  lit by the bounce alone, 0.0235 to 0.0304 (0.0101 before). The ceiling
+  takes much of its light from the tall box's top, which the camera does
+  not see: lowered into view, the ceiling comes out within 13%.
 - **Not seen:** what the depth does not hold (the floor under a sphere,
-  behind its silhouette, and anything off screen) and what lies past 6
-  units: lighter occlusion and a weaker bounce than Karma's in a closed
-  room.
+  behind its silhouette, a box's top above the camera, and anything off
+  screen) and what lies past 6 units: lighter occlusion and a weaker
+  bounce than Karma's there. A surface hidden behind another counts as
+  the one in front (the depth has no thickness): a wall behind a box takes
+  the light of the box's lit top for that of its unseen back.
 - **No switch (TP #127, v1.140.0):** with `th:ao` on the shim always sends
   `ThFrame::ao` = 2 (0 none, 1 screen-space, others as 1, so callers from
   before draw as before), `Frame::ao_cascades`, so the GPU always draws the
@@ -3469,8 +3545,8 @@ interval split, which azeroth found loses thin occluders.
   (adding a box only darkens the floor, by 15% at its foot),
   `the_probe_gather_repeats_and_stays_out_of_the_way` (bit-for-bit repeats;
   nothing changes with the occlusion off or on the CPU),
-  `the_bounce_carries_the_colour_of_what_is_about` (lit = unoccluded light
-  x occlusion + a bounce that never takes light away; a black box bounces
+  `the_bounce_carries_the_colour_of_what_is_about` (no shadows: lit =
+  unoccluded light x occlusion + a bounce that never takes light away; a black box bounces
   next to nothing, a coloured one its own hue and k times the light at k
   times the colour), `a_box_never_bounces_its_own_light_onto_itself` (on a
   black floor, wherever the box stands and however turned, its pixels get
@@ -3478,7 +3554,16 @@ interval split, which azeroth found loses thin occluders.
   where a sample falls on an edge its front and back share),
   `the_bounce_never_brings_more_than_it_sees` (under any
   scene lights, shadows, clay and frame size, at most the surface's colour
-  times the frame's brightest light), `only_lit_and_clay_shading_bounce`;
+  times the frame's brightest light), `only_lit_and_clay_shading_bounce`,
+  `each_sample_takes_the_cascades_of_its_own_surface` (8 samples: an
+  outline pixel is the mean of its samples each gathered on its own, a
+  third as far off as with the first sample's for all),
+  `the_bounce_onto_a_floor_is_the_wall_light_its_rays_reach` (a floor
+  before a lit wall, framed to its top edge, takes the wall's light times
+  the share of the probes' rays that reach it, worked out ray by ray,
+  within 5%; the march without `rc_refine` took 83 to 93%),
+  `a_shadowed_lamp_takes_its_shadow_not_the_cascades_occlusion` (under a
+  distant light casting, no pixel darker than with the occlusion off);
   `ffi.rs`
   `the_occlusion_word_is_read_as_the_header_says`; `.ci/smoke_delegate.py`
   `_check_ao_method` through husk (no `th:aoMethod` on the Render tab;

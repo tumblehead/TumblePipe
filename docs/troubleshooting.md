@@ -224,8 +224,12 @@ and nothing is logged. When both are installed:
   [Radial menus → Shift+Space](radial-menus.md#shiftspace-the-department-menu).
 - **The cursor is over the wrong kind of network.** Each stock menu is made
   for one network type: the model menu for SOPs, the light menu for LOPs,
-  and so on (the table on the Radial menus page). Open it over that kind of
-  network.
+  and so on (the table on the Radial menus page). Over any other pane the
+  key opens a small ring naming the network the menu is for; open it over
+  that kind of network.
+- **The key is not Shift+Space.** The stock menus open on Radial's
+  **Department menu key** (**TumbleTrove ▸ Settings… ▸ Radial**), which is
+  Shift+Space unless someone changed it.
 
 ### The User column is blank
 

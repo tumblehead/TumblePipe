@@ -145,7 +145,7 @@ pub fn unmarked(label: &str) -> (bool, &str) {
 }
 
 /// What a Version row adds after the version: a Frame List render's (#84)
-/// or a check render's (Farm Submit's Step), neither ever published, each
+/// or a check render's (Farm Submit's Check render), neither ever published, each
 /// picked here by hand only.
 fn version_note(take: &Take) -> &'static str {
     match (take.multi_range, take.check) {

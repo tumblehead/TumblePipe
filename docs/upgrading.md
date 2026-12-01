@@ -5,6 +5,92 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.141.0
+
+### Farm Submit: a Step render is published; check renders have their own box (TP #134)
+
+A render on Farm Submit's **Step** above 1 used to be a check render,
+never published. Step now only sets which frames render: a stepped render
+is the shot's render like any other (animation on twos, say), complete
+when every frame on its step is there. It writes its daily, **Copy to
+edit** copies every frame of the shot into the edit (each held from the
+nearest rendered frame), and comps read it, `th::import_render` on
+**Missing Frames** Automatic holding each rendered frame over its gaps.
+
+A render is a check render only when the new **Check render** box, beside
+Step, is ticked. It is off by default and not remembered between
+openings; it is hidden on the Assets tab (a turntable is always
+published), and **Into** refuses it (a repaired version keeps its
+published state). A check render is what a stepped render was: its frame
+stacks record `"published": false`, no daily, no Copy to edit, a Comp
+beside it is a check comp.
+
+Nothing needs migrating:
+
+- render versions written before this release with `"published": false`
+  in their `context.json` keep reading as check renders everywhere
+  (Cinedex, comps, the edit sync, Clean Up, archives);
+- a job config or render request without `check_render` is published;
+  queued stepped jobs submitted by an older Farm Submit carry no
+  `check_render` and so publish when they run on a newer pipeline.
+
+For scripts:
+
+- `farm.pipelines.render.is_check_render(entity_uri, settings)` now takes
+  the render settings, not the step: it is True for a shot whose settings
+  carry `check_render: true`. New in `farm.specs.render_pipeline`:
+  `CHECK_RENDER_KEY`, `is_check_render(settings)` and
+  `valid_check_render(settings)` (a bool, never beside a repair);
+- Farm Submit sends the new batch field `render_check`
+  (`farm.submit.settings` FIELDS); `batch_submit` refuses a value that is
+  not a bool, and `RenderPlan.check` carries it to the render request as
+  `check_render`;
+- `farm.specs.submission`: new `render_check(settings)` and
+  `comp_holds_render(settings)` (a Comp beside a stepped or check render
+  holds its frames); `comp_reads_check_render` is now True only beside a
+  check render; `turntable_problems` and `repair_problems` name Check
+  render; `as_turntable` clears it;
+- `farm.submit.settings`: `check_disabled(check)` and `CHECK_IGNORED`
+  replace `step_disabled` and `STEPPED_IGNORED`;
+  `frame_list_note(text, step=1, check=False)` takes the flag;
+  `grid.render_disabled(context, check, frame_list, target=None)` takes it
+  in place of the step;
+- `farm.specs.frame_ranges.CHECK_NOT_PUBLISHED` is the new wording;
+  `STEPPED_NOT_PUBLISHED` stays, unused;
+- `farm.pipelines.composite.chained_config` takes
+  `follows_stepped_render=` beside `follows_check_render=`: a comp chained
+  after a published stepped render pins its versions and holds its frames
+  without becoming a check comp;
+- `pipe.comp.Resolved` has a new `stepped` field (first, last, step of a
+  published version on a step above 1); `comp.hold_step(read)` is the step
+  a read holds on (its check step, else its stepped step), and
+  `comp.stepped_frames(layer)` reads it from a layer;
+  `hold_frames.missing_label(setting, check_steps, stepped=())` names
+  published stepped versions;
+- `farm.workers.sync.source_frame(frame, frame_range)`: the edit sync
+  copies each frame from the nearest frame the version rendered;
+- the archive's `Reason.CHECK_RENDER` reads `check render (never
+  published)`.
+
+### TumbleView: smoother cascade outlines, Karma's bounce, grounded shadows
+
+GPU playblasts and the viewer look different in three places. Nothing
+needs migrating.
+
+- **Outlines and bounce:** box and wall outlines under the radiance
+  cascades no longer come out stepped. Each sample takes the occlusion
+  and bounce of its own surface. The single bounce is as strong as a
+  Karma render with a diffuse limit of 1. A lamp that casts shadows uses
+  its shadow instead of being darkened by the cascades' occlusion too.
+- **Grounded shadows:** shadows from rect and disk lights reach the foot
+  of what casts them; a box on the floor no longer seems to hover. Each
+  point of such a light now draws five shadow views instead of one
+  stretched view.
+- **Bigger shadow maps:** local lights (rect, disk, sphere, cylinder) get
+  shadow maps of twice the frame's longer side, up to 2048. Frames from
+  513 to 1023 pixels wide now use 2048 maps instead of 1024. Peak memory
+  at 1080p is unchanged.
+
 ## v1.140.0
 
 ### TumbleView: the GPU always draws radiance-cascade occlusion

@@ -3,7 +3,8 @@
   "name": "tumblepipe_crowd",
   "label": "Crowd",
   "key": "Shift+Space",
-  "context": "network.sop",
+  "context": "department",
+  "pane": "network.sop",
   "when": {
     "department": [
       "crowd"

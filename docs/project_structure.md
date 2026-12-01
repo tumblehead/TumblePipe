@@ -286,7 +286,8 @@ package; copies older versions wrote here are gitignored and never ship. The dir
 `radial.add_custom_menu_dir()`. The `network.cop` / `network.vop`
 context menus are built in Python in `tumblepipe.pipe.houdini.radial` rather than as
 JSON, and bound with `radial.bind()`: the COP menu on Radial's own
-trigger key, the VOP menu on Alt+E (`VOP_MENU_KEY`).
+trigger key (and only while Radial's *Network editor* switch is on), the
+VOP menu on Alt+E (`VOP_MENU_KEY`).
 
 ### `stock/`
 
@@ -295,7 +296,10 @@ Files TumblePipe ships as the baseline of a TumbleTrove layer.
 department, each with a `"when"` naming its department. They are not
 registered with Radial at startup. `tumblepipe.workfile_context` hands the
 folder to `tumbletrove.context` as its `stock_dir`, and Radial opens the one
-for the current department on Shift+Space. They live outside
+for the current department on its Department menu key (Shift+Space by
+default). Each is a Radial department menu (`"context": "department"`)
+whose `"pane"` names the network it opens over, so it follows that key
+setting. They live outside
 `radial_menus/` because TumbleTrove reads that folder as the package layer,
 where TumblePipe's rig menu would tie with TumbleRig's. See
 [Radial menus → Shift+Space](radial-menus.md#shiftspace-the-department-menu).

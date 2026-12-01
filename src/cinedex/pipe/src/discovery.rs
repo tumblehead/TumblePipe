@@ -11,7 +11,7 @@
 //! the same kind. [`get_shot`] is Python's `get_shot`, as the player's
 //! [`th_playlist::Shot`].
 //!
-//! A *check render* (Farm Submit's Step above 1) records `published: false`
+//! A *check render* (Farm Submit's Check render) records `published: false`
 //! in its `context.json`: its frames are complete on its step, so it plays,
 //! but it is never the shot's render. Its takes (its EXRs, the stacks of
 //! them, and the render department's review movie and layer movies of its

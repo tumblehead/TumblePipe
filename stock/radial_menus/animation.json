@@ -3,7 +3,8 @@
   "name": "tumblepipe_animation",
   "label": "Animation",
   "key": "Shift+Space",
-  "context": "network.sop",
+  "context": "department",
+  "pane": "network.sop",
   "when": {
     "department": [
       "animation"

@@ -16,7 +16,7 @@ is one of, its number, and whether it finished:
   incomplete *and* unknown provenance, which the plan flags;
 - a render version is a ``vNNNN`` folder or a ``vNNNN.<ext>`` movie; a
   folder whose ``context.json`` says ``published: false`` is a check render
-  (Farm Submit's Step, ``pipe.paths.render.is_published``), and one that
+  (Farm Submit's Check render, ``pipe.paths.render.is_published``), and one that
   records ``frame_ranges`` is a partial (multi-range / Frame List) render
   (``Item.partial``); neither is ever its series' latest render.
 

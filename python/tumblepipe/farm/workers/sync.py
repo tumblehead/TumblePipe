@@ -77,8 +77,23 @@ def _compare_with_manifest(
         return False, f'already at version {prev_render_dept}/{prev_version}'
     return True, f'upgrading from {prev_render_dept}/{prev_version} to {curr_render_dept}/{curr_version}'
 
+def source_frame(frame: int, frame_range) -> int:
+    """The rendered frame the edit's ``frame`` is copied from: ``frame``
+    itself, but for a version on a Step above 1 (``frame_range``, its
+    recorded range; TP #134: a stepped render is published, so synced),
+    where each edit frame holds the nearest rendered one
+    (``pipe.hold_frames.held_frame``), as its movie and comps show it. The
+    edit plays every frame, and a gap there would read as missing."""
+    step = getattr(frame_range, 'step_size', 1) if frame_range is not None else 1
+    if step <= 1:
+        return frame
+    from tumblepipe.pipe.hold_frames import held_frame
+    return held_frame(frame, frame_range.first_frame, frame_range.last_frame, step)
+
 def _sync_aov_frames(shot_uri, layer_name, aov_name, aov, render_range):
-    """Copy the AOV's frames into the edit folder."""
+    """Copy the AOV's frames into the edit folder: every frame of
+    ``render_range``, a stepped version's held over its gaps
+    (:func:`source_frame`)."""
     output_path = (
         api.storage.resolve(Uri.parse('edit:/')) /
         '/'.join(shot_uri.segments[1:]) /
@@ -89,8 +104,10 @@ def _sync_aov_frames(shot_uri, layer_name, aov_name, aov, render_range):
     ensure_dir(output_path.parent)
 
     # Copy frames
+    frame_range = aov.get_frame_range()
     for frame_index in render_range:
-        input_frame_path = aov.get_aov_frame_path(str(frame_index).zfill(4))
+        source_index = source_frame(frame_index, frame_range)
+        input_frame_path = aov.get_aov_frame_path(str(source_index).zfill(4))
         output_frame_path = frame_file(output_path, frame_index)
         shutil.copyfile(input_frame_path, output_frame_path)
 

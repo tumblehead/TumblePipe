@@ -12,6 +12,39 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.140.0 — 2026-12-01
+
+### Features
+- feat(cinedex): Ctrl+C copies the selected clips, Ctrl+V pastes them at the playhead (TP #131) (`ede919dc`)
+- feat(th_edit): drag landings, their ops and copy/paste as pure functions (TP #130, TP #131) (`08b91f8a`)
+- feat(th_pipe): the next working version, where a typed name saves, deleting an edit (TP #132) (`cf7e461c`)
+- feat(thumbnails): one Thumbnail submenu on asset and shot cards (TP #129) (`651da975`)
+- feat(thumbnails): capture a thumbnail from a region marked on screen (TP #129) (`0914a2f8`)
+- feat(tumbleview): the GPU always draws radiance-cascade occlusion (TP #127) (`5133e055`)
+
+### Fixes
+- fix(render): an unreadable context.json is an unusable version, never the latest, never pruned (`51264b9d`)
+- fix(archive): partial renders get their own flag, Item.published stays "not a check render" (`d87b0f5a`)
+- fix(cinedex): a drag moves the clips live, each shown where it lands (TP #130) (`c9b1b1fa`)
+- fix(cinedex): Save names the version it writes, Ctrl+S saves quietly; manage edits (TP #132) (`bd8ae5ba`)
+- fix(cinedex): a tapped Alt then a menu's letter opens that menu (`b8e49f90`)
+- fix(archive): a partial Frame List render is never a series' latest render (`fb9ac926`)
+
+### Documentation
+- docs: upgrading notes for Cinedex saving and copy keys, the Thumbnail submenu and unreadable render records (`61c4e0ae`)
+- docs(cinedex): live drags, Esc, Alt+drag copy, Ctrl+Alt slip, Ctrl+C/Ctrl+V (TP #130, TP #131) (`ea39bbab`)
+- docs(cinedex): quiet Save, Save Version…, saving into an edit, deleting edits, reopening the last edit, Alt tapped (`9cd998f9`)
+- docs(tumbleview): the Render tab no longer lists the cascades toggle (`39db97fc`)
+
+### Tests
+- test(archive): a render's flags match the pipeline's is_published and recorded frame list (`e8832b3d`)
+- test(cinedex): Ctrl+C/V only with the tracks focused; Ctrl+Alt slips, Alt copies (`475a4639`)
+- test(window-front): list the region overlay's own activateWindow (TP #129) (`f3b628ef`)
+- test(farm-submit): refresh the grid record for the look without ao_method (TP #127) (`f1435e2e`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.139.0 (`96cca00d`)
+
 ## v1.139.0 — 2026-11-30
 
 ### Fixes
