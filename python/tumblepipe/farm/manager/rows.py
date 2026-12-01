@@ -674,6 +674,12 @@ OCCLUSION_TIP = (
     'screen-space occlusion; one on the GPU (TH_PLAYBLAST_GPU=1) draws '
     'radiance cascades, which also bounce light.'
 )
+
+BOUNCES_TIP = (
+    'How many times the radiance cascades bounce light, as Karma\'s diffuse '
+    'limit. GPU only: a worker rendering TumbleView on the CPU (the default) '
+    'draws no cascades, so this changes nothing there.'
+)
 _HYTHON = {'publish', 'export', 'stage', 'collapse', 'build'}
 _PYTHON = {'notify', 'sync', 'slapcomp'}
 
@@ -717,6 +723,10 @@ def renderer_details(kind: str, context: dict | None) -> list[Detail]:
                 result.append(Detail(
                     'Occlusion', 'on' if look['ao'] else 'off',
                     OCCLUSION_TIP if look['ao'] else ''))
+                bounces = look.get('bounces', 1)
+                if look['ao'] and isinstance(bounces, int) and bounces != 1:
+                    result.append(Detail(
+                        'Light bounces', str(bounces), BOUNCES_TIP))
             if isinstance(look.get('shadows'), bool):
                 result.append(
                     Detail('Shadows', 'on' if look['shadows'] else 'off'))

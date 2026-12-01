@@ -270,6 +270,17 @@
             parmtag { "script_callback_language" "python" }
         }
         parm {
+            name    "bounces"
+            label   "Light Bounces"
+            type    integer
+            default { "1" }
+            help    "How many times light bounces off surfaces onto what is near (1 to 8), as Karma's Diffuse Limit (1 by default). Each bounce past the first lightens corners and rooms a little more and costs one more probe gather. GPU only, with Ambient Occlusion on, in lit and clay shading. TumbleView only."
+            disablewhen "{ ambient_occlusion == 0 }"
+            hidewhen "{ renderer != viewport }"
+            range   { 1! 8! }
+            parmtag { "script_callback_language" "python" }
+        }
+        parm {
             name    "shadows"
             label   "Shadows"
             type    toggle

@@ -362,6 +362,7 @@ mod tests {
             shading: crate::composite::Shading::Lit,
             ao: true,
             ao_cascades: false,
+            bounces: 1,
             shadows: false,
             blur: crate::blur::Blur::OFF,
             alpha: false,

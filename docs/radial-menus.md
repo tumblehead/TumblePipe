@@ -131,17 +131,45 @@ favourites no menu is written and Alt+F does nothing.
 
 ## Alt+D: jump to a department's workfile
 
-Key **Alt+D**, over any viewport or network editor (contexts `viewer` and
-`network`), label **Open Workfile**. The ring offers one slot per asset
-department of the project, in pool order (up to **8**), labelled with the
-department's title as the Shift+Space department menu and **TumbleTrove ›
-Department** write it (*Model*, *Lookdev*, *Rig*, ...), with the icon the
-Asset Browser shows for that department.
-Picking one opens that department's latest workfile in this session;
-**Shift** opens it in a new Houdini instead.
+The Alt+D department jump (open another department's workfile of the
+selected asset, or of the open workfile's asset, with an **Autosave**
+slot) is Radial's own menu now: see **Department jump** in Radial's manual
+(TumbleTrove ▸ Documentation ▸ Radial). TumblePipe binds nothing on Alt+D.
 
-Which asset it opens:
+Radial calls TumblePipe for everything the menu needs, through
+`pipe.houdini.selection_entities`:
 
+| Call | For |
+|---|---|
+| `config.department.list_departments('assets', include_generated=False)` | the departments (`.name`, `.short`) |
+| `selection_entities.jump_entity()` | the asset the jump opens (below) |
+| `selection_entities.entity_active_departments(uri)` | its active departments |
+| `selection_entities.workfile_context()` | the open workfile's department, highlighted |
+| `selection_entities.open_selected_workfile(department, new_instance)` | saving or asking first, as **Autosave** says, then opening (a version newer than the open one, saved meanwhile, asks first: [Workfiles → When a newer version was saved meanwhile](asset-browser/workfiles.md#when-a-newer-version-was-saved-meanwhile)) |
+| `selection_entities.save_without_asking()` / `set_save_without_asking(value)` | the **Autosave** slot: the Asset Browser's *Autosave (version up) on scene change* setting |
+| `asset_browser.types.DEPT_ICONS` | the department icons |
+
+Radial depends on these names. They are checked from both sides:
+TumblePipe's `tests/test_radial_jump_contract.py` (every call with the
+arguments Radial passes, this table, and the names the newest Radial says
+it needs) and Radial's own tests, which read this repository's `master`.
+Rename or reshape one only together with Radial.
+
+The asset the jump opens (`jump_entity()`, and the one
+`open_selected_workfile` opens) is, in this order:
+
+- **An import node selected in the network editor** the key is pressed
+  over: the asset its **Entity** parm names (Import Model, Import Rig,
+  Import Asset, Import Rigs' rows, Export Rig, and the LOP Import Asset
+  and Import Assets' rows). This is how a SOP network picks another
+  asset, as it has no stamped prims to select; it comes before the
+  Solaris selection. Other nodes with an Entity parm (a cache, an export,
+  a playblast, Import Shot) name none: their entity is where they write
+  or which shot they read. Nodes that name several assets open nothing
+  (the status bar names them), and an Entity left at *from_context*
+  names none. Over a viewport the node selection is not read. The pane
+  is the one the ring opened over, so the slices and the click agree
+  while the ring shows.
 - **An asset selected in a Solaris viewport**, or any prim inside it. The
   asset comes from the
   [entity stamp](composition.md#the-entity-stamp-which-asset-a-prim-belongs-to)
@@ -152,49 +180,6 @@ Which asset it opens:
   departments with nothing selected, over the SOP viewport and the network
   editor as much as over a Solaris viewport. A shot workfile is no
   fallback: there, select an asset first.
-
-The slots show the asset's name under the label and the open workfile's
-own department is highlighted. A slot is greyed, its second line saying
-why, when there is no asset (*no asset*: nothing selected names one and
-the open scene is no asset's workfile, an untitled scene for one) or the
-asset has no workfile in that department (*no workfile*). An asset exported before the
-stamp existed is known only where a TumblePipe import node brought it in;
-otherwise it needs a new export. When there is no workfile for the
-department, a warning says so.
-
-### Unsaved work: the Autosave slot
-
-The last slot, **Autosave**, is a toggle (it stays open when picked; its
-second line reads *on* or *asks*). It is the Asset Browser's
-**Autosave (version up) on scene change** setting, the same saved choice,
-so switching it here switches it there and the other way round.
-
-- **Off** (the default): a jump with unsaved changes shows Houdini's own
-  save prompt, as before.
-- **On**: a jump in this session from a pipeline workfile with unsaved
-  changes first saves it as its next version, noted *Autosave before
-  opening &lt;department&gt;* (the Save button's Autosave notes its versions
-  *Autosave*), and then opens the other department with no prompt. If the
-  save fails, the failure is reported and the jump does not happen. If a
-  version newer than the open one was saved meanwhile (another Houdini, say),
-  the save asks first, and **Cancel** saves nothing and does not jump
-  ([Workfiles → When a newer version was saved meanwhile](asset-browser/workfiles.md#when-a-newer-version-was-saved-meanwhile)).
-  An untitled or off-pipeline scene still gets Houdini's prompt. **Shift**
-  (a new Houdini) never saves anything.
-
-Each department slot is an action, `tumblepipe.open_selected.<department>`,
-and the toggle is `tumblepipe.open_selected.save_without_asking`; all are
-offered in the `viewer` and `network` contexts, so the Radial editor can
-put them on any other menu. The department list is read **once, at
-startup**: a department added mid-session appears after the next launch.
-With no pipeline project, or fewer than two asset departments, there is
-nothing to jump between, and Alt+D opens Radial's own department jump ring
-instead, which says why (a **Why?** slice and a **Manual** slice; see
-Radial's *Department jump* page).
-
-The department icons come from TumbleTrove's bundled icon set (groom's
-from TumblePipe's own `asset_browser/icons`), so they show without a
-network connection.
 
 ## The two general actions
 
@@ -323,8 +308,7 @@ and logs nothing, and Shift+Space does nothing.
 
 TumblePipe registers no Houdini hotkeys of its own. The only keys it claims
 are the radial keys above (**Alt+T**, **Alt+R**, **Alt+F**, **Alt+E**
-for the VOP menu over a VOP network, and **Alt+D** over any viewport or
-network editor), and only while `tumbleradial` is
+for the VOP menu over a VOP network), and only while `tumbleradial` is
 installed. **Shift+Space** is Radial's **Department menu key**; TumblePipe
 only supplies the stock menus it opens. The COP menu claims no key; it uses
 whichever key Radial's own menus open with (**Open menus with**).

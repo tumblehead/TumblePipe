@@ -158,6 +158,7 @@ fn frame((world_to_clip, view_to_world): (Mat4, Mat4), size: (usize, usize), lig
         shading: Shading::Lit,
         ao: false,
         ao_cascades: false,
+        bounces: 1,
         shadows,
         blur: Blur::OFF,
         alpha: false,

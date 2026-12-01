@@ -559,12 +559,15 @@ mod tests {
         let mut ask = |version, topology| {
             let key = Some(MeshKey { id: 1, version, topology });
             cache.normals(&[Some(Request { key, points: &points, triangles: &triangles, smooth: false })]);
-            cache.meshes[&1].shape.as_ref().map(|(_, t)| Arc::as_ptr(t))
+            // The Arc itself, not its address: holding `first` keeps its
+            // allocation alive, so a rebuilt topology cannot land at the
+            // freed address and look like the same one.
+            cache.meshes[&1].shape.as_ref().map(|(_, t)| Arc::clone(t))
         };
         let first = ask(1, 5).expect("a topology is kept");
-        assert_eq!(ask(2, 5), Some(first), "points only: the same topology");
+        assert!(ask(2, 5).is_some_and(|t| Arc::ptr_eq(&t, &first)), "points only: the same topology");
         let rebuilt = ask(3, 6).expect("a topology is kept");
-        assert_ne!(rebuilt, first, "a new topology version: made again");
-        assert_eq!(ask(4, 0), None, "topology 0 says nothing: none kept");
+        assert!(!Arc::ptr_eq(&rebuilt, &first), "a new topology version: made again");
+        assert!(ask(4, 0).is_none(), "topology 0 says nothing: none kept");
     }
 }

@@ -244,6 +244,10 @@ pub struct ThFrame {
     /// colour temperature ([`crate::lights::blackbody`], Rec.709), goes
     /// through this. The identity ([`ThFrame::new`]) where they are one.
     pub rec709_to_scene: [f32; 9],
+    /// How many times the GPU's probe gather bounces light
+    /// ([`Frame::bounces`], Karma's diffuse limit): 1 to
+    /// [`raster::MAX_BOUNCES`], 0 as 1 and more as the most (TP #128).
+    pub bounces: u32,
 }
 
 impl ThFrame {
@@ -274,6 +278,7 @@ impl ThFrame {
             opaque: 0,
             shadows: 0,
             rec709_to_scene: crate::lights::REC709,
+            bounces: 1,
         }
     }
 }
@@ -337,7 +342,7 @@ const _: () = {
     assert!(size_of::<ThMeshView>() == 176 && offset_of!(ThMeshView, topology) == 168);
     assert!(size_of::<ThCurvesView>() == 128 && offset_of!(ThCurvesView, no_shadow) == 124);
     assert!(size_of::<ThLight>() == 240 && offset_of!(ThLight, dome) == 232);
-    assert!(size_of::<ThFrame>() == 888 && offset_of!(ThFrame, rec709_to_scene) == 848);
+    assert!(size_of::<ThFrame>() == 888 && offset_of!(ThFrame, bounces) == 884);
 };
 
 /// The frame's scene lights (`crate::lights::SceneLights`): none (so the
@@ -622,6 +627,12 @@ pub unsafe extern "C" fn th_dome_create(pixels: *const f32, width: u32, height: 
 /// [`ThFrame::ao`] read: whether the frame has ambient occlusion, and
 /// whether it is the GPU's probe gather (2) rather than screen-space (1, or
 /// any other nonzero value).
+/// `ThFrame::bounces` as the header says: 1 to [`raster::MAX_BOUNCES`], 0
+/// (a zeroed frame) as 1, more as the most.
+fn bounces_of(bounces: u32) -> u32 {
+    bounces.clamp(1, raster::MAX_BOUNCES)
+}
+
 fn occlusion_of(ao: u32) -> (bool, bool) {
     (ao != 0, ao == 2)
 }
@@ -829,6 +840,7 @@ unsafe fn render_into(
             shading: Shading::from_abi(f.shading),
             ao: occlusion_of(f.ao).0,
             ao_cascades: occlusion_of(f.ao).1,
+            bounces: bounces_of(f.bounces),
             shadows: f.shadows != 0,
             blur: blur_of(f),
             alpha: f.alpha != 0,
@@ -1161,7 +1173,7 @@ mod tests {
             ("ThMeshView", "topology", size_of::<ThMeshView>(), offset_of!(ThMeshView, topology)),
             ("ThCurvesView", "no_shadow", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, no_shadow)),
             ("ThLight", "dome", size_of::<ThLight>(), offset_of!(ThLight, dome)),
-            ("ThFrame", "rec709_to_scene", size_of::<ThFrame>(), offset_of!(ThFrame, rec709_to_scene)),
+            ("ThFrame", "bounces", size_of::<ThFrame>(), offset_of!(ThFrame, bounces)),
         ];
         assert_eq!(header.matches("static_assert(sizeof(Th").count(), layouts.len(), "one layout assert per struct");
         for (name, last, size, offset) in layouts {
@@ -1182,6 +1194,19 @@ mod tests {
             let (on, cascades) = occlusion_of(ao);
             proptest::prop_assert_eq!(on, ao != 0);
             proptest::prop_assert_eq!(cascades, ao == 2);
+        }
+
+        /// `ThFrame::bounces` as the header says: what lies in 1 to
+        /// MAX_BOUNCES as it is, 0 as 1, more as MAX_BOUNCES.
+        #[test]
+        fn the_bounces_word_is_read_as_the_header_says(bounces: u32) {
+            let read = bounces_of(bounces);
+            proptest::prop_assert!((1..=raster::MAX_BOUNCES).contains(&read));
+            if (1..=raster::MAX_BOUNCES).contains(&bounces) {
+                proptest::prop_assert_eq!(read, bounces);
+            } else {
+                proptest::prop_assert_eq!(read, if bounces == 0 { 1 } else { raster::MAX_BOUNCES });
+            }
         }
     }
 

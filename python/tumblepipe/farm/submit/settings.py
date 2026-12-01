@@ -309,6 +309,12 @@ FIELDS: tuple[Field, ...] = (
     # the GPU, screen space on the CPU (the farm's by default). An entity's
     # old playblast.ao_method, and a saved form's pb_ao_method, are not read
     # (specs.playblast.RETIRED_LOOK_KEYS).
+    # How many times the cascades' light bounces (TP #128,
+    # specs.playblast.BOUNCES_RANGE), as Karma's diffuse limit: 1 by default,
+    # the one bounce it always drew. GPU only. An entity without
+    # playblast.bounces plays 1.
+    Field('pb_bounces', 'playblast', 'Light bounces',
+          prop='playblast.bounces', default=1, kind='int'),
     # The viewport renderer's shadows from the scene's lights, on by
     # default as before they could be turned off.
     Field('pb_shadows', 'playblast', 'Shadows', prop='playblast.shadows',
@@ -359,7 +365,7 @@ PLAYBLAST_LOOK_KEYS = {
     'pb_lighting': 'lighting', 'pb_cull': 'cull',
     'pb_transparency': 'transparency', 'pb_light': 'light',
     'pb_samples': 'samples', 'pb_materials': 'materials',
-    'pb_ao': 'ao', 'pb_shadows': 'shadows',
+    'pb_ao': 'ao', 'pb_bounces': 'bounces', 'pb_shadows': 'shadows',
     'pb_motion_blur': 'motion_blur', 'pb_dof': 'dof',
     'pb_blur_samples': 'blur_samples',
 }

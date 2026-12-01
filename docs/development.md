@@ -3474,6 +3474,29 @@ interval split, which azeroth found loses thin occluders.
   cosine-weighted, so it is the light the surface takes in the units
   `accumulate` multiplies by its colour (no factor of pi). Albedo and
   occlusion shading have no lighting to bounce.
+- **More bounces (TP #128, v1.142.0):** `Frame::bounces` (`ThFrame::bounces`,
+  `th:bounces` / `TH_PLAYBLAST_BOUNCES`, 1 to `raster::MAX_BOUNCES` = 8, 0
+  read as 1), as Karma's diffuse limit. After the first gather and its
+  blur, each extra bounce runs `radiance_bounced` (the light sent on again
+  plus the bounce the pixel took times the colour it takes it by, as
+  `accumulate` adds it), `probes`, `occlude_cascades_light` (the light
+  alone: the occlusion stays the first merge's, and since the probes march
+  the same rays every time, so does the cascade each pixel keeps) and
+  `blur_bounce_*` again, all within the frame and from the first sample, so
+  a farm frame is the viewer's with nothing carried over between frames. A
+  metal sends on and takes none (its diffuse layer is black). Each gather
+  is a weighted mean of what its rays hit, so each bounce adds at most the
+  albedo times what the last one did and never takes light away
+  (`more_bounces_only_add_light_and_less_each_time`). 1 dispatches nothing
+  new, and draws bit for bit what 1.141 drew (checked through husk on the
+  Cornell box at 512 and 1K). On a Cornell box at 1K (whole / ceiling /
+  short box front): 1 bounce 0.0346 / 0.0235 / 0.0079, 2 0.0384 / 0.0270 /
+  0.0087, 4 0.0403 / 0.0297 / 0.0096, 8 about 0.0406; Karma at diffuse limit
+  1, 2 and 4: 0.0375 / 0.0370 / 0.0080, 0.0425 / 0.0413 / 0.0090, 0.0458 /
+  0.0460 / 0.0103. Each bounce adds about three quarters of what Karma's
+  does (what the depth does not hold sends nothing on, below). At 1920 x
+  1080 with 8 samples on an RTX 3070 the post pass takes 23 ms at 1 bounce,
+  29 at 2, 38 at 4 and 59 at 8: about 5 to 6 ms a bounce.
 - **The sky's occlusion:** the occlusion scales the ambient, the domes and
   each lamp that casts no shadow (the headlight rig's, one with
   `inputs:shadow:enable` off, any with shadows off), while a lamp whose

@@ -7,13 +7,17 @@ jump (Alt+D), open a department workfile of the selected asset, or of the
 open workfile's own asset when nothing selected names one
 (``pipe.department_jump.jump_target``).
 
-The entity comes from the stamp on the prims (or the open workfile's
-``context.json``) and the department from the caller. Nothing is read from
-the node graph or from prim names.
+The entity comes from the stamp on the prims, from the asset a selected
+TumblePipe node names (its ``entity`` parm, over a network editor: SOP
+networks have no stamped prims to select), or from the open workfile's
+``context.json``; the department from the caller. Nothing is read from
+prim or node names.
 """
 
 import logging
+import re
 from pathlib import Path
+from typing import NamedTuple
 
 import hou
 
@@ -70,13 +74,30 @@ def viewer_selection(pane):
     return stage, paths
 
 
+def ring_pane():
+    """The pane under the cursor, or the pane a radial ring was opened
+    over while that ring shows.
+
+    While a ring is showing, ``hou.ui.paneTabUnderCursor()`` returns None
+    (the cursor is over the ring), and Radial re-reads its slices after it
+    opened; Radial's own record of the pane at key-down,
+    ``hou.session._radial_source_pane``, answers then. None when neither
+    names a pane.
+    """
+    pane = hou.ui.paneTabUnderCursor()
+    if pane is None:
+        pane = getattr(getattr(hou, 'session', None), '_radial_source_pane', None)
+    return pane
+
+
 def lop_selection():
     """``(stage, [prim paths])`` of the current LOP selection, or None.
 
-    The Scene Viewer under the cursor answers first (it is the one a radial
-    opened over), then any other Scene Viewer with prims selected.
+    The Scene Viewer under the cursor (:func:`ring_pane`: the one a radial
+    opened over) answers first, then any other Scene Viewer with prims
+    selected.
     """
-    under_cursor = hou.ui.paneTabUnderCursor()
+    under_cursor = ring_pane()
     found = viewer_selection(under_cursor)
     if found is not None:
         return found
@@ -140,12 +161,123 @@ def workfile_entity() -> Uri | None:
     return None if context is None else context.entity_uri
 
 
-def jump_entity() -> Uri | None:
-    """The entity the department jump opens: the one the LOP selection
-    belongs to, else the open workfile's asset
-    (``department_jump.jump_target``)."""
-    selected = [entity.uri for entity in selected_entities()]
+#: ``(category, name)`` of the ``th::`` nodes whose Entity parm names the
+#: asset they bring in (any version): the SOP Import Model / Rig / Asset,
+#: Import Rigs, Export Rig, and the LOP Import Asset / Assets. Every other
+#: node with an Entity parm (a cache, an export layer, a playblast, a shot
+#: import) is left out: its entity says where it writes or which shot it
+#: reads, not which asset the artist picked.
+ENTITY_NODE_TYPES = frozenset({
+    ('Sop', 'import_model'),
+    ('Sop', 'import_rig'),
+    ('Sop', 'import_asset'),
+    ('Sop', 'import_rigs'),
+    ('Sop', 'export_rig'),
+    ('Lop', 'import_asset'),
+    ('Lop', 'import_assets'),
+})
+
+#: The parms those nodes name their asset in: ``entity`` and a
+#: multiparm's ``entity1``, ``entity2``, ... (Import Rigs' and Import
+#: Assets' rows).
+_ENTITY_PARM = re.compile(r"entity\d*")
+
+
+def is_entity_node(node) -> bool:
+    """Whether *node* is one of :data:`ENTITY_NODE_TYPES`."""
+    try:
+        node_type = node.type()
+        _scope, namespace, name, _version = node_type.nameComponents()
+        category = node_type.category().name()
+    except Exception:  # noqa: BLE001  a node being deleted, or no HDA type
+        return False
+    return namespace == 'th' and (category, name) in ENTITY_NODE_TYPES
+
+
+def node_entities(nodes) -> list[Uri]:
+    """The distinct assets *nodes* name in their entity parms, in node
+    then row order. Only :data:`ENTITY_NODE_TYPES` nodes are read; a value
+    that is no asset URI (``from_context``, empty, a shot) names nothing."""
+    found: list[Uri] = []
+    for node in nodes:
+        if not is_entity_node(node):
+            continue
+        try:
+            parms = node.parms()
+        except Exception:  # noqa: BLE001  a node being deleted
+            continue
+        for parm in parms:
+            try:
+                if not _ENTITY_PARM.fullmatch(parm.name()):
+                    continue
+                raw = parm.evalAsString()
+            except Exception:  # noqa: BLE001  not a string parm
+                continue
+            try:
+                uri = Uri.parse(raw.strip()) if raw and raw.strip() else None
+            except Exception:  # noqa: BLE001  not a URI
+                uri = None
+            if department_jump.is_asset(uri) and uri not in found:
+                found.append(uri)
+    return found
+
+
+def network_selected_entities() -> list[Uri]:
+    """The assets the nodes selected in the network editor under the
+    cursor (:func:`ring_pane`) name (:func:`node_entities`); empty when
+    the cursor is over any other pane. A SOP network has no stamped prims
+    to select, so a selected Import Model / Rig node names its asset
+    there."""
+    try:
+        pane = ring_pane()
+        if pane is None or pane.type() != hou.paneTabType.NetworkEditor:
+            return []
+        nodes = pane.pwd().selectedChildren()
+    except Exception:  # noqa: BLE001  a pane being torn down
+        return []
+    return node_entities(nodes)
+
+
+class JumpSelection(NamedTuple):
+    """What the jump reads off the selection (:func:`jump_selection`)."""
+
+    #: The distinct entities selected: the selected nodes' assets, else
+    #: the LOP selection's.
+    entities: list[Uri]
+    #: Whether *entities* came from selected nodes.
+    from_nodes: bool
+    #: Whether prims were selected in a Scene Viewer at all (stamped or
+    #: not).
+    prims_selected: bool
+
+
+def jump_selection() -> JumpSelection:
+    """The selection the department jump reads, the same for the ring
+    (:func:`jump_entity`) and the click (:func:`open_selected_workfile`):
+    the assets the nodes selected in the network editor under the cursor
+    name, else the entities of the LOP selection."""
+    nodes = network_selected_entities()
+    if nodes:
+        return JumpSelection(nodes, True, False)
+    selection = lop_selection()
+    entities = distinct_entities(*selection) if selection is not None else []
+    return JumpSelection([entity.uri for entity in entities], False,
+                         selection is not None)
+
+
+def _jump_entity_of(found: JumpSelection) -> Uri | None:
+    """The entity the jump opens for *found*: its one entity, none for
+    several, the open workfile's asset for none."""
+    selected = found.entities
     return jump_target(selected, None if selected else workfile_entity())
+
+
+def jump_entity() -> Uri | None:
+    """The entity the department jump opens: the one the nodes selected in
+    the network editor under the cursor name, else the one the LOP
+    selection belongs to, else the open workfile's asset
+    (``department_jump.jump_target``)."""
+    return _jump_entity_of(jump_selection())
 
 
 def entity_departments(entity_uri: Uri | None) -> list[str]:
@@ -320,24 +452,25 @@ def open_selected_workfile(department: str, new_instance: bool = False) -> bool:
     Must be called on the GUI thread
     (``workfiles.open_workfile_in_session``).
     """
-    selection = lop_selection()
-    entities = distinct_entities(*selection) if selection is not None else []
-    if len(entities) > 1:
-        names = ", ".join(entity.uri.segments[-1] for entity in entities)
-        _status(f"The selection spans several entities ({names}). Select one.")
+    found = jump_selection()
+    if len(found.entities) > 1:
+        names = ", ".join(uri.segments[-1] for uri in found.entities)
+        if found.from_nodes:
+            _status(f"The selected nodes name several assets ({names}). Select one.")
+        else:
+            _status(f"The selection spans several entities ({names}). Select one.")
         return False
-    selected = [entity.uri for entity in entities]
-    entity_uri = jump_target(selected, None if selected else workfile_entity())
+    entity_uri = _jump_entity_of(found)
     if entity_uri is None:
-        if selection is not None:
+        if found.prims_selected:
             _status(
                 "The selection belongs to no pipeline entity. Assets exported "
                 "before the entity stamp need a new export to carry it."
             )
         else:
             _status(
-                "Select an asset in the Solaris viewport, or open an asset's "
-                "workfile, first."
+                "Select an asset in the Solaris viewport or an import node in "
+                "the network editor, or open an asset's workfile, first."
             )
         return False
     return open_entity_workfile(entity_uri, department, new_instance)

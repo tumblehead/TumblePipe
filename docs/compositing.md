@@ -762,6 +762,9 @@ opaque, whatever its opacity), `th:ao`
 it is the radiance-cascade probe gather, with one bounce of light in lit
 and clay shading, on the CPU screen space: not a choice since v1.140.0,
 and an old `th:aoMethod` is not read),
+`th:bounces` (int, 1 by default: how many times that light bounces, as
+Karma's diffuse limit, 1 to 8; each bounce past the first costs the GPU
+one more probe gather, about 5 ms at 1080p; the CPU ignores it),
 `th:shadows` (bool, on by default:
 the scene lights' shadows, a big light's soft as Karma's: cast from
 points spread over it) and
@@ -769,13 +772,13 @@ points spread over it) and
 unset, the delegate reads `TH_PLAYBLAST_SHADING`, `TH_PLAYBLAST_LIGHTING`,
 `TH_PLAYBLAST_CULL`, `TH_PLAYBLAST_TRANSPARENCY`, `TH_PLAYBLAST_AO`
 (`1`/`on` draws the occlusion, any other value turns it off),
-`TH_PLAYBLAST_SHADOWS` (the same: `1`/`on` casts them) and
-`TH_PLAYBLAST_SAMPLES`; the farm worker passes the dialog's shading,
-lighting, culling, transparency, occlusion and shadows
+`TH_PLAYBLAST_BOUNCES`, `TH_PLAYBLAST_SHADOWS` (the same: `1`/`on` casts
+them) and `TH_PLAYBLAST_SAMPLES`; the farm worker passes the dialog's shading,
+lighting, culling, transparency, occlusion, light bounces and shadows
 that way (the playblast's **Shading**, **Lighting**, **Culling**,
-**Transparency**, **Occlusion** and **Shadows**, and
+**Transparency**, **Occlusion**, **Light bounces** and **Shadows**, and
 the th::playblast nodes' **Shading**, **Lighting**, **Backface Culling**,
-**Transparency**, **Ambient Occlusion** and **Shadows**)
+**Transparency**, **Ambient Occlusion**, **Light Bounces** and **Shadows**)
 and leaves the samples at the default, eight. On HideAndReek/010 one sample a pixel takes about 0.14 s a frame,
 four 0.27 s, eight 0.34 s and sixteen 0.56 s.
 
@@ -834,13 +837,13 @@ tool's default **Set Pivot** tumble orbits the point under the mouse, as with
 Storm. Guides and proxies show by default, as the viewer's other GL
 renderers do.
 
-The settings above (`th:shading`, `th:lighting`, `th:cull`, `th:transparency`, `th:samples`, `th:ao`, `th:shadows`, the blurs) apply
+The settings above (`th:shading`, `th:lighting`, `th:cull`, `th:transparency`, `th:samples`, `th:ao`, `th:bounces`, `th:shadows`, the blurs) apply
 there too, read again for every frame. `th:interactive` (bool, or
 `TH_PLAYBLAST_INTERACTIVE`) turns the background drawing on or off; unset,
 it is on in Houdini's viewer and off elsewhere, so husk and the farm render
 every frame to the end as before. `th:alpha` defaults to on with it.
 The viewer's **Display Options → Render** tab lists TumbleView's settings
-(Shading, Headlight Only, Ambient Occlusion, Shadows, See-Through Surfaces,
+(Shading, Headlight Only, Ambient Occlusion, Light Bounces (GPU), Shadows, See-Through Surfaces,
 Cull Back Faces, Samples per Pixel, Motion Blur, Depth of Field, Blur
 Samples, Transparent Background, Draw on the GPU). Each starts at what the
 viewer draws without it, a `TH_PLAYBLAST_*` variable included when one is

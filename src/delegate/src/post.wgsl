@@ -510,6 +510,16 @@ fn blur_bounce_down(@builtin(global_invocation_id) id: vec3<u32>) {
 // the ambient, the domes and the lamps that cast no shadow, while a lamp
 // casting one takes its shadow alone (lamp_occlusion).
 //
+// More bounces (TP #128, Frame::bounces, Karma's diffuse limit): after the
+// first gather, `radiance_bounced` writes each pixel's light again with the
+// bounce it took added (times its diffuse colour), then `probes`,
+// `occlude_cascades_light` (the light alone; the occlusion stays the first
+// merge's) and `blur_bounce_*` gather it once more, once per extra bounce.
+// Within the frame, from the first sample, so a farm frame is the viewer's:
+// nothing carries over from the frame before. Each gather is a weighted
+// mean of what the rays hit, so each bounce adds at most the albedo times
+// what the last one did, and never takes light away.
+//
 // Measured against Karma 22's one diffuse bounce (diffuse limit 1, its
 // glossy reflections taken out) on a Cornell box framed whole at 512 px:
 // the whole frame 0.034 to Karma's 0.0375, the back wall and the short
@@ -778,6 +788,19 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
 // The probes merged into the pixel: `occlude`'s place.
 @compute @workgroup_size(8, 8)
 fn occlude_cascades(@builtin(global_invocation_id) id: vec3<u32>) {
+    merge_cascades(id, true);
+}
+
+// A later bounce's merge (gpu.rs post_pass, Frame::bounces): the probes'
+// light alone into `bounce`, the occlusion left as the first merge and its
+// blur made it. The probes march the same rays every bounce, so the cascade
+// each pixel keeps, and with it the occlusion, is the first merge's.
+@compute @workgroup_size(8, 8)
+fn occlude_cascades_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    merge_cascades(id, false);
+}
+
+fn merge_cascades(id: vec3<u32>, occlusion_too: bool) {
     if (!inside(id)) {
         return;
     }
@@ -787,7 +810,9 @@ fn occlude_cascades(@builtin(global_invocation_id) id: vec3<u32>) {
     let gi = g.tier2.z != 0.0;
     let plane = w * g.size.y;
     if (d < 0.0) {
-        occlusion[at] = 1.0;
+        if (occlusion_too) {
+            occlusion[at] = 1.0;
+        }
         if (gi) {
             bounce[at] = vec4<f32>(0.0);
         }
@@ -866,7 +891,9 @@ fn occlude_cascades(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    occlusion[at] = clamp(1.0 - occluded, 0.0, 1.0);
+    if (occlusion_too) {
+        occlusion[at] = clamp(1.0 - occluded, 0.0, 1.0);
+    }
     if (gi) {
         bounce[at] = vec4<f32>(bounced, 0.0);
     }
@@ -1733,11 +1760,39 @@ fn radiance(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = id.y * g.size.x + id.x;
+    color[at] = vec4<f32>(sent_on(id, false), 0.0);
+}
+
+// A later bounce's light sent on (gpu.rs post_pass, Frame::bounces): as
+// `radiance`, plus the bounce the pixel took (`bounce`, the last gather
+// merged and blurred) times the colour it takes its diffuse light by, as
+// `accumulate` adds it. So the next gather carries the light one bounce
+// further: n gathers are Karma's diffuse limit n. A metal takes and sends on
+// none (its diffuse layer is black); a black surface sends on nothing.
+@compute @workgroup_size(8, 8)
+fn radiance_bounced(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (!inside(id)) {
+        return;
+    }
+    let at = id.y * g.size.x + id.x;
+    color[at] = vec4<f32>(sent_on(id, true), 0.0);
+}
+
+// The colour a surface takes its bounce by (`accumulate`'s, a later
+// bounce's): clay's in clay shading, else its diffuse colour.
+fn bounce_colour(albedo: vec3<f32>, packed: f32, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    if (g.mode.z == 1u) {
+        return g.clay.xyz;
+    }
+    return diffuse_colour(albedo, packed, n, v);
+}
+
+fn sent_on(id: vec3<u32>, bounced: bool) -> vec3<f32> {
+    let at = id.y * g.size.x + id.x;
     let l = i32(layer.index.x);
     let a = textureLoad(albedo_tex, texel(id.xy), l, 0);
     if (a.w >= 1.0) {
-        color[at] = vec4<f32>(0.0);
-        return;
+        return vec3<f32>(0.0);
     }
     let nd = textureLoad(normal_tex, texel(id.xy), l, 0);
     let p = unproject(f32(id.x) + 0.5 + layer.offset.x, f32(id.y) + 0.5 + layer.offset.y, nd.w);
@@ -1753,11 +1808,16 @@ fn radiance(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = towards_eye(p);
     // A material surface sends on its diffuse layer's light (none from a
     // metal); the rig's, the albedo's as before.
+    var sent: vec3<f32>;
     if (g.mode.z == 0u && unpack_material(nd.z).is) {
-        color[at] = vec4<f32>(diffuse_colour(base, nd.z, n, v) * diffuse_light(n, p, rot), 0.0);
-        return;
+        sent = diffuse_colour(base, nd.z, n, v) * diffuse_light(n, p, rot);
+    } else {
+        sent = light_rig(g.mode.z, base, vec2<f32>(0.0), n, v, p, rot, vec2<f32>(1.0));
     }
-    color[at] = vec4<f32>(light_rig(g.mode.z, base, vec2<f32>(0.0), n, v, p, rot, vec2<f32>(1.0)), 0.0);
+    if (bounced) {
+        sent = sent + bounce_colour(a.xyz, nd.z, n, v) * bounce[at].xyz;
+    }
+    return sent;
 }
 
 // The cascades' bounce (xyz) and occlusion (w) for a later sample at `p`
@@ -1866,13 +1926,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3<u32>) {
             c = light(g.mode.z, a.xyz, nd.z, n, v, p, rot, vec2<f32>(1.0)) * ao;
         }
         if (g.tier2.z != 0.0 && g.mode.z < 2u) {
-            var base = a.xyz;
-            if (g.mode.z == 1u) {
-                base = g.clay.xyz;
-            } else {
-                base = diffuse_colour(base, nd.z, n, v);
-            }
-            c = c + base * bounced;
+            c = c + bounce_colour(a.xyz, nd.z, n, v) * bounced;
         }
     } else {
         var t = 0.0;

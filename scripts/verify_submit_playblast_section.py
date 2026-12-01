@@ -198,6 +198,29 @@ def main() -> int:
     every_text = [text for rows in pane._pb_rows.values() for _label, _row, text in rows]
     check("no Occlusion method row", 'Occlusion method' not in every_text, str(every_text))
 
+    # 6b3. Light bounces (TP #128): a TumbleView-only spin for the look's
+    # bounces, 1 to 8, enabled only while Occlusion is not off
+    from tumblepipe.farm.specs.playblast import BOUNCES_RANGE
+    bounces = pane._fields['pb_bounces']
+    renderer.seed('viewport')
+    pane._scope_playblast_look()
+    texts = [text for _label, _row, text in pane._pb_rows['viewport']]
+    check("Light bounces is a TumbleView row", 'Light bounces' in texts, str(texts))
+    karma_texts = [text for _label, _row, text in pane._pb_rows.get('karma', [])]
+    check("Light bounces is not a Karma row", 'Light bounces' not in karma_texts, str(karma_texts))
+    check(f"Light bounces spans {BOUNCES_RANGE}",
+          (bounces.widget.minimum() + 1, bounces.widget.maximum()) == BOUNCES_RANGE,
+          f"{bounces.widget.minimum()}..{bounces.widget.maximum()}")
+    for value in range(BOUNCES_RANGE[0], BOUNCES_RANGE[1] + 1):
+        bounces.seed(value)
+        check(f"Light bounces seeded {value} reads back {value}",
+              bounces.value() == value, repr(bounces.value()))
+    for value, shown, enabled in ((True, 'on', True), (False, 'off', False),
+                                  (resolve.MIXED, 'per entity', True)):
+        ao.seed(value)
+        check(f"Light bounces enabled is {enabled} with Occlusion {shown}",
+              bounces.widget.isEnabled() is enabled, repr(bounces.widget.isEnabled()))
+
     # 6c. Shadows (2026-11-27): a TumbleView-only checkbox for the look's
     # shadows, on by default
     shadows = pane._fields['pb_shadows']

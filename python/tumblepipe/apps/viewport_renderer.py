@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from tumblepipe.api import path_str
+from tumblepipe.farm.specs.playblast import DEFAULT_BOUNCES, clamp_bounces
 
 # The viewport renderer: hdThPlayblast (src/delegate), our own Hydra render
 # delegate, shipped under plugins/houdini<major>/ and registered by
@@ -42,7 +43,8 @@ def viewport_env(env: dict, pipeline_path: Path, houdini_major: int,
                  shading: str = 'lit', blur: tuple[bool, bool, int] = (False, False, 16),
                  fps: int = 24, alpha: bool = False, lighting: str = 'scene',
                  cull: str = 'off', transparency: str = 'on',
-                 ao: bool = True, shadows: bool = True) -> dict:
+                 ao: bool = True, shadows: bool = True,
+                 bounces: int = DEFAULT_BOUNCES) -> dict:
     """``env`` with the viewport delegate registered for USD, ahead of the
     resolver, and told how to shade (``specs.playblast.PLAYBLAST_SHADINGS``)
     and blur (a look's ``motion_blur``, ``dof`` and ``blur_samples``)
@@ -52,7 +54,9 @@ def viewport_env(env: dict, pipeline_path: Path, houdini_major: int,
     surfaces show what is behind them (``transparency``,
     ``specs.playblast.PLAYBLAST_TRANSPARENCIES``), whether it darkens
     creases and contact with ambient occlusion (``ao``: radiance cascades
-    on the GPU, screen space on the CPU, not a choice), whether the
+    on the GPU, screen space on the CPU, not a choice), how many times the
+    cascades' light bounces (``bounces``, held to
+    ``specs.playblast.BOUNCES_RANGE``; GPU only), whether the
     scene's lights cast shadows (``shadows``), and whether to leave the background
     transparent (``alpha``): no black backdrop, the colour premultiplied by
     coverage and alpha the coverage. husk writes that to an EXR as it is,
@@ -81,6 +85,7 @@ def viewport_env(env: dict, pipeline_path: Path, houdini_major: int,
         'TH_PLAYBLAST_CULL': cull,
         'TH_PLAYBLAST_TRANSPARENCY': transparency,
         'TH_PLAYBLAST_AO': '1' if ao else '0',
+        'TH_PLAYBLAST_BOUNCES': str(clamp_bounces(bounces)),
         'TH_PLAYBLAST_SHADOWS': '1' if shadows else '0',
         'TH_PLAYBLAST_MOTION_BLUR': '1' if motion_blur else '0',
         'TH_PLAYBLAST_DOF': '1' if dof else '0',

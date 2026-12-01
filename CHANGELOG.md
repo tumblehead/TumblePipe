@@ -12,6 +12,35 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.142.0 — 2026-12-01
+
+### Features
+- feat(farm): Check comp greys out the comp's Copy to edit, as Check render does (`03851e31`)
+- feat(farm): comp Check toggle; a stepped comp publishes (`717a2726`)
+
+### Fixes
+- fix(tumbleview): a small far rect or disk light keeps its direction in f32 (`80b679d1`)
+
+### Performance
+- perf(tumbleview): a rebuild that changed only the points keeps its topology (TP #133) (`8ef68bc5`)
+- perf(tumbleview): a points-only update writes from kept room, checked first (TP #133) (`8d5dbd86`)
+- perf(tumbleview): shared, indexed vertices on the GPU, points-only updates in place (TP #133) (`bec022cb`)
+- perf(tumbleview): normals of a moving mesh over its kept topology, on every thread (TP #133) (`8a0fe4bf`)
+
+### Documentation
+- docs(farm): Check comp, a stepped comp publishes; v1.142.0 upgrading notes (`0d30acf9`)
+- docs(upgrading): v1.142.0 notes for animated meshes (`bc12262b`)
+
+### Tests
+- test(farm): re-record the Farm Submit grid rows for comp_check (`8c6fd0b1`)
+- test(farm): the comp flag decides published, a stepped comp is the shot's comp (`ae343802`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.141.0 (`d56dd75a`)
+
+### Other Changes
+- bench(tumbleview): time TP #133's animated tori through the C ABI (`732af2f0`)
+
 ## v1.141.0 — 2026-12-01
 
 ### Features

@@ -1773,9 +1773,10 @@ def slap_aov(aov_name: str) -> str:
 
 def slap_frame_token(frame_range) -> str:
     """The frame in a scene comp's File COP file name (#80): ``$F4``, or,
-    for a render on a Step above 1 (a check render), the nearest frame it
-    rendered (``pipe.hold_frames.hold_expression``), so a comp on frames
-    the render lacks holds them as th::import_render does (Soren,
+    for a render on a Step above 1 (published or a check render), the
+    nearest frame it rendered (``pipe.hold_frames.hold_expression``), so
+    a comp on frames the render lacks holds them as th::import_render
+    does (Soren,
     2026-11-23). ``frame_range`` is the render's recorded range (a
     ``FrameRange`` or None, not known)."""
     from tumblepipe.pipe.hold_frames import hold_expression

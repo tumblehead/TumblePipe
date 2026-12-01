@@ -255,7 +255,8 @@ def main(
 def look_env(env: dict, look: dict, fps: int) -> dict:
     """The environment husk renders ``look`` in: for the viewport renderer,
     ``env`` with the delegate registered and told the look's shading,
-    lighting, culling, transparency, occlusion, shadows and blurs
+    lighting, culling, transparency, occlusion and its light bounces (1
+    for a look without them), shadows and blurs
     (``viewport_env``; a retired key such as ``ao_method`` ignored), each
     printed for the job's log; for Karma, ``env`` as it is (its look goes on
     husk's command line, ``xpu_args``)."""
@@ -267,13 +268,15 @@ def look_env(env: dict, look: dict, fps: int) -> dict:
     print(f"Lighting: {look['lighting']}")
     print(f"Culling: {look['cull']}")
     print(f"Transparency: {look['transparency']}")
-    print(f"Ambient occlusion: {'on' if look['ao'] else 'off'}")
+    bounces = playblast_spec.look_bounces(look)
+    print(f"Ambient occlusion: {'on' if look['ao'] else 'off'}"
+          f" ({bounces} light {'bounce' if bounces == 1 else 'bounces'}, GPU only)")
     print(f"Shadows: {'on' if look['shadows'] else 'off'}")
     print('Blur: motion {}, depth of field {}, {} samples'.format(*blur))
     return viewport_env(env, Path(api.PIPELINE_PATH), houdini_major, look['shading'],
                         blur, fps, lighting=look['lighting'], cull=look['cull'],
                         transparency=look['transparency'], ao=look['ao'],
-                        shadows=look['shadows'])
+                        shadows=look['shadows'], bounces=bounces)
 
 
 def _playblast(

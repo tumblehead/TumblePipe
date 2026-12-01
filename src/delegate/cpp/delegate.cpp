@@ -130,6 +130,14 @@ TfToken const _tokShading("th:shading");
 // only. Not a choice (TP #127): th:aoMethod and TH_PLAYBLAST_AO_METHOD,
 // which once picked screen space on the GPU too, are not read.
 TfToken const _tokAo("th:ao");
+// How many times the radiance cascades' light bounces (TP #128), as Karma's
+// diffuse limit (karma:object:diffuselimit, 1 by default): 1 to
+// _maxBounces; unset, TH_PLAYBLAST_BOUNCES, else 1. Each past the first
+// gathers the probes once more on the GPU; the CPU (screen space) and the
+// albedo and occlusion shadings, which have no bounce, ignore it.
+TfToken const _tokBounces("th:bounces");
+int const _defaultBounces = 1;
+int const _maxBounces = 8;
 // The scene lights' shadows; unset, TH_PLAYBLAST_SHADOWS when set (1, true or
 // on is on), else on. A light's shadow:enable and a prim's Karma render
 // visibility (karma:object:rendervisibility without "shadow") leave theirs
@@ -356,6 +364,14 @@ double _SettingNumber(VtValue const& value, char const* env, double fallback)
     else if (value.IsHolding<double>()) v = value.UncheckedGet<double>();
     else if (char const* e = std::getenv(env)) v = std::atof(e);
     return v > 0.0 ? v : fallback;
+}
+
+// th:bounces (else TH_PLAYBLAST_BOUNCES, else 1), a whole number held to 1
+// .. _maxBounces: 0, a negative or no number is the default.
+int _Bounces(VtValue const& value)
+{
+    double const v = _SettingNumber(value, "TH_PLAYBLAST_BOUNCES", _defaultBounces);
+    return std::clamp(static_cast<int>(v), 1, _maxBounces);
 }
 
 // -----------------------------------------------------------------------------
@@ -597,10 +613,10 @@ private:
                 _spare.request = request;
                 if (final) _lastFinalMs.store(ms, std::memory_order_relaxed);
                 if (std::getenv("TH_PLAYBLAST_TIMING")) {
-                    std::fprintf(stderr, "hdThPlayblast: viewport %s %ux%u, %u samples%s%s, %zu meshes: %.0f ms (core %.0f)\n",
+                    std::fprintf(stderr, "hdThPlayblast: viewport %s %ux%u, %u samples%s (%u bounces)%s, %zu meshes: %.0f ms (core %.0f)\n",
                                  final ? "frame" : "draft", _spare.width, _spare.height, frame.samples,
-                                 frame.ao ? " + AO" : "", frame.shadows ? " + shadows" : "", job->views.size(), ms,
-                                 _spare.coreMs);
+                                 frame.ao ? " + AO" : "", frame.ao ? frame.bounces : 0u, frame.shadows ? " + shadows" : "",
+                                 job->views.size(), ms, _spare.coreMs);
                 }
             } else if (status != TH_CANCELLED) {
                 std::fprintf(stderr, "hdThPlayblast: the core failed to render (error %d)\n", status);
@@ -3402,6 +3418,7 @@ struct _PassSettings
     bool cullBack = false;  // th:cull "back": every mesh's back faces culled
     bool opaque = false;    // th:transparency "off": every mesh drawn opaque
     bool ao = true;           // th:ao: the cascades on the GPU, screen space on the CPU
+    int bounces = _defaultBounces;  // th:bounces: the cascades' light bounces, 1.._maxBounces
     bool shadows = true;      // th:shadows
     bool alpha = false;
     _BlurSettings blur;
@@ -3419,8 +3436,8 @@ struct _PassSettings
 
     auto Tie() const
     {
-        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, shadows, alpha, blur.motion, blur.dof, blur.samples, blur.fps,
-                               interactive, screenSized, gpu, linearDepth);
+        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, bounces, shadows, alpha, blur.motion, blur.dof, blur.samples,
+                               blur.fps, interactive, screenSized, gpu, linearDepth);
     }
     bool operator==(_PassSettings const& o) const { return Tie() == o.Tie(); }
 };
@@ -3715,6 +3732,7 @@ private:
         // 0 off, 2 the GPU's probe gather, which the CPU path draws as screen
         // space (th_delegate_core.h). Always the cascades on the GPU (TP #127).
         frame.ao = settings.ao ? 2u : 0u;
+        frame.bounces = static_cast<uint32_t>(settings.bounces);
         frame.shadows = settings.shadows ? 1u : 0u;
         std::array<float, 9> const& toScene = _Rec709ToScene();
         std::copy(toScene.begin(), toScene.end(), frame.rec709_to_scene);
@@ -4046,6 +4064,7 @@ public:
              VtValue(std::string(shadings[_ShadingNumber(_EnvLower("TH_PLAYBLAST_SHADING"))]))},
             {"Headlight Only", _tokLighting, VtValue(_LightingNumber(_EnvLower("TH_PLAYBLAST_LIGHTING")) == 1u)},
             {"Ambient Occlusion", _tokAo, VtValue(_SettingOr(unset, "TH_PLAYBLAST_AO", true))},
+            {"Light Bounces (GPU)", _tokBounces, VtValue(_Bounces(unset))},
             {"Shadows", _tokShadows, VtValue(_SettingOr(unset, "TH_PLAYBLAST_SHADOWS", true))},
             {"See-Through Surfaces", _tokTransparency,
              VtValue(!_TransparencyOff(_EnvLower("TH_PLAYBLAST_TRANSPARENCY")))},
@@ -4242,6 +4261,7 @@ private:
             s.opaque = _TransparencyOff(transparency);
         }
         s.ao = _SettingOr(GetRenderSetting(_tokAo), "TH_PLAYBLAST_AO", true);
+        s.bounces = _Bounces(GetRenderSetting(_tokBounces));
         s.shadows = _SettingOr(GetRenderSetting(_tokShadows), "TH_PLAYBLAST_SHADOWS", true);
         // The occlusion shading is the occlusion alone: never white.
         if (s.shading == 3) s.ao = true;

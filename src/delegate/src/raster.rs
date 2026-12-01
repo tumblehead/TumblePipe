@@ -155,6 +155,11 @@ pub struct MeshKey {
     pub topology: u64,
 }
 
+/// The most light bounces a frame draws ([`Frame::bounces`]): each costs
+/// the GPU one more probe gather, and past a few a room's light has
+/// converged (each adds at most the albedo times the last).
+pub const MAX_BOUNCES: u32 = 8;
+
 #[derive(Clone, Copy)]
 pub struct Frame {
     pub width: usize,
@@ -173,6 +178,12 @@ pub struct Frame {
     /// radiance cascades as azeroth runs them, `post.wgsl` `probes`) in place
     /// of the screen-space one; the CPU path draws the screen-space one.
     pub ao_cascades: bool,
+    /// How many times the probe gather's light bounces (TP #128, Karma's
+    /// diffuse limit): each past the first gathers the light the last one
+    /// brought once more (`post.wgsl` `radiance_bounced`). Held to 1 to
+    /// [`MAX_BOUNCES`]; GPU only, under [`Frame::ao_cascades`] in lit and
+    /// clay shading, which always bounce once.
+    pub bounces: u32,
     /// The scene's lights cast shadows ([`crate::shadow`]).
     pub shadows: bool,
     /// Motion blur and depth of field ([`crate::blur`]); [`Blur::OFF`] for
@@ -1634,6 +1645,7 @@ mod tests {
             shading: Shading::Lit,
             ao: true,
             ao_cascades: false,
+            bounces: 1,
             shadows: false,
             blur: Blur::OFF,
             alpha: false,

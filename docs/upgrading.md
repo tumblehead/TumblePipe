@@ -5,6 +5,72 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.143.0
+
+### The department jump (Alt+D) moved to Radial
+
+TumblePipe no longer builds or binds the Alt+D ring. It is Radial's
+(`tumbleradial.department_jump`), which calls
+`selection_entities.jump_entity`, `entity_active_departments`,
+`workfile_context`, `open_selected_workfile`, `save_without_asking` and
+`set_save_without_asking`, `config.department.list_departments` and
+`asset_browser.types.DEPT_ICONS` (see
+[Radial menus](radial-menus.md#altd-jump-to-a-departments-workfile)).
+Gone from `pipe.houdini.radial`: `SELECTION_MENU_KEY`,
+`SELECTION_MENU_CONTEXTS`, `OPEN_SELECTED_PREFIX`, `SAVE_TOGGLE_ACTION`,
+`department_slot_label`, `department_icon`, `radial_icon_for`,
+`register_open_selected_actions`, `register_save_toggle_action` and
+`_build_selection_menu`; from `pipe.department_jump`: `radial_icon` and
+`ring_departments`. The actions `tumblepipe.open_selected.*` are no
+longer registered, so a custom Radial menu that placed one shows it
+missing; Radial's are `tumbleradial.department_jump.*`. TumblePipe now
+needs Radial 0.22 or newer (`tumbletrove/radial >=0.22`), the first
+Radial with that ring.
+
+### Alt+D in a SOP network follows the selected import node
+
+Over a network editor, `jump_entity()` and `open_selected_workfile()` now
+open the asset that the selected import nodes' **Entity** parm names
+(Import Model / Rig / Asset, Import Rigs, Export Rig, the LOP Import
+Asset / Assets), ahead of the Solaris selection; other nodes with an
+Entity parm are not read. Both read one selection
+(`selection_entities.jump_selection()`), so the ring and the click agree.
+While the ring shows they read the pane Radial recorded at key-down
+(`selection_entities.ring_pane()`, which `pipe.houdini.radial` now uses
+too). A script that called `open_selected_workfile` over a network editor
+with an import node selected now opens that node's asset.
+
+### TumbleView: light can bounce more than once (TP #128)
+
+TumbleView's radiance-cascade light (on the GPU, with Ambient Occlusion
+on, in lit and clay shading) can now bounce more than once, as Karma's
+diffuse limit does. The default is 1, the one bounce it always drew and
+Karma's own default, so nothing changes until you raise it: every scene,
+look and queued job renders as before, pixel for pixel.
+
+- Where to set it: **Light Bounces** on the LOP and SOP `th::playblast`
+  nodes (parm `bounces`), **Light Bounces (GPU)** on the viewer's Display
+  Options Render tab (`th:bounces`, or `TH_PLAYBLAST_BOUNCES`), and
+  **Light bounces** in Farm Submit's playblast (`playblast.bounces` on an
+  entity). It takes 1 to 8; anything outside is held to that range.
+- Each bounce past the first gathers the probes once more within the same
+  frame, so a farm frame matches the viewer and nothing carries over from
+  frame to frame. It costs about 5 to 6 ms more per bounce at 1920 x 1080
+  with 8 samples (an RTX 3070: 23 ms post pass at 1 bounce, 29 at 2, 38 at
+  4, 59 at 8). A CPU render, the farm's by default, has no cascades and
+  ignores it.
+- On a Cornell box at 1K (whole frame / ceiling / short box front), 2
+  bounces give 0.0384 / 0.0270 / 0.0087 against Karma's 0.0425 / 0.0413 /
+  0.0090 at diffuse limit 2, and 4 bounces give 0.0403 / 0.0297 / 0.0096
+  against 0.0458 / 0.0460 / 0.0103. Each bounce adds about three quarters
+  of what Karma's adds. What the camera does not see still sends no light.
+
+For scripts: a farm playblast look may carry `bounces` (an int, 1 to 8).
+It is optional (`OPTIONAL_LOOK_KEYS`): a look without it bounces once.
+`viewport_env` and `tumbleview.Look` take `bounces`. For builds of the
+delegate core: `ThFrame` gains `bounces` (`uint32_t` at offset 884, in what
+was padding, so the struct stays 888 bytes); 0 is read as 1.
+
 ## v1.142.0
 
 ### TumbleView: animated meshes play back about ten times faster

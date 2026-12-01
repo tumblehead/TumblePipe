@@ -186,6 +186,8 @@ struct ThFrame {
                                 // goes through; the identity where they are
                                 // one. Every other colour comes in already
                                 // in it.
+    uint32_t bounces;           // the GPU probe gather's light bounces (th:bounces,
+                                // Karma's diffuse limit): 1..8, 0 as 1, more as 8
 };
 
 // Render `meshes` and `curves` (basis curves and points) into `color`
@@ -244,5 +246,5 @@ static_assert(sizeof(ThTextureTile) == 16 && offsetof(ThTextureTile, texture) ==
 static_assert(sizeof(ThMeshView) == 176 && offsetof(ThMeshView, topology) == 168, "ThMeshView layout");
 static_assert(sizeof(ThCurvesView) == 128 && offsetof(ThCurvesView, no_shadow) == 124, "ThCurvesView layout");
 static_assert(sizeof(ThLight) == 240 && offsetof(ThLight, dome) == 232, "ThLight layout");
-static_assert(sizeof(ThFrame) == 888 && offsetof(ThFrame, rec709_to_scene) == 848, "ThFrame layout");
+static_assert(sizeof(ThFrame) == 888 && offsetof(ThFrame, bounces) == 884, "ThFrame layout");
 

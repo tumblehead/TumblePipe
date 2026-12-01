@@ -13,7 +13,7 @@ The rules:
 - Its frames must be frames the version holds: inside its range, on its
   step and inside its own ranges (a multi-range version's).
 - It renders the full frames: no Preview (whose check frames are a separate
-  partial render), no Step above 1 (a check render is a version of its own)
+  partial render), no Step above 1 (a repair fills every frame of its range)
   and no turntable (an asset's studio render).
 - Every channel's version must cover the same frames, because the review
   chain stacks them.

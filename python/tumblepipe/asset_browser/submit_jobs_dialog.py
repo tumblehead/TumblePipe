@@ -107,6 +107,7 @@ from tumblepipe.pipe.usd.render_settings import PLAYBLAST_LIGHTS
 from tumblepipe.pipe import turntable
 from tumblepipe.util import value_ladder_qt
 from tumblepipe.farm.specs.playblast import (
+    BOUNCES_RANGE,
     PLAYBLAST_CULLS,
     PLAYBLAST_LIGHTINGS,
     PLAYBLAST_RENDERERS,
@@ -2347,6 +2348,20 @@ class _ContextPane(QWidget):
         )
         ao_row = self._row(self._pb_ao, revert=('pb_ao',))
         form.addRow("Occlusion:", ao_row)
+        self._pb_bounces = self._spin('pb_bounces', *BOUNCES_RANGE)
+        self._pb_bounces.setToolTip(
+            "TumbleView only, with Ambient occlusion on. How many times light "
+            "bounces off surfaces onto what is near, as Karma's diffuse "
+            "limit (1 by default). Each bounce past the first lightens "
+            "corners and rooms a little more and costs a little more time. "
+            "A worker rendering on the GPU draws them; one on the CPU, the "
+            "farm's default, draws no bounce."
+        )
+        bounces_row = self._row(self._pb_bounces, revert=('pb_bounces',))
+        form.addRow("Light bounces:", bounces_row)
+        # Only Occlusion on (or per entity, where it may be) bounces light.
+        self._pb_ao.stateChanged.connect(lambda *_a: self._enable_bounces())
+        self._enable_bounces()
         self._pb_shadows = self._check('pb_shadows', "Shadows")
         self._pb_shadows.setToolTip(
             "TumbleView only. The scene's lights cast shadows (the headlight "
@@ -2409,6 +2424,7 @@ class _ContextPane(QWidget):
                     (cull_row, "Culling"),
                     (transparency_row, "Transparency"),
                     (ao_row, "Occlusion"),
+                    (bounces_row, "Light bounces"),
                     (shadows_row, "Shadows"),
                     (blur_row, "Blur"),
                 )),
@@ -2431,6 +2447,13 @@ class _ContextPane(QWidget):
         self._pb_priority = self._spin('pb_priority', 0, 100)
         form.addRow("Priority:", self._row(self._pb_priority, revert=('pb_priority',)))
         return box
+
+    def _enable_bounces(self) -> None:
+        """Light bounces is enabled unless Occlusion is unchecked: off, no
+        cascades are drawn to bounce light; partially checked (each
+        entity's own), some may draw them."""
+        self._pb_bounces.setEnabled(
+            self._pb_ao.checkState() != Qt.CheckState.Unchecked)
 
     def _match_render_frames(self) -> None:
         """Match Render: the Playblast's frames set to the Render section's

@@ -24,6 +24,7 @@ config = {
         'transparency': 'on' | 'off',  # viewport only
         'ao': 'bool',              # viewport only: ambient occlusion
         'shadows': 'bool',         # viewport only: the scene lights' shadows
+        'bounces': 'int',          # viewport only, optional (1), BOUNCES_RANGE
         # 'ao_method': any,        # retired (RETIRED_LOOK_KEYS): accepted, ignored
         'light': 'dome' | 'headlight' | 'scene',   # karma only
         'samples': 'int',          # karma only
@@ -96,10 +97,21 @@ PLAYBLAST_CULLS = ('off', 'back')
 #          (Discord, Martin 2026-11-12).
 PLAYBLAST_TRANSPARENCIES = ('on', 'off')
 
+# How many times the viewport renderer's light bounces (hdThPlayblast's
+# th:bounces, TH_PLAYBLAST_BOUNCES; TP #128): the radiance cascades gather
+# the light surfaces send on that many times over, as Karma's diffuse limit
+# (karma:object:diffuselimit, 1 by default). 1, the default, is the one
+# bounce TumbleView always drew; each more lightens corners and rooms a
+# little more and costs the GPU one more probe gather. GPU only, with 'ao'
+# on, in lit and clay shading: a CPU render (the farm's) has no cascades.
+# Not 0: with 'ao' on the cascades always bounce once ('ao' off: none).
+BOUNCES_RANGE = (1, 8)
+DEFAULT_BOUNCES = 1
+
 # The look keys a valid look may lack, each meaning its DEFAULT_LOOK value:
 # a key added after looks were stored (on entities, in settings and in
-# submitted jobs) without one. Every other key is required. None now.
-OPTIONAL_LOOK_KEYS: frozenset = frozenset()
+# submitted jobs) without one. Every other key is required.
+OPTIONAL_LOOK_KEYS = frozenset({'bounces'})
 
 # Look keys that no longer mean anything: a look carrying one (with any
 # value) is still valid, as older looks, settings and queued jobs do, and the
@@ -116,6 +128,7 @@ RETIRED_LOOK_KEYS = frozenset({'ao_method'})
 DEFAULT_LOOK = {
     'renderer': 'viewport', 'shading': 'lit', 'lighting': 'scene', 'cull': 'off',
     'transparency': 'on', 'ao': True, 'shadows': True,
+    'bounces': DEFAULT_BOUNCES,
     'light': 'dome', 'samples': 32, 'materials': False,
     'motion_blur': False, 'dof': True, 'blur_samples': 16,
 }
@@ -143,11 +156,27 @@ def collapse_light(look: dict) -> str:
     return 'scene' if look.get('renderer') == 'viewport' else look['light']
 
 
+def look_bounces(look: dict) -> int:
+    """``look``'s light bounces (``BOUNCES_RANGE``), 1 for a look from
+    before it had them."""
+    return look.get('bounces', DEFAULT_BOUNCES)
+
+
+def clamp_bounces(value) -> int:
+    """``value`` as light bounces, held to ``BOUNCES_RANGE``: what the
+    delegate draws for it (anything not a whole number is the default)."""
+    low, high = BOUNCES_RANGE
+    if not is_int(value):
+        return DEFAULT_BOUNCES
+    return max(low, min(high, int(value)))
+
+
 def valid_look(look) -> bool:
     """A playblast look: its renderer, the viewport's shading, lighting,
-    culling, transparency, ambient occlusion, shadows and blurs, how Karma
-    lights it, its samples, clay or materials. A retired key
-    (``RETIRED_LOOK_KEYS``) is accepted with any value and ignored."""
+    culling, transparency, ambient occlusion and its light bounces
+    (optional: none is 1), shadows and blurs, how Karma lights it, its
+    samples, clay or materials. A retired key (``RETIRED_LOOK_KEYS``) is
+    accepted with any value and ignored."""
     if not isinstance(look, dict): return False
     if look.get('renderer') not in PLAYBLAST_RENDERERS: return False
     if look.get('shading') not in PLAYBLAST_SHADINGS: return False
@@ -161,6 +190,9 @@ def valid_look(look) -> bool:
     if not check_bool(look, 'materials'): return False
     for key in ('ao', 'shadows', 'motion_blur', 'dof'):
         if not check_bool(look, key): return False
+    bounces = look_bounces(look)
+    if not is_int(bounces): return False
+    if not BOUNCES_RANGE[0] <= bounces <= BOUNCES_RANGE[1]: return False
     if not check_int(look, 'blur_samples'): return False
     low, high = BLUR_SAMPLES_RANGE
     return low <= look['blur_samples'] <= high

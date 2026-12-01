@@ -1,20 +1,18 @@
-"""The department jump (Alt+D): which asset it opens, what happens to the
-open scene's unsaved work first, and the icons its slices show.
+"""The department jump (Alt+D): which asset it opens, and what happens to
+the open scene's unsaved work first.
 
 Discord, Remy 2026-11-20: the jump radial should show the Asset Browser's
 department icons, open on the same key everywhere in an asset department
 (not only over a Solaris viewport with a stamped prim selected), and
 optionally save without asking.
 
-Everything here is pure: the Houdini side
-(``pipe.houdini.selection_entities``, ``pipe.houdini.radial``) reads the
-selection, the open workfile and the prefs, and asks these functions what
-to do.
+The ring itself is Radial's (``tumbleradial.department_jump``); it calls
+``pipe.houdini.selection_entities``, which reads the selection, the open
+workfile and the prefs, and asks these pure functions what to do.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Callable, Iterable
 
 #: What happens to the open scene before the jump loads another workfile.
@@ -38,7 +36,9 @@ def is_asset(uri) -> bool:
 def jump_target(selected: Iterable, workfile):
     """The entity the jump opens a department of, or None.
 
-    *selected* are the distinct entities of the LOP selection, *workfile*
+    *selected* are the distinct entities of the selection (the nodes
+    selected in the network editor under the cursor, else the LOP
+    prims), *workfile*
     the entity of the open workfile (None when it is no pipeline workfile).
 
     A selection of one entity names it; a selection of several names none
@@ -76,31 +76,6 @@ def jump_note(label: str) -> str:
     return f"{AUTOSAVE_NOTE} before opening {label}" if label else AUTOSAVE_NOTE
 
 
-def radial_icon(spec: str, resolve: Callable[[str], "Path | None"]) -> str:
-    """The Radial icon id for an Asset Browser icon *spec*.
-
-    *spec* is what the Asset Browser's department table holds: a Lucide
-    name (``shapes``) or the absolute path of an SVG this package ships
-    (``package_icon``). *resolve* finds a name's SVG among the icons
-    TumbleTrove bundles, None when it has none.
-
-    Radial looks a ``lucide:<name>`` id up as ``<pool>/<name>.svg``, so an
-    absolute path without its ``.svg`` names that file wherever the pools
-    are, and it is tinted like any Lucide icon. A name nothing bundles is
-    left as a plain Lucide name for Radial to find (or fetch) itself.
-    """
-    spec = str(spec or "").strip()
-    if not spec:
-        return ""
-    path = Path(spec)
-    if path.suffix.lower() == ".svg" and path.is_absolute():
-        return "lucide:" + path.with_suffix("").as_posix()
-    found = resolve(spec)
-    if found is not None:
-        return "lucide:" + Path(found).with_suffix("").as_posix()
-    return "lucide:" + spec
-
-
 def active_departments(
     departments: Iterable[str],
     has_work: Callable[[str], bool],
@@ -124,12 +99,3 @@ def active_departments(
     ]
 
 
-def ring_departments(pool: Iterable[str], active: Iterable[str], slots: int) -> list[str]:
-    """The departments the jump's ring shows, in pool order, at most
-    *slots*: the active ones, or the whole pool (greyed by the ring) when
-    the jump has no entity or its entity has no work yet, so the ring
-    still says what it is for."""
-    pool = list(pool)
-    wanted = set(active)
-    shown = [name for name in pool if name in wanted]
-    return (shown or pool)[:max(slots, 0)]
