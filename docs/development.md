@@ -1494,7 +1494,26 @@ The tests:
   published version opens read-only. `editing.rs` is its document (every
   change a `th_edit` op through its history, one user action one step) and
   the pure helpers; `tracks.rs` draws the rows and turns drags into ops
-  (move, trim, Alt for slip and roll, the top band for fades);
+  (move, trim, Alt on the body for a copy and on an edge for a roll,
+  Ctrl+Alt for a slip, the top band for fades). A body drag is planned by
+  `th_edit::drag::plan` on a stand-in of the rows (`Tracks::stand_in`, an
+  `Edit` whose clips are named by row and index) and sent on release as a
+  `th_edit::drag::Landed`, which the editor turns into ops on the real
+  edit (`Landed::ops`, one undo step). While the pointer holds a clip,
+  `Tracks::live` applies the drag's ops to the stand-in
+  (`th_edit::drag::preview`) and the rows are painted from the result, so
+  what is shown is what letting go does (TP #130; up to 1.139.0 only the
+  held clip's outline was drawn, while the editor widened a move to the
+  whole selection on release, so a multi-clip drag previewed one clip).
+  Esc while dragging drops the grab. Ctrl+C / Ctrl+V reach the tracks
+  only while they have the focus (`Pointer::focused`) and go to
+  `th_edit::clipboard` (`copy`, `paste_ops`: the copies land as a dragged
+  selection does, never over a clip). Proptests: in `th_edit` the
+  preview of any body drag is clip for clip its drop, a move shifts only
+  its clips and a copy keeps every original, and a paste undone is the
+  edit as it was; through the pointer in `editor/wiring_tests/drag_live.rs`
+  the rows shown mid-drag are the rows after the release, for every kind
+  of drag;
   `tracks/reach.rs` holds a dragged edge, slip or roll to what the clip's
   source has (`Resolved::available`, the `Sources` answer the document
   judges ops by, read when the source resolves) and to a clip of one frame,
@@ -1529,11 +1548,13 @@ The tests:
   `Message::At(frame, ..)`, which parks the playhead first (proptests:
   nothing that changes the cut on a read-only edit, every "here" row at
   the frame clicked, tracks added on top and only empty ones removed, no
-  two rows alike). There is no Paste row: Cinedex has no clipboard.
+  two rows alike). There is no Paste row (Ctrl+V on the tracks pastes).
   The timeline's gestures are each decided in a small pure module with
   proptests against an oracle of its own, and driven through real pointer
   events in `editor/wiring_tests.rs` (and its `picks.rs` and `view.rs`):
-  `tracks/landing.rs` is where a moved clip lands (`land`: snap its start
+  `th_edit::landing` (moved from `tracks/landing.rs`, with
+  `th_edit::reorder`, so `th_edit::drag` can use them) is where a moved
+  clip lands (`land`: snap its start
   or end to the nearest of the cut's start, the playhead, the markers and
   the edges of the clips that stay, within `SNAP_PIXELS`; then, if the
   place is taken, the nearest free place butted against a clip; never
@@ -3423,13 +3444,18 @@ interval split, which azeroth found loses thin occluders.
   behind its silhouette, and anything off screen) and what lies past 6
   units: lighter occlusion and a weaker bounce than Karma's in a closed
   room.
-- **Switch:** `th:aoMethod` (`"screen"` or `"cascades"`, or the Render
-  tab's toggle, on for cascades) / `TH_PLAYBLAST_AO_METHOD`; the shim sends
+- **No switch (TP #127, v1.140.0):** with `th:ao` on the shim always sends
   `ThFrame::ao` = 2 (0 none, 1 screen-space, others as 1, so callers from
-  before draw as before), `Frame::ao_cascades`. The CPU path has no probe
-  gather and draws screen-space occlusion whatever is asked. Artists set it
-  as **Occlusion method** in the farm dialog's playblast (the look's
-  optional `ao_method`) and **Occlusion Method** on the th::playblast nodes.
+  before draw as before), `Frame::ao_cascades`, so the GPU always draws the
+  probe gather. The CPU path has no probe gather and draws screen-space
+  occlusion: husk and the farm's CPU workers, and the reference the GPU
+  parity tests compare against, which is why the core keeps the
+  screen-space code and the word's values 1 and 2. `th:aoMethod` /
+  `TH_PLAYBLAST_AO_METHOD` (and the Render tab's toggle) picked screen
+  space on the GPU until v1.139.0 and are not read any more; the farm
+  look's `ao_method` is a retired key (`RETIRED_LOOK_KEYS`), accepted with
+  any value and ignored, and the th::playblast nodes keep their
+  **Occlusion Method** parm hidden for older scenes.
 - **A probe's own pixel never occludes it.** A step that lands back in it
   unprojected a rounding error off the probe, in a direction of its own,
   which passed the tangent-plane test about half the time: horizontal rows
@@ -3455,7 +3481,9 @@ interval split, which azeroth found loses thin occluders.
   times the frame's brightest light), `only_lit_and_clay_shading_bounce`;
   `ffi.rs`
   `the_occlusion_word_is_read_as_the_header_says`; `.ci/smoke_delegate.py`
-  `_check_ao_method` through husk.
+  `_check_ao_method` through husk (no `th:aoMethod` on the Render tab;
+  neither it nor `TH_PLAYBLAST_AO_METHOD` moves a pixel; the GPU's
+  occlusion apart from the CPU's).
 
 ### hdThPlayblast: see-through surfaces
 

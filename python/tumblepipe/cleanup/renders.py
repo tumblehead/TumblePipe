@@ -68,6 +68,9 @@ class Reason:
     KEEP_MARKED = f'marked to keep ({KEEP_FILE})'
     KEEP_CHECK = 'a check render newer than {days:g} days'
     KEEP_CHECK_MOVIE = "a check render's review movie: its render is kept"
+    KEEP_UNREADABLE = "its context.json can't be read just now: kept as it is"
+    KEEP_UNREADABLE_SHOT = "a context.json of this shot can't be read just now: kept as it is"
+    KEEP_UNREADABLE_MOVIE = "its render's context.json can't be read just now: kept as it is"
 
 
 @dataclass
@@ -79,6 +82,8 @@ class Unit:
     published: bool = True
     has_context: bool = False
     marked: bool = False
+    #: its context.json is there but unreadable: kept, never pruned as a check render
+    unreadable: bool = False
     #: .exr files per folder inside it ('' for those directly in it)
     frames: dict[str, int] = field(default_factory=lambda: defaultdict(int))
 
@@ -126,6 +131,7 @@ def list_units(inventory) -> tuple[dict[str, Unit], list]:
             unit = units[item.unit] = Unit(item.unit, item.version)
         unit.size += item.size
         unit.published = unit.published and item.published
+        unit.unreadable = unit.unreadable or item.unreadable
         rest = parts[len(item.unit.split('/')):]
         if rest == ['context.json']:
             unit.has_context = True
@@ -399,6 +405,8 @@ def decide(roots, units: dict[str, Unit], settings: Settings, by_workfile: set[s
         for unit in group:
             if unit.marked:
                 verdict = (False, Reason.KEEP_MARKED)
+            elif unit.unreadable:
+                verdict = (False, Reason.KEEP_UNREADABLE)
             elif unit.rel in by_workfile:
                 verdict = (False, Reason.KEEP_WORKFILE)
             elif unit.rel in by_edit:
@@ -416,6 +424,13 @@ def decide(roots, units: dict[str, Unit], settings: Settings, by_workfile: set[s
             else:
                 verdict = (True, Reason.PRUNE_OLD.format(keep=keep))
             verdicts[unit.rel] = verdict
+
+    # An unreadable context.json may be a composite's record of what it read,
+    # so nothing of its shot goes while one is: that is not knowable.
+    unknown = {unit.parts[:-3] for unit in units.values() if unit.unreadable}
+    for unit in units.values():
+        if unit.parts[:-3] in unknown and verdicts[unit.rel][0]:
+            verdicts[unit.rel] = (False, Reason.KEEP_UNREADABLE_SHOT)
 
     # What the kept composite versions read stays, and what those read.
     todo = [rel for rel, (prune, _reason) in verdicts.items() if not prune]
@@ -490,9 +505,12 @@ def plan(roots, inventory, settings: Settings, *, workfiles: hip.Workfiles) -> C
             continue
         of = _movie_units(item, units)
         goes = bool(of) and all(verdicts[rel][0] for rel in of)
+        unreadable = any(units[rel].unreadable for rel in of)
         out.entries.append(Entry(
             render_root.path.joinpath(*item.rel.split('/')), item.rel, '/'.join(item.rel.split('/')[1:4]),
-            item.size, goes, Reason.PRUNE_CHECK_MOVIE if goes else Reason.KEEP_CHECK_MOVIE,
+            item.size, goes,
+            Reason.PRUNE_CHECK_MOVIE if goes
+            else Reason.KEEP_UNREADABLE_MOVIE if unreadable else Reason.KEEP_CHECK_MOVIE,
         ))
     out.errors.extend(error for error in inventory.errors if str(render_root.path) in error)
     return out

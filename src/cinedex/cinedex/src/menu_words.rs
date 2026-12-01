@@ -233,6 +233,138 @@ impl<M: 'static> From<Roomy<M>> for Element<M> {
     }
 }
 
+/// Where a tapped Alt stands (Windows' way to a menu: Alt pressed and let
+/// go alone, then a title's underlined letter, no key held).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AltTap {
+    /// Nothing under way.
+    #[default]
+    Idle,
+    /// Alt is down, alone, and no key was pressed with it yet.
+    Down,
+    /// Alt was tapped: the next letter, pressed alone, opens its menu.
+    Armed,
+}
+
+/// What a tapped Alt does with one event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TapAct {
+    /// Not the tap's: the event goes on as it came.
+    Pass,
+    /// Open the menu of this letter, as Alt held with it does.
+    Open(char),
+    /// Escape after a tap: the tap is called off, and Escape is taken.
+    Swallow,
+}
+
+/// `state` after `event`, and what to do with the event. Alt down alone
+/// starts a tap and letting it go with no key pressed meanwhile arms it;
+/// an armed tap opens the menu of the next letter pressed alone. Any other
+/// key, another modifier, a second tap or a press of the pointer calls it
+/// off. Alt held with a letter is the bar's own and is left to it. The Alt
+/// key's own presses (Primer has no name for it: `Unidentified`, and it
+/// repeats while held) and key releases change nothing.
+pub(crate) fn alt_tap(state: AltTap, event: &Event) -> (AltTap, TapAct) {
+    use primer::widget::custom::keyboard;
+    let alt_only = Modifiers { alt: true, ..Modifiers::NONE };
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(held)) => {
+            let next = match state {
+                AltTap::Idle if *held == alt_only => AltTap::Down,
+                // A second tap puts the bar away again, as on Windows.
+                AltTap::Armed if *held == alt_only => AltTap::Idle,
+                AltTap::Down | AltTap::Armed if *held == Modifiers::NONE => AltTap::Armed,
+                _ => AltTap::Idle,
+            };
+            (next, TapAct::Pass)
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Unidentified, .. } | keyboard::Event::KeyReleased { .. }) => {
+            (state, TapAct::Pass)
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers }) => match (state, key) {
+            (AltTap::Armed, Key::Character(c)) if *modifiers == Modifiers::NONE && c.is_alphanumeric() => (AltTap::Idle, TapAct::Open(*c)),
+            (AltTap::Armed, Key::Named(Named::Escape)) => (AltTap::Idle, TapAct::Swallow),
+            _ => (AltTap::Idle, TapAct::Pass),
+        },
+        Event::Mouse(mouse::Event::ButtonPressed(_)) => (AltTap::Idle, TapAct::Pass),
+        _ => (state, TapAct::Pass),
+    }
+}
+
+/// A menu bar that also opens from a tapped Alt ([`alt_tap`]): Primer's
+/// bar opens a menu from Alt held with a title's letter only, and a person
+/// used to Windows taps Alt, lets go, then presses the letter (Remy,
+/// 2026-12-01: "Alt+F does nothing"). The tap's state is kept under `id`.
+pub(crate) struct Tapped<M> {
+    id: Id,
+    bar: Element<M>,
+}
+
+/// `bar`, opening from a tapped Alt too, its tap kept under `id`.
+pub(crate) fn tapped<M: 'static>(id: Id, bar: impl Into<Element<M>>) -> Tapped<M> {
+    Tapped { id, bar: bar.into() }
+}
+
+impl<M: 'static> Widget<M> for Tapped<M> {
+    fn sizing(&self) -> Sizing {
+        self.bar.sizing()
+    }
+
+    fn layout(&self, limits: &Limits, ctx: LayoutCtx<'_>) -> Node {
+        self.bar.layout(limits, ctx)
+    }
+
+    fn draw(&self, layout: Layout<'_>, ctx: Ctx<'_>) -> RenderNode {
+        // Kept past the store's prune: a state no draw reads is dropped.
+        ctx.store.touch(&self.id);
+        self.bar.draw(layout, ctx)
+    }
+
+    fn on_event(&mut self, event: &Event, layout: Layout<'_>, shell: &mut Shell<'_, M>) -> Status {
+        use primer::widget::custom::keyboard;
+        let state = shell.store_mut().state_mut::<AltTap>(&self.id);
+        let (next, act) = alt_tap(*state, event);
+        *state = next;
+        match act {
+            TapAct::Pass => self.bar.on_event(event, layout, shell),
+            TapAct::Swallow => Status::Captured,
+            TapAct::Open(letter) => {
+                let held = Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(letter),
+                    modifiers: Modifiers { alt: true, ..Modifiers::NONE },
+                });
+                match self.bar.on_event(&held, layout, shell) {
+                    Status::Captured => Status::Captured,
+                    // No title has that letter: it is the window's key.
+                    Status::Ignored => self.bar.on_event(event, layout, shell),
+                }
+            }
+        }
+    }
+
+    fn mouse_interaction(&self, layout: Layout<'_>, ctx: Ctx<'_>) -> mouse::Interaction {
+        self.bar.mouse_interaction(layout, ctx)
+    }
+
+    fn hover(&self, layout: Layout<'_>, ctx: LayoutCtx<'_>, regions: &mut mouse::HoverRegions) {
+        self.bar.hover(layout, ctx, regions);
+    }
+
+    fn overlay(&self, layout: Layout<'_>, ctx: Ctx<'_>) -> Option<Overlay<M>> {
+        self.bar.overlay(layout, ctx)
+    }
+
+    fn semantics(&self, layout: Layout<'_>, ctx: Ctx<'_>) -> Semantics {
+        self.bar.semantics(layout, ctx)
+    }
+}
+
+impl<M: 'static> From<Tapped<M>> for Element<M> {
+    fn from(tapped: Tapped<M>) -> Self {
+        Element::new(tapped)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use primer::core::geometry::Vector;
@@ -725,5 +857,122 @@ pub(crate) mod tests {
     #[test]
     fn the_menus_are_in_the_window_but_on_macos() {
         assert_eq!(in_window(), !cfg!(target_os = "macos"));
+    }
+
+    mod tapped_alt {
+        use primer::widget::custom::keyboard;
+
+        use super::*;
+
+        const ALT: Modifiers = Modifiers { alt: true, ..Modifiers::NONE };
+
+        fn held(modifiers: Modifiers) -> Event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers))
+        }
+
+        fn press(key: Key, modifiers: Modifiers) -> Event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers })
+        }
+
+        /// What a held Alt leaves the tap alone for: its own repeating
+        /// press, and any key let go.
+        fn quiet() -> impl Strategy<Value = Event> {
+            prop_oneof![
+                Just(press(Key::Unidentified, ALT)),
+                proptest::char::range('a', 'z')
+                    .prop_map(|c| Event::Keyboard(keyboard::Event::KeyReleased { key: Key::Character(c), modifiers: ALT })),
+                Just(Event::Mouse(mouse::Event::CursorMoved { position: Point::new(3.0, 4.0) })),
+            ]
+        }
+
+        /// What calls a tap off: another key, another modifier, a click.
+        fn interrupting() -> impl Strategy<Value = Event> {
+            let others = [
+                Modifiers { shift: true, ..Modifiers::NONE },
+                Modifiers { control: true, ..Modifiers::NONE },
+                Modifiers { shift: true, ..ALT },
+                Modifiers { control: true, ..ALT },
+            ];
+            prop_oneof![
+                proptest::sample::select(others.to_vec()).prop_map(held),
+                proptest::char::range('a', 'z').prop_map(|c| press(Key::Character(c), ALT)),
+                Just(press(Key::Named(Named::Tab), Modifiers::NONE)),
+                Just(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))),
+            ]
+        }
+
+        fn run(events: &[Event]) -> (AltTap, Vec<TapAct>) {
+            let mut state = AltTap::Idle;
+            let mut acts = Vec::new();
+            for event in events {
+                let (next, act) = alt_tap(state, event);
+                state = next;
+                acts.push(act);
+            }
+            (state, acts)
+        }
+
+        proptest! {
+            /// Alt pressed and let go alone, then a letter alone, opens
+            /// that letter's menu, whatever quiet events come between
+            /// (the Alt key's own repeats, keys let go, the pointer
+            /// moving), and nothing before the letter is taken from the
+            /// window.
+            #[test]
+            fn a_tap_then_a_letter_opens_its_menu(
+                letter in proptest::char::range('a', 'z'),
+                upper in any::<bool>(),
+                gaps in proptest::collection::vec(proptest::collection::vec(quiet(), 0..3), 3),
+            ) {
+                let letter = if upper { letter.to_ascii_uppercase() } else { letter };
+                let mut events = gaps[0].clone();
+                events.push(held(ALT));
+                events.extend(gaps[1].clone());
+                events.push(held(Modifiers::NONE));
+                events.extend(gaps[2].clone());
+                events.push(press(Key::Character(letter), Modifiers::NONE));
+                let (state, acts) = run(&events);
+                prop_assert_eq!(state, AltTap::Idle);
+                let (last, before) = acts.split_last().unwrap();
+                prop_assert_eq!(*last, TapAct::Open(letter));
+                prop_assert!(before.iter().all(|a| *a == TapAct::Pass));
+                // The next letter is the window's again.
+                prop_assert_eq!(alt_tap(state, &press(Key::Character(letter), Modifiers::NONE)).1, TapAct::Pass);
+            }
+
+            /// Anything else pressed while Alt is down or after it is let
+            /// go calls the tap off: the letter after is the window's.
+            #[test]
+            fn an_interrupted_tap_opens_nothing(
+                letter in proptest::char::range('a', 'z'),
+                stop in interrupting(),
+                after_release in any::<bool>(),
+            ) {
+                let mut events = vec![held(ALT)];
+                if after_release {
+                    events.push(held(Modifiers::NONE));
+                    events.push(stop);
+                } else {
+                    events.push(stop);
+                    events.push(held(Modifiers::NONE));
+                }
+                events.push(press(Key::Character(letter), Modifiers::NONE));
+                let (_, acts) = run(&events);
+                prop_assert!(acts.iter().all(|a| *a == TapAct::Pass), "{:?}", acts);
+            }
+
+            /// Alt held with a letter is the bar's own: the tap never
+            /// opens a menu for it, nor for the letter after, and a second
+            /// tap puts an armed tap away. Escape after a tap is taken.
+            #[test]
+            fn a_chord_or_a_second_tap_opens_nothing(letter in proptest::char::range('a', 'z')) {
+                let chord = run(&[held(ALT), press(Key::Character(letter), ALT), held(Modifiers::NONE), press(Key::Character(letter), Modifiers::NONE)]);
+                prop_assert!(chord.1.iter().all(|a| *a == TapAct::Pass), "{:?}", chord.1);
+                let twice = run(&[held(ALT), held(Modifiers::NONE), held(ALT), held(Modifiers::NONE), press(Key::Character(letter), Modifiers::NONE)]);
+                prop_assert!(twice.1.iter().all(|a| *a == TapAct::Pass), "{:?}", twice.1);
+                let escape = run(&[held(ALT), held(Modifiers::NONE), press(Key::Named(Named::Escape), Modifiers::NONE)]);
+                prop_assert_eq!(escape, (AltTap::Idle, vec![TapAct::Pass, TapAct::Pass, TapAct::Swallow]));
+            }
+        }
     }
 }

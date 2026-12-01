@@ -893,7 +893,9 @@ impl FramesView {
             on_select: |_, _, position| Message::Seek(position),
             on_drag: || Message::Ignore,
             on_op: |_| Message::Ignore,
-            on_ops: |_| Message::Ignore,
+            on_drop: |_| Message::Ignore,
+            on_copy: || Message::Ignore,
+            on_paste: || Message::Ignore,
             on_menu: |_, _| Message::Ignore,
             on_row_height: |_, _| Message::Ignore,
             on_solo: |_| Message::Ignore,
@@ -990,7 +992,7 @@ fn menus_of(
 /// `menus` as a bar drawn in the window, its words given room.
 fn menu_row_of(menus: Vec<(&'static str, Vec<Option<Line<Message>>>)>) -> Element<Message> {
     let menus = menus.into_iter().map(|(title, lines)| (title.to_owned(), menu_words::rows(lines))).collect();
-    Roomy::words(menu_words::bar(Id::new("frames menus"), menus).0).into()
+    Roomy::words(menu_words::tapped(Id::new("frames menus tap"), menu_words::bar(Id::new("frames menus"), menus).0)).into()
 }
 
 impl Application for FramesView {

@@ -191,33 +191,12 @@ def main() -> int:
         check(f"Occlusion seeded {value} reads back {value}", ao.value() is value,
               repr(ao.value()))
 
-    # 6b2. Occlusion method (TP #109 phase 2): a TumbleView-only menu for
-    # the look's ao_method, Screen space by default, enabled only while
-    # Occlusion is not off
-    from tumblepipe.farm.specs.playblast import PLAYBLAST_AO_METHODS
-    method = pane._fields['pb_ao_method']
-    widget = method.widget
-    offered = [widget.itemData(i) for i in range(widget.count())
-               if widget.itemText(i) != sjd.PER_ENTITY_TEXT]
-    check(f"Occlusion method offers {list(PLAYBLAST_AO_METHODS)}",
-          offered == list(PLAYBLAST_AO_METHODS),
-          str([widget.itemText(i) for i in range(widget.count())]))
-    renderer.seed('viewport')
-    pane._scope_playblast_look()
-    texts = [text for _label, _row, text in pane._pb_rows['viewport']]
-    check("Occlusion method is a TumbleView row", 'Occlusion method' in texts, str(texts))
-    karma_texts = [text for _label, _row, text in pane._pb_rows.get('karma', [])]
-    check("Occlusion method is not a Karma row", 'Occlusion method' not in karma_texts,
-          str(karma_texts))
-    for value in PLAYBLAST_AO_METHODS:
-        method.seed(value)
-        check(f"Occlusion method seeded {value} reads back {value}",
-              method.value() == value, repr(method.value()))
-    for value, shown, enabled in ((True, 'on', True), (False, 'off', False),
-                                  (resolve.MIXED, 'per entity', True)):
-        ao.seed(value)
-        check(f"Occlusion method enabled is {enabled} with Occlusion {shown}",
-              widget.isEnabled() is enabled, repr(widget.isEnabled()))
+    # 6b2. No Occlusion method (TP #127): the GPU always draws radiance
+    # cascades, the CPU screen space, so the dialog offers no choice
+    check("no Occlusion method field", 'pb_ao_method' not in pane._fields,
+          str(sorted(pane._fields)))
+    every_text = [text for rows in pane._pb_rows.values() for _label, _row, text in rows]
+    check("no Occlusion method row", 'Occlusion method' not in every_text, str(every_text))
 
     # 6c. Shadows (2026-11-27): a TumbleView-only checkbox for the look's
     # shadows, on by default

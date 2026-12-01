@@ -14,7 +14,8 @@
 //!
 //! `--edit` opens the edit's newest working version (offering an autosave
 //! newer than it back), or with `@vNNNN` that published version, read-only;
-//! `--shots` an untitled edit of those shots end to end; neither, an
+//! `--shots` an untitled edit of those shots end to end; neither, the
+//! edit of the project opened or saved last (`recent_edits`), else an
 //! untitled edit of every shot of the project (as is an edit never saved);
 //! `--render`, no window: the published version's frames, mix
 //! and `render.json` written into `--out` for the farm (see `render`);

@@ -49,7 +49,7 @@ fn bar(state: &State) -> Hugged {
 fn bar_of(headings: Vec<Heading>) -> Hugged {
     let menus = headings.into_iter().map(|heading| (heading.label.to_owned(), menu_words::rows(lines(heading.entries)))).collect();
     let (bar, titles) = menu_words::bar(Id::new("menu row"), menus);
-    Hugged { bar: Roomy::words(bar).into(), titles }
+    Hugged { bar: Roomy::words(menu_words::tapped(Id::new("menu row tap"), bar)).into(), titles }
 }
 
 impl Editor {

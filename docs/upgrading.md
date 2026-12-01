@@ -5,6 +5,106 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.140.0
+
+### TumbleView: the GPU always draws radiance-cascade occlusion
+
+Where TumbleView's ambient occlusion comes from is no longer a choice.
+With occlusion on, everything TumbleView draws on the GPU (Houdini's
+viewer, the SOP th::playblast's Live playblast, a farm worker with
+`TH_PLAYBLAST_GPU=1`) uses the radiance-cascade probe gather: corners and
+the floor under furniture darken broadly, and lit surfaces bounce their
+colour onto what is near (a red wall tints the floor beside it), as in
+Karma. Renders on the CPU (the farm's by default, and the LOP
+th::playblast's own husk render) draw screen-space occlusion, as they did
+before, since the cascades exist only on the GPU.
+
+What goes away:
+
+- the **Occlusion method** row in Farm Submit's playblast;
+- the **Occlusion Method** menu on the LOP and SOP th::playblast nodes
+  (parm `ao_method`, now hidden);
+- the **Radiance Cascades Occlusion (GPU)** toggle on the viewer's Render
+  tab (`th:aoMethod`), and the `TH_PLAYBLAST_AO_METHOD` variable.
+
+Nothing needs migrating. Older scenes keep their hidden `ao_method` parm
+and load as before; saved looks, entity settings (`playblast.ao_method`)
+and queued jobs that carry `ao_method` are still accepted, and the value
+is ignored. A stage that still authors `th:aoMethod`, or an environment
+that sets `TH_PLAYBLAST_AO_METHOD`, draws the same picture as one that
+does not. A GPU playblast or viewer that used screen space before now
+shows the cascades' broader occlusion and bounce.
+
+For scripts: `specs.playblast.PLAYBLAST_AO_METHODS`, `DEFAULT_AO_METHOD`
+and `look_ao_method` are gone, and `ao_method` is no longer in
+`DEFAULT_LOOK`; it is listed in the new `RETIRED_LOOK_KEYS`.
+`apps.viewport_renderer.viewport_env` and
+`pipe.houdini.tumbleview.Look` no longer take `ao_method`. The delegate
+core's C ABI is unchanged: the shim sends `ThFrame::ao` = 2 whenever
+occlusion is on, which the CPU path draws as screen space.
+
+### Cinedex: Ctrl+S saves without asking; Alt+drag copies, Ctrl+Alt+drag slips
+
+**Ctrl+S** and **File > Save** no longer open the note dialog: they write
+the edit's next working version straight away, with an empty note. Saved
+versions are never written over, so a save is still a new version. The
+note dialog is **File > Save Version…**, whose title names the version it
+writes (before, the Save dialog named the open version, one lower than the
+one it wrote). **Save As** lists the project's edits, and a name that
+matches one saves the cut into it as its next version.
+
+On the Cut timeline, **Alt+drag** on a clip's body now drags a copy and
+leaves the clip in place. Slipping a clip's source moved from Alt+drag to
+**Ctrl+Alt+drag** (Cmd+Option on macOS). Alt on a clip's edge still rolls.
+**Ctrl+C** / **Ctrl+V** copy the selected clips and paste them at the
+playhead while the tracks have the keyboard focus.
+
+Started with no edit or shots named, Cinedex opens the edit opened or
+saved last (from `recent_edits.json`, now also written on save) instead of
+an untitled edit of every shot. The Desktop launcher still opens the
+master edit first.
+
+For scripts: `th_pipe::edit_files` gains `next_version_after`, a typed
+name lookup and deleting an edit; the drag landing and reorder code moved
+from the cinedex crate to `th_edit` (`th_edit::drag`, `th_edit::clipboard`).
+
+### Asset Browser: one Thumbnail submenu
+
+On asset and shot cards, **Select Thumbnail…**, **Capture Thumbnail** and
+TumbleTrove's **Refresh Thumbnail** are now one **Thumbnail** submenu:
+**Capture Viewport**, **Capture Region**, **Select File…** and
+**Refresh**. Capture Region is new: drag a box on any screen (square by
+default, any shape with Shift; Esc cancels) and that area becomes the
+thumbnail.
+
+For scripts: `PipelineCatalog.can_refresh_thumbnail` returns False for
+asset, shot and Multi/Root cards, since the pipeline's own Refresh entry
+replaces TumbleTrove's there. `ThumbnailManager` gains `capture_region`,
+`save_region` and `refresh`.
+
+### Renders: an unreadable context.json is never the shot's render
+
+A render version whose `context.json` cannot be read (a half-written one,
+for example from a farm job that stopped mid-write) is no longer picked as
+the latest render. Comp imports, the review playlist and the render
+listings skip it and use the newest readable version, and a warning names
+the file once. Before, one such file stopped those lookups with a JSON
+error. A version with no `context.json` reads as before.
+
+The Archive Project tool leaves such a version out (reason "render whose
+context.json can't be read"), and also a partial render (a Frame List or
+several ranges), which was wrongly kept as the series' latest in place of
+the full render. Clean Up Project keeps a version with an unreadable
+`context.json`, its review movie and the rest of that shot's renders, and
+says so; they are looked at again once the file reads.
+
+For scripts: `pipe.paths.render.is_published` returns False for an
+unreadable context (`render.UNREADABLE` marks one). The archive's
+inventory `Item` gains `partial` and `unreadable`; `Item.published` still
+means only "not a check render". `archive.plan.Reason` gains
+`PARTIAL_RENDER` and `UNREADABLE_RECORD`; `cleanup.renders` gains
+`KEEP_UNREADABLE`, `KEEP_UNREADABLE_SHOT` and `KEEP_UNREADABLE_MOVIE`.
+
 ## v1.139.0
 
 ### Opening a workfile while a viewport pick is waiting

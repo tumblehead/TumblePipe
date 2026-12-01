@@ -9,6 +9,8 @@
 //! button pressed meanwhile is told so, and nothing is changed under the
 //! edit that is coming.
 
+use std::path::Path;
+
 use primer::prelude::*;
 use th_edit::document::WorkingEdit;
 use th_pipe::edit_files;
@@ -20,7 +22,7 @@ use super::{Dialog, Editor, Message, Origin, ProjectPaths, document_io, panels, 
 use crate::colour::Colour;
 use crate::display::Display;
 use crate::editing::Document;
-use crate::{layout_prefs, look, recent_edits};
+use crate::{look, recent_edits};
 
 /// What the window waits for before it can edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,16 +113,30 @@ pub struct Loaded {
 }
 
 /// Read what `request` asks for and the OCIO config at `ocio`: the work
-/// the window does not wait for. Notes the edit as the one used last
-/// (`recent_edits`: Play in Houdini opens it).
-pub fn read(paths: &ProjectPaths, ocio: &str, request: &Request) -> Result<Loaded, String> {
+/// the window does not wait for. Asked for nothing (no edit, no shots), it
+/// opens the edit of the project opened or saved last, when it is still
+/// there (TP #132: Remy reopened Cinedex, worked in an untitled edit and
+/// could not save it over his Master), as `recent` (the `recent_edits`
+/// file, None for none) says; else every shot, untitled. Notes the edit
+/// opened in `recent` as the one used last (Play in Houdini opens it too).
+pub fn read(paths: &ProjectPaths, ocio: &str, request: &Request, recent: Option<&Path>) -> Result<Loaded, String> {
     let config = ConfigText::read(ocio)?;
-    let (doc, recovered) = document_io::open_document(paths, request.edit.as_deref(), &request.shots)?;
-    if let Origin::Working { name, .. } | Origin::Published { name, .. } = &doc.origin {
-        let file = recent_edits::path(&layout_prefs::path());
-        if let Err(e) = recent_edits::note(&file, &th_pipe::storage::slashed(&paths.root), name) {
-            eprintln!("cinedex: the edit opened was not noted in {}: {e}", file.display());
-        }
+    let project_key = th_pipe::storage::slashed(&paths.root);
+    let last = match (&request.edit, request.shots.is_empty(), recent) {
+        (None, true, Some(file)) => paths
+            .open()
+            .and_then(|project| edit_files::list_edits(&project))
+            .ok()
+            .and_then(|edits| recent_edits::last_in(file, &project_key, &edits))
+            .map(|name| edit_files::edit_uri(&name).to_string()),
+        _ => None,
+    };
+    let edit = last.as_deref().or(request.edit.as_deref());
+    let (doc, recovered) = document_io::open_document(paths, edit, &request.shots)?;
+    if let (Origin::Working { name, .. } | Origin::Published { name, .. }, Some(file)) = (&doc.origin, recent)
+        && let Err(e) = recent_edits::note(file, &project_key, name)
+    {
+        eprintln!("cinedex: the edit opened was not noted in {}: {e}", file.display());
     }
     Ok(Loaded { doc, recovered, config })
 }
@@ -211,7 +227,8 @@ impl Editor {
     /// OCIO config ([`read`]), and the bins beside them.
     pub(super) fn start_opening(&mut self, request: Request) -> Command<Message> {
         let (paths, ocio) = (self.paths.clone(), self.ocio.clone());
-        let read = Command::perform_blocking(move || read(&paths, &ocio, &request).map(Box::new), Message::Loaded);
+        let recent = self.layout_path.as_deref().map(recent_edits::path);
+        let read = Command::perform_blocking(move || read(&paths, &ocio, &request, recent.as_deref()).map(Box::new), Message::Loaded);
         Command::batch([read, self.refresh_bins()])
     }
 

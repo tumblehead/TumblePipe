@@ -24,7 +24,7 @@ config = {
         'transparency': 'on' | 'off',  # viewport only
         'ao': 'bool',              # viewport only: ambient occlusion
         'shadows': 'bool',         # viewport only: the scene lights' shadows
-        'ao_method': 'screen' | 'cascades',  # viewport only, optional (screen)
+        # 'ao_method': any,        # retired (RETIRED_LOOK_KEYS): accepted, ignored
         'light': 'dome' | 'headlight' | 'scene',   # karma only
         'samples': 'int',          # karma only
         'materials': 'bool',       # karma only: scene materials, not clay
@@ -96,38 +96,26 @@ PLAYBLAST_CULLS = ('off', 'back')
 #          (Discord, Martin 2026-11-12).
 PLAYBLAST_TRANSPARENCIES = ('on', 'off')
 
-# Where the viewport renderer's ambient occlusion comes from, when 'ao' is on
-# (hdThPlayblast's th:aoMethod, TH_PLAYBLAST_AO_METHOD; TP #109 phase 2):
-#   screen   -- screen-space occlusion from the depth and normals the
-#               camera sees. The default, and what every look had before.
-#   cascades -- a GPU probe gather (radiance cascades) reaching 6 m from
-#               what the camera sees, so corners and the floor under
-#               furniture darken broadly, with one bounce of light off what
-#               it sees (lit and clay shading), as in Karma. GPU only: a CPU
-#               render (the farm's, unless the worker has
-#               TH_PLAYBLAST_GPU=1) draws screen-space occlusion instead.
-# Optional in a look: a look without it (older looks, settings and jobs)
-# means 'screen'.
-PLAYBLAST_AO_METHODS = ('screen', 'cascades')
-DEFAULT_AO_METHOD = 'screen'
-
 # The look keys a valid look may lack, each meaning its DEFAULT_LOOK value:
 # a key added after looks were stored (on entities, in settings and in
-# submitted jobs) without one. Every other key is required.
-OPTIONAL_LOOK_KEYS = frozenset({'ao_method'})
+# submitted jobs) without one. Every other key is required. None now.
+OPTIONAL_LOOK_KEYS: frozenset = frozenset()
 
-
-def look_ao_method(look: dict) -> str:
-    """``look``'s ambient occlusion method (``PLAYBLAST_AO_METHODS``),
-    'screen' for a look from before it had one."""
-    return look.get('ao_method', DEFAULT_AO_METHOD)
+# Look keys that no longer mean anything: a look carrying one (with any
+# value) is still valid, as older looks, settings and queued jobs do, and the
+# key is ignored. 'ao_method' picked where the viewport renderer's ambient
+# occlusion came from (screen space or radiance cascades, TP #109); since
+# TP #127 it is not a choice: on the GPU hdThPlayblast always draws the
+# radiance-cascade probe gather (with one bounce of light in lit and clay
+# shading), on the CPU (the farm's, unless the worker has TH_PLAYBLAST_GPU=1)
+# screen-space occlusion.
+RETIRED_LOOK_KEYS = frozenset({'ao_method'})
 
 # The look Farm Submit's playblast defaults add up to (farm.submit.settings;
 # tests/test_submit_settings.py pins that).
 DEFAULT_LOOK = {
     'renderer': 'viewport', 'shading': 'lit', 'lighting': 'scene', 'cull': 'off',
     'transparency': 'on', 'ao': True, 'shadows': True,
-    'ao_method': DEFAULT_AO_METHOD,
     'light': 'dome', 'samples': 32, 'materials': False,
     'motion_blur': False, 'dof': True, 'blur_samples': 16,
 }
@@ -157,16 +145,15 @@ def collapse_light(look: dict) -> str:
 
 def valid_look(look) -> bool:
     """A playblast look: its renderer, the viewport's shading, lighting,
-    culling, transparency, ambient occlusion (and its method, optional:
-    none is 'screen'), shadows and blurs, how Karma lights it, its samples,
-    clay or materials."""
+    culling, transparency, ambient occlusion, shadows and blurs, how Karma
+    lights it, its samples, clay or materials. A retired key
+    (``RETIRED_LOOK_KEYS``) is accepted with any value and ignored."""
     if not isinstance(look, dict): return False
     if look.get('renderer') not in PLAYBLAST_RENDERERS: return False
     if look.get('shading') not in PLAYBLAST_SHADINGS: return False
     if look.get('lighting') not in PLAYBLAST_LIGHTINGS: return False
     if look.get('cull') not in PLAYBLAST_CULLS: return False
     if look.get('transparency') not in PLAYBLAST_TRANSPARENCIES: return False
-    if look_ao_method(look) not in PLAYBLAST_AO_METHODS: return False
     if not check_str(look, 'light'): return False
     if look['light'] not in PLAYBLAST_LIGHTS: return False
     if not check_int(look, 'samples'): return False

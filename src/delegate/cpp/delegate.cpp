@@ -122,22 +122,14 @@ TfToken const _tokSamples("th:samples");
 int const _defaultSamples = 8;
 // "lit", "clay", "albedo" or "occlusion"; unset, TH_PLAYBLAST_SHADING, else lit.
 TfToken const _tokShading("th:shading");
-// Screen-space ambient occlusion; unset, TH_PLAYBLAST_AO when set (1, true or
-// on is on, any other value off), else on. Always on under the occlusion
-// shading, which is the occlusion alone.
+// Ambient occlusion; unset, TH_PLAYBLAST_AO when set (1, true or on is on,
+// any other value off), else on. Always on under the occlusion shading,
+// which is the occlusion alone. On the GPU it is the radiance-cascade probe
+// gather (TP #109, as azeroth runs it), which in lit and clay shading also
+// bounces light once; on the CPU it is screen space, the cascades being GPU
+// only. Not a choice (TP #127): th:aoMethod and TH_PLAYBLAST_AO_METHOD,
+// which once picked screen space on the GPU too, are not read.
 TfToken const _tokAo("th:ao");
-// Where the ambient occlusion comes from: "screen" (screen-space, the
-// default) or "cascades" (TP #109: the GPU's probe gather, radiance cascades
-// as azeroth runs them, which in lit and clay shading also bounce light once;
-// the CPU path draws the screen-space one), or from the viewer's Render tab
-// a toggle (on: cascades); unset, TH_PLAYBLAST_AO_METHOD.
-TfToken const _tokAoMethod("th:aoMethod");
-
-// Whether th:aoMethod asks for the GPU's probe gather.
-bool _AoCascades(std::string const& name)
-{
-    return TfStringToLower(TfStringTrim(name)) == "cascades";
-}
 // The scene lights' shadows; unset, TH_PLAYBLAST_SHADOWS when set (1, true or
 // on is on), else on. A light's shadow:enable and a prim's Karma render
 // visibility (karma:object:rendervisibility without "shadow") leave theirs
@@ -3366,8 +3358,7 @@ struct _PassSettings
     uint32_t lighting = 0;  // th:lighting: 0 scene, 1 headlight
     bool cullBack = false;  // th:cull "back": every mesh's back faces culled
     bool opaque = false;    // th:transparency "off": every mesh drawn opaque
-    bool ao = true;
-    bool aoCascades = false;  // th:aoMethod "cascades"
+    bool ao = true;           // th:ao: the cascades on the GPU, screen space on the CPU
     bool shadows = true;      // th:shadows
     bool alpha = false;
     _BlurSettings blur;
@@ -3385,7 +3376,7 @@ struct _PassSettings
 
     auto Tie() const
     {
-        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, aoCascades, shadows, alpha, blur.motion, blur.dof, blur.samples, blur.fps,
+        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, shadows, alpha, blur.motion, blur.dof, blur.samples, blur.fps,
                                interactive, screenSized, gpu, linearDepth);
     }
     bool operator==(_PassSettings const& o) const { return Tie() == o.Tie(); }
@@ -3678,8 +3669,9 @@ private:
         frame.shading = settings.shading;
         frame.lighting = settings.lighting;  // the lights come with the job (_Draw)
         frame.opaque = settings.opaque ? 1u : 0u;
-        // 0 off, 1 screen-space, 2 the GPU's probe gather (th_delegate_core.h).
-        frame.ao = settings.ao ? (settings.aoCascades ? 2u : 1u) : 0u;
+        // 0 off, 2 the GPU's probe gather, which the CPU path draws as screen
+        // space (th_delegate_core.h). Always the cascades on the GPU (TP #127).
+        frame.ao = settings.ao ? 2u : 0u;
         frame.shadows = settings.shadows ? 1u : 0u;
         std::array<float, 9> const& toScene = _Rec709ToScene();
         std::copy(toScene.begin(), toScene.end(), frame.rec709_to_scene);
@@ -4011,8 +4003,6 @@ public:
              VtValue(std::string(shadings[_ShadingNumber(_EnvLower("TH_PLAYBLAST_SHADING"))]))},
             {"Headlight Only", _tokLighting, VtValue(_LightingNumber(_EnvLower("TH_PLAYBLAST_LIGHTING")) == 1u)},
             {"Ambient Occlusion", _tokAo, VtValue(_SettingOr(unset, "TH_PLAYBLAST_AO", true))},
-            {"Radiance Cascades Occlusion (GPU)", _tokAoMethod,
-             VtValue(_AoCascades(_EnvLower("TH_PLAYBLAST_AO_METHOD")))},
             {"Shadows", _tokShadows, VtValue(_SettingOr(unset, "TH_PLAYBLAST_SHADOWS", true))},
             {"See-Through Surfaces", _tokTransparency,
              VtValue(!_TransparencyOff(_EnvLower("TH_PLAYBLAST_TRANSPARENCY")))},
@@ -4209,14 +4199,6 @@ private:
             s.opaque = _TransparencyOff(transparency);
         }
         s.ao = _SettingOr(GetRenderSetting(_tokAo), "TH_PLAYBLAST_AO", true);
-        VtValue const aoMethodSetting = GetRenderSetting(_tokAoMethod);
-        if (bool cascades = false; _Toggle(aoMethodSetting, &cascades)) {
-            s.aoCascades = cascades;
-        } else {
-            std::string method = _SettingString(aoMethodSetting);
-            if (method.empty()) method = _EnvLower("TH_PLAYBLAST_AO_METHOD");
-            s.aoCascades = _AoCascades(method);
-        }
         s.shadows = _SettingOr(GetRenderSetting(_tokShadows), "TH_PLAYBLAST_SHADOWS", true);
         // The occlusion shading is the occlusion alone: never white.
         if (s.shading == 3) s.ao = true;

@@ -104,7 +104,7 @@ pub fn reach(part: Part, clip: Span, before: Option<Span>, after: Option<Span>, 
         (low, high)
     };
     let (low, high) = match part {
-        Part::Body | Part::FadeIn | Part::FadeOut => (None, None),
+        Part::Body | Part::Copy | Part::FadeIn | Part::FadeOut => (None, None),
         // A push takes what follows along: only what is before is in the way.
         Part::Push => (Some((before.map_or(0, |b| b.end()) - clip.at, Stop::Clip)), None),
         Part::Head => (clip.room.map(|r| footage(-r.head)), Some(length(clip.duration - 1))),

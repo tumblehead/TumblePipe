@@ -12,6 +12,22 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.139.0 — 2026-11-30
+
+### Fixes
+- fix(crash-recovery): load through scene_swap (`af7f3a4a`)
+- fix(browser): never swap the scene inside a pending viewport pick (`8d9b52b0`)
+
+### Documentation
+- docs(upgrading): opening a workfile while a viewport pick is waiting, for v1.139.0 (`f6bb6c28`)
+- docs(development): swap the scene only through report.scene_swap (`654c130a`)
+
+### Tests
+- test(browser): exercise the real pick check and guard every scene swap (`e5ca9575`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.138.0 (`69d8ad0e`)
+
 ## v1.138.0 — 2026-11-30
 
 ### Features

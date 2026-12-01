@@ -669,10 +669,10 @@ XPU_TIP = (
     'renders always use XPU.'
 )
 
-AO_METHOD_TIP = (
-    'Radiance cascades are drawn on the GPU only. A worker rendering '
-    'TumbleView on the CPU (the default; TH_PLAYBLAST_GPU=1 puts it on '
-    'the GPU) draws screen-space occlusion.'
+OCCLUSION_TIP = (
+    'A worker rendering TumbleView on the CPU (the default) draws '
+    'screen-space occlusion; one on the GPU (TH_PLAYBLAST_GPU=1) draws '
+    'radiance cascades, which also bounce light.'
 )
 _HYTHON = {'publish', 'export', 'stage', 'collapse', 'build'}
 _PYTHON = {'notify', 'sync', 'slapcomp'}
@@ -712,14 +712,11 @@ def renderer_details(kind: str, context: dict | None) -> list[Detail]:
                 result.append(
                     Detail('Transparency', str(look['transparency'])))
             if isinstance(look.get('ao'), bool):
-                result.append(
-                    Detail('Occlusion', 'on' if look['ao'] else 'off'))
-            if look.get('ao_method') and look.get('ao') is not False:
-                # Radiance cascades are GPU only: this CPU render draws
-                # screen-space occlusion in their place.
+                # Not the retired ao_method an older job may carry
+                # (specs.playblast.RETIRED_LOOK_KEYS): ignored.
                 result.append(Detail(
-                    'Occlusion method', str(look['ao_method']),
-                    AO_METHOD_TIP if look['ao_method'] == 'cascades' else ''))
+                    'Occlusion', 'on' if look['ao'] else 'off',
+                    OCCLUSION_TIP if look['ao'] else ''))
             if isinstance(look.get('shadows'), bool):
                 result.append(
                     Detail('Shadows', 'on' if look['shadows'] else 'off'))

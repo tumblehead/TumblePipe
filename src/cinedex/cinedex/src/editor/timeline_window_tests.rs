@@ -248,3 +248,57 @@ fn an_audio_clip_shows_its_waveform_once_its_sound_is_read() {
     drop(window.editor.update(Message::Resolved(index, Ok(Box::new(silent)))));
     assert!(window.editor.clip_wave(track, 0).is_none(), "a source with no sound drew a waveform");
 }
+
+/// Ctrl+C and Ctrl+V (TP #131) are the tracks' only while they have the
+/// keyboard focus. With a text field focused (the clip's Fade in field,
+/// as a click in it leaves it) the keys are the field's: no clip is
+/// copied or pasted and the cut and its undo are as they were. Once a
+/// press on the tracks has given them the focus, Ctrl+C copies the
+/// selected clip and Ctrl+V pastes it, one undo step.
+#[test]
+fn ctrl_c_and_ctrl_v_are_the_tracks_only_while_they_have_the_focus() {
+    use primer::widget::custom::keyboard;
+    let edit = long_cut();
+    let mut window = Window::new(&edit);
+    let key = |c: char| Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers: Modifiers::COMMAND });
+    let clip = ClipRef { track: TrackRef::video(0), index: 0 };
+    drop(window.editor.update(Message::Select(Some(clip), false, 0)));
+    window.draw(Point::new(0.0, 0.0));
+
+    // A text field has the keys.
+    window.store.set_focus(Id::new("fade in field"));
+    let said = window.send(key('c'), Point::new(0.0, 0.0));
+    assert!(!said.iter().any(|s| s.starts_with("CopyClips")), "Ctrl+C in a field copied clips: {said:?}");
+    assert!(window.editor.copied.is_none());
+    drop(window.editor.update(Message::Seek(950)));
+    let said = window.send(key('v'), Point::new(0.0, 0.0));
+    assert!(!said.iter().any(|s| s.starts_with("PasteClips")), "Ctrl+V in a field pasted clips: {said:?}");
+    assert_eq!(window.editor.doc.edit, edit);
+    assert!(!window.editor.doc.can_undo(), "the undo changed with a field focused");
+
+    // A press on a clip of the tracks: found by pressing down the window.
+    let mut y = 0.0;
+    let pressed = loop {
+        assert!(y < WINDOW.height, "no clip on the tracks answers a press");
+        let at = Point::new(60.0 + 1.0, y);
+        let said = window.press(at);
+        window.release(at);
+        if said.iter().any(|s| s.starts_with("Select(Some(")) {
+            break at;
+        }
+        y += 3.0;
+    };
+    assert!(window.store.is_focused(&Id::new("edit tracks")), "a press on the tracks did not focus them ({pressed:?})");
+    let picked = window.editor.selection.clone();
+    assert_eq!(picked.len(), 1);
+    let said = window.send(key('c'), Point::new(0.0, 0.0));
+    assert!(said.iter().any(|s| s.starts_with("CopyClips")), "Ctrl+C on the tracks: {said:?}");
+    assert!(window.editor.copied.is_some());
+    drop(window.editor.update(Message::Seek(1000)));
+    let said = window.send(key('v'), Point::new(0.0, 0.0));
+    assert!(said.iter().any(|s| s.starts_with("PasteClips")), "Ctrl+V on the tracks: {said:?}");
+    assert_eq!(window.editor.doc.edit.video[0].clips.len(), edit.video[0].clips.len() + 1, "the paste added a clip");
+    assert!(window.editor.doc.can_undo());
+    drop(window.editor.update(Message::Undo));
+    assert_eq!(window.editor.doc.edit, edit, "a paste is one undo step");
+}

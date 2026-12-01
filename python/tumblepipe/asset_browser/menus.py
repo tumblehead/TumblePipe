@@ -81,6 +81,15 @@ _MISSING_DEPT_TOOLTIP = (
 #: A menu separator, as the browser's menu hooks spell it.
 SEPARATOR = ("__separator__", None)
 
+#: The card menu's thumbnail submenu and its entries, in order (TP #129):
+#: the two captures, a file off disk, then re-reading what is there.
+THUMBNAIL_MENU = "Thumbnail"
+CAPTURE_VIEWPORT = "Capture Viewport"
+CAPTURE_REGION = "Capture Region"
+SELECT_FILE = "Select File…"
+REFRESH_THUMBNAIL = "Refresh"
+THUMBNAIL_ITEMS = (CAPTURE_VIEWPORT, CAPTURE_REGION, SELECT_FILE, REFRESH_THUMBNAIL)
+
 
 def sections(*groups: list) -> list:
     """The non-empty *groups*, in order, one separator between each two.
@@ -287,14 +296,7 @@ class PipelineMenus:
                 "Departments…",
                 lambda aid=asset_id: self._ops.edit_departments(aid),
             ),
-            (
-                "Select Thumbnail…",
-                lambda aid=asset_id: self._thumbnails.select(aid),
-            ),
-            (
-                "Capture Thumbnail",
-                lambda aid=asset_id: self._thumbnails.capture(aid),
-            ),
+            (THUMBNAIL_MENU, self.thumbnail_items(asset_id)),
         ]
 
         membership: list = []
@@ -322,6 +324,23 @@ class PipelineMenus:
                     self._containers.remove_member(aid, c),
             ))
         return sections(play, work, editors, details, membership)
+
+    def thumbnail_items(self, asset_id: str) -> list:
+        """The card's **Thumbnail ▸** submenu (TP #129): every way to set
+        the card's picture, then **Refresh**, in :data:`THUMBNAIL_ITEMS`
+        order. Refresh is TumbleTrove's Refresh Thumbnail, moved in here
+        (``PipelineCatalog.can_refresh_thumbnail`` keeps the browser's own
+        entry off these cards)."""
+        actions = {
+            CAPTURE_VIEWPORT: self._thumbnails.capture,
+            CAPTURE_REGION: self._thumbnails.capture_region,
+            SELECT_FILE: self._thumbnails.select,
+            REFRESH_THUMBNAIL: self._thumbnails.refresh,
+        }
+        return [
+            (label, lambda f=actions[label], aid=asset_id: f(aid))
+            for label in THUMBNAIL_ITEMS
+        ]
 
     def _play_shots(self, shots: list[Asset]) -> None:
         self._playback.play_shots([a.id for a in shots])

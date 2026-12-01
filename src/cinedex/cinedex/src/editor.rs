@@ -83,6 +83,8 @@ mod export_dialog;
 mod file_dialogs;
 mod gestures;
 mod menu_bar;
+#[cfg(test)]
+mod menu_keys_window_tests;
 mod menu_row;
 pub(crate) mod opening;
 #[cfg(test)]
@@ -196,9 +198,13 @@ pub enum Message {
     SelectAll,
     ClearSelection,
     Edit(Op<Source>),
-    /// Several ops of one gesture, one undo step (a clip dragged in
-    /// between clips of its track, `tracks::reorder`).
-    Edits(Vec<Op<Source>>),
+    /// A body drag let go on the tracks (`th_edit::drag`): clips moved, put
+    /// in between clips of their track, or copied (Alt), one undo step.
+    Drop(th_edit::drag::Landed),
+    /// Ctrl+C on the tracks: copy the selected clips (`th_edit::clipboard`).
+    CopyClips,
+    /// Ctrl+V on the tracks: paste the clips copied at the playhead.
+    PasteClips,
     /// Text typed into a clip field (#60).
     ClipField(clip_fields::ClipField, String),
     /// Enter in a clip field: set what was typed.
@@ -313,7 +319,14 @@ pub enum Message {
     /// the shots' frames at once, or not (`shot_sync`).
     SyncRanges(bool),
     Dismiss,
+    /// File > Save (Ctrl+S): the next version, quietly, no note asked; an
+    /// edit with no name yet asks for one.
+    QuickSave,
     Saved(Result<(String, String), String>),
+    /// The Open dialog's Delete… on an edit: ask before deleting it.
+    AskDeleteEdit(String),
+    /// An edit deleted (its name, and whether it was the master), or why not.
+    EditDeleted(Result<(String, bool), String>),
     Published(Result<PublishReport, String>),
     /// Tick or untick a master publish's change.
     TickChange(usize, bool),
@@ -397,6 +410,8 @@ pub struct Editor {
     shown: Option<Shown>,
     frames_shown: u64,
     selection: BTreeSet<ClipRef>,
+    /// The clips Ctrl+C copied last, for Ctrl+V (`th_edit::clipboard`).
+    copied: Option<th_edit::clipboard::Copied<Source>>,
     /// The clip clicked last: where a Shift+click ranges from (`gestures`).
     anchor: Option<ClipRef>,
     /// The gap picked, named by the clip after it (`gestures`).
@@ -491,6 +506,10 @@ pub struct Editor {
     endpoint: rpc::EndpointSlot,
     /// An agent's `save`, answered when the save is done.
     agent_save: Option<rpc::Call>,
+    /// The cut a save without a dialog is writing (File > Save): when it
+    /// is written, what was saved is that, not what the cut became while
+    /// it was writing.
+    saving: Option<WorkingEdit>,
     /// The shots with preview frames ready on this machine (#75).
     previews: crate::previews::Ready,
     /// The shots with jobs on the farm, and whether the farm is being
@@ -586,6 +605,7 @@ impl Editor {
             shown: None,
             frames_shown: 0,
             selection: BTreeSet::new(),
+            copied: None,
             anchor: None,
             gap: None,
             seen,
@@ -636,6 +656,7 @@ impl Editor {
             events: rpc::Events::new(),
             endpoint: rpc::EndpointSlot::default(),
             agent_save: None,
+            saving: None,
             previews: Default::default(),
             farm_jobs: Default::default(),
             details_key: 0,
@@ -836,6 +857,62 @@ impl Editor {
         }
     }
 
+    /// A body drag let go (`th_edit::drag`): its ops on the edit as it is,
+    /// a clip let go on the spare layer making its track first, one undo
+    /// step. The copies a copy drag puts are what is selected after it.
+    fn drop_clips(&mut self, landed: &th_edit::drag::Landed) -> Command<Message> {
+        let ops = landed.ops(&self.doc.edit);
+        let ops = match <[Op<Source>; 1]>::try_from(ops) {
+            Ok([op]) => track_rows::landing(&self.doc.edit, op),
+            Err(ops) => ops,
+        };
+        let command = self.edit(&ops);
+        if matches!(landed, th_edit::drag::Landed::Copy { .. }) {
+            self.select_put(&ops);
+        }
+        command
+    }
+
+    /// The clips `ops` put, once applied (no refusal on the status line),
+    /// are the selection.
+    fn select_put(&mut self, ops: &[Op<Source>]) {
+        if self.status.as_ref().is_some_and(|s| s.1) {
+            return;
+        }
+        let put = th_edit::drag::put_clips(&self.doc.edit, ops);
+        if !put.is_empty() {
+            self.selection = put.into_iter().collect();
+            self.anchor = None;
+        }
+    }
+
+    /// Ctrl+C: the selected clips are what Ctrl+V pastes.
+    fn copy_clips(&mut self) {
+        let picked: Vec<ClipRef> = self.selection.iter().copied().collect();
+        match th_edit::clipboard::copy(&self.doc.edit, &picked) {
+            Some(copied) => {
+                let n = copied.clips.len();
+                self.status = Some((if n == 1 { "Copied 1 clip".into() } else { format!("Copied {n} clips") }, false));
+                self.copied = Some(copied);
+            }
+            None => self.status = Some(("Nothing to copy: select clips first".into(), false)),
+        }
+    }
+
+    /// Ctrl+V: the clips copied, on their own tracks, the first at the
+    /// playhead (or the nearest place they all fit), one undo step; they
+    /// are what is selected after it.
+    fn paste_clips(&mut self) -> Command<Message> {
+        let Some(copied) = &self.copied else {
+            self.status = Some(("Nothing to paste: copy clips first (Ctrl+C)".into(), false));
+            return Command::none();
+        };
+        let ops = th_edit::clipboard::paste_ops(&self.doc.edit, copied, self.position as EditFrame);
+        let command = self.edit(&ops);
+        self.select_put(&ops);
+        command
+    }
+
     /// The clips an op on "the clip" applies to: those selected, else the
     /// top video clip under the playhead.
     fn targets(&self) -> Vec<ClipRef> {
@@ -1033,7 +1110,9 @@ impl Editor {
             on_select: Message::Select,
             on_drag: || Message::Drag,
             on_op: Message::Edit,
-            on_ops: Message::Edits,
+            on_drop: Message::Drop,
+            on_copy: || Message::CopyClips,
+            on_paste: || Message::PasteClips,
             on_menu: Message::ClipMenu,
             on_row_height: Message::RowHeight,
             on_solo: Message::Solo,
@@ -1904,20 +1983,12 @@ impl Editor {
             // What is selected stays selected through an edit: it follows
             // its clips (`gestures`).
             Message::Edit(op) => {
-                // A move of a selected clip with others selected moves them all.
-                if let Op::Move { clip, to, at } = &op
-                    && self.selection.len() > 1
-                    && self.selection.contains(clip)
-                    && to == &clip.track
-                {
-                    let from = self.doc.edit.spans(clip.track)[clip.index].0;
-                    let ops = editing::move_all(&self.doc.edit, &self.selection, at - from);
-                    return self.edit(&ops);
-                }
                 // A clip let go on the spare layer makes its track first.
                 return self.edit(&track_rows::landing(&self.doc.edit, op));
             }
-            Message::Edits(ops) => return self.edit(&ops),
+            Message::Drop(landed) => return self.drop_clips(&landed),
+            Message::CopyClips => self.copy_clips(),
+            Message::PasteClips => return self.paste_clips(),
             Message::ClipField(field, text) => self.type_into(field, text),
             Message::ClipFieldSet(field) => return self.set_field(field),
             // What the status said was of the cut before: a refusal left
@@ -2101,6 +2172,9 @@ impl Editor {
             | Message::Confirm
             | Message::Alternate
             | Message::Dismiss
+            | Message::QuickSave
+            | Message::AskDeleteEdit(..)
+            | Message::EditDeleted(..)
             | Message::Saved(..)
             | Message::Published(..)
             | Message::TickChange(..)

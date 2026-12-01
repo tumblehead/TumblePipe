@@ -23,9 +23,8 @@ class Plan:
     shared-timeline Multi moves the shot in this session (``time_offset``:
     the animation is cached on the moved frames, ``cache_range``, and
     rendered on the shot's own), and TumbleView's ``lighting``, ``cull``,
-    ``transparency``, ``ao``, ``ao_method`` and ``shadows`` (the node's
-    Lighting, Backface Culling, Transparency, Ambient Occlusion, Occlusion
-    Method and Shadows)."""
+    ``transparency``, ``ao`` and ``shadows`` (the node's Lighting, Backface
+    Culling, Transparency, Ambient Occlusion and Shadows)."""
     entity_uri: Uri
     department_name: str
     camera_path: str
@@ -37,7 +36,6 @@ class Plan:
     cull: str = 'off'
     transparency: str = 'on'
     ao: bool = True
-    ao_method: str = 'screen'
     shadows: bool = True
 
     @property
@@ -134,8 +132,7 @@ class Playblast(PlayblastNodeMixin, TimeOffsetNode, EntityNode):
                     cache_path, jpg_path, camera_path, list(render_range), fps, res,
                     look=tumbleview.Look(lighting=plan.lighting, cull=plan.cull,
                                          transparency=plan.transparency,
-                                         ao=plan.ao, ao_method=plan.ao_method,
-                                         shadows=plan.shadows),
+                                         ao=plan.ao, shadows=plan.shadows),
                     time_offset=plan.time_offset,
                 )
             except tumbleview.TumbleViewError as error:

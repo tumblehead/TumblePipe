@@ -111,7 +111,10 @@ pub(super) fn headings(state: &State) -> Vec<Heading> {
 fn file_menu(s: &State) -> Vec<Entry> {
     let mut menu = vec![
         item("&Open…", Message::Open(OpenDialog::Open), s.free, letter('o', COMMAND)),
-        item("&Save", Message::Open(OpenDialog::Save), s.writable, letter('s', COMMAND)),
+        // Save is quiet (Remy: Ctrl+S should just save); Save Version…
+        // asks for a note first.
+        item("&Save", Message::QuickSave, s.writable, letter('s', COMMAND)),
+        item("Save &Version…", Message::Open(OpenDialog::Save), s.writable, None),
         item("Save &As…", Message::Open(OpenDialog::SaveAs), s.free, letter('s', COMMAND_SHIFT)),
         item("&Publish…", Message::Open(OpenDialog::Publish), s.writable && s.named, None),
     ];
@@ -305,7 +308,7 @@ pub(super) fn key_message(state: &State, key: Key, modifiers: Modifiers) -> Opti
         Key::Character('z' | 'Z') if command => Some(Message::Undo),
         Key::Character('y' | 'Y') if command => Some(Message::Redo),
         Key::Character('s' | 'S') if command && modifiers.shift => Some(Message::Open(OpenDialog::SaveAs)),
-        Key::Character('s' | 'S') if command => Some(Message::Open(OpenDialog::Save)),
+        Key::Character('s' | 'S') if command => Some(Message::QuickSave),
         Key::Character('a' | 'A') if command => Some(Message::SelectAll),
         Key::Character('o' | 'O') if command => Some(Message::Open(OpenDialog::Open)),
         Key::Character('r' | 'R') if command => Some(Message::Refresh),
@@ -469,9 +472,22 @@ mod tests {
 
     /// Whether `message` changes the cut or its file, so needs a writable edit.
     fn writes(message: &str) -> bool {
-        ["Undo", "Redo", "Split", "Lift", "RippleDelete", "Marker", "BinPut", "TakeStep", "Open(Save)", "Open(Publish)", "Open(NewShot)"]
-            .iter()
-            .any(|w| message == *w || message.starts_with(&format!("{w}(")))
+        [
+            "Undo",
+            "Redo",
+            "Split",
+            "Lift",
+            "RippleDelete",
+            "Marker",
+            "BinPut",
+            "TakeStep",
+            "QuickSave",
+            "Open(Save)",
+            "Open(Publish)",
+            "Open(NewShot)",
+        ]
+        .iter()
+        .any(|w| message == *w || message.starts_with(&format!("{w}(")))
     }
 
     proptest! {

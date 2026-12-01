@@ -77,6 +77,20 @@ impl Document {
         self.saved = self.edit.clone();
     }
 
+    /// `saved` is what is saved now: a save written while the cut went on
+    /// changing leaves those changes unsaved.
+    pub fn mark_saved_as(&mut self, saved: WorkingEdit) {
+        self.saved = saved;
+    }
+
+    /// The edit this was a version of is gone (deleted): the cut stays, as
+    /// an untitled edit with every clip unsaved, so closing still asks.
+    pub fn detach(&mut self) {
+        self.origin = Origin::Untitled;
+        self.filled = false;
+        self.saved = WorkingEdit::new(self.edit.fps, self.edit.resolution, &self.edit.start_timecode);
+    }
+
     pub fn read_only(&self) -> bool {
         matches!(self.origin, Origin::Published { .. })
     }
@@ -573,18 +587,6 @@ pub fn edit_name_problem(name: &str) -> Option<String> {
     th_pipe::naming::entity_name_problem(name).map(|problem| format!("{name:?}: an edit's name {problem}."))
 }
 
-/// Ops moving every clip of `selection` `delta` frames on its own track:
-/// the latest first when moving later, the earliest first when earlier, so
-/// none lands on another still to move.
-pub fn move_all(edit: &WorkingEdit, selection: &BTreeSet<ClipRef>, delta: Frame) -> Vec<Op<Source>> {
-    let mut clips: Vec<(ClipRef, Frame)> = selection.iter().filter_map(|&c| Some((c, edit.spans(c.track).get(c.index)?.0))).collect();
-    clips.sort_by_key(|&(c, at)| (c.track.kind == TrackKind::Audio, c.track.index, at));
-    if delta > 0 {
-        clips.reverse();
-    }
-    clips.into_iter().map(|(clip, at)| Op::Move { clip, to: clip.track, at: (at + delta).max(0) }).collect()
-}
-
 /// `clips`, the latest-starting first: ripple deletes in this order leave
 /// the earlier ones where they were.
 pub fn latest_spans_first(edit: &WorkingEdit, mut clips: Vec<ClipRef>) -> Vec<ClipRef> {
@@ -761,10 +763,10 @@ mod tests {
     #[test]
     fn moving_several_keeps_their_spacing() {
         let edit = of_shots(&[("entity:/shots/S/010".into(), 1001, 1010), ("entity:/shots/S/020".into(), 1001, 1010)], 24, [1920, 1080]);
-        let both = BTreeSet::from([ClipRef { track: TrackRef::video(0), index: 0 }, ClipRef { track: TrackRef::video(0), index: 1 }]);
-        let later = apply_all(&edit, &move_all(&edit, &both, 5));
+        let both = [ClipRef { track: TrackRef::video(0), index: 0 }, ClipRef { track: TrackRef::video(0), index: 1 }];
+        let later = apply_all(&edit, &th_edit::drag::move_all(&edit, &both, 5));
         assert_eq!(later.video[0].clips.iter().map(|c| c.at).collect::<Vec<_>>(), [5, 15]);
-        let back = apply_all(&later, &move_all(&later, &both, -5));
+        let back = apply_all(&later, &th_edit::drag::move_all(&later, &both, -5));
         assert_eq!(back, edit);
     }
 

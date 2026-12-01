@@ -157,14 +157,25 @@ drawn with a highlight border.
 (`<project>/assets/<category>/<name>/thumbnail.png` or
 `<project>/shots/<sequence>/<shot>/thumbnail.png`,
 [`thumbnails.py`](../../python/tumblepipe/asset_browser/thumbnails.py)).
-Without one the card shows the placeholder icon. Two right-click items write
-it:
+Without one the card shows the placeholder icon. The card's right-click
+**Thumbnail ▸** submenu holds every way to set it, then **Refresh**:
 
-- **Select Thumbnail…** opens a **Select Thumbnail** file dialog
+- **Capture Viewport** flipbooks the current frame of the active Scene
+  Viewer at 512×512 into the sidecar. With no Scene Viewer open a warning
+  says *Capture thumbnail: there is no Scene Viewer to capture.*
+- **Capture Region** works like a snipping tool. Once the menu has closed,
+  every screen freezes under a dimmed overlay; drag on any of them to mark
+  a square (hold **Shift** for a free rectangle), and the marked pixels
+  become the thumbnail when you let go. **Esc** or a right-click cancels and
+  leaves the thumbnail as it was; a click without a drag keeps waiting. The
+  grab is taken at the screen's full resolution, so it is sharp on a
+  high-DPI display, and saved like Capture Viewport's: 512×512 for a
+  square, a free rectangle with its long edge 512 and its shape kept.
+- **Select File…** opens a **Select Thumbnail** file dialog
   (`png jpg jpeg tif tiff bmp exr`) and saves the picked image as PNG.
-- **Capture Thumbnail** flipbooks the current frame of the active Scene
-  Viewer at 512×512 into the sidecar. With no Scene Viewer open the status
-  bar says *Capture: no active Scene Viewer.*
+- **Refresh** drops the browser's cached copy and reads the sidecar again,
+  for a `thumbnail.png` changed on disk. (This is TumbleTrove's **Refresh
+  Thumbnail**, moved into the submenu on asset and shot cards.)
 
 The same sidecar is attached as a network image next to any import node the
 browser creates for that entity.
@@ -354,8 +365,9 @@ first: favourites, collections, **Add to Multi ▸**, **Add to Root ▸**, then
 **Open Folder**, which opens the entity's folder (where its
 `description.txt` and `thumbnail.png` live). The catalog's entries follow
 ([`get_card_menu_items`](../../python/tumblepipe/asset_browser/catalog.py)),
-in sections with a line between each, and TumbleTrove ends with **Refresh Thumbnail** and
-**Delete asset…** / **Delete shot…**:
+in sections with a line between each, and TumbleTrove ends with
+**Delete asset…** / **Delete shot…** (its **Refresh Thumbnail** is
+**Thumbnail ▸ Refresh** here):
 
 | Section | Item | What it does |
 |---|---|---|
@@ -368,7 +380,7 @@ in sections with a line between each, and TumbleTrove ends with **Refresh Thumbn
 | The entity | **Edit Description…** | Edits the `description.txt` sidecar in the entity's folder (dialog **Edit Description**). Shown on the Info tab. |
 | | **Tasks…** | Opens TumbleTrove's **Tasks — *name*** dialog for the entity's todo list. |
 | | **Departments…** | Which departments this entity uses (**Departments — *name***, where the ticks come from, tick boxes, **Use all**, **Apply**); see [Configuration → Per-entity assignment](../configuration.md#per-entity-assignment). |
-| | **Select Thumbnail…** / **Capture Thumbnail** | See [Cards](#cards). |
+| | **Thumbnail ▸** **Capture Viewport** / **Capture Region** / **Select File…** / **Refresh** | See [Cards](#cards). |
 | Leaving | **Clear Root** | Shots only, and only when a Root is set directly on the shot (not inherited from the sequence). Clears it. |
 | | **Remove from Multi: *name*** / **Remove from Root: *name*** | One entry per container the entity belongs to. |
 

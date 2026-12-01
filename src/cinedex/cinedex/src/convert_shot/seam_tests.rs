@@ -169,12 +169,12 @@ fn ops_of(edit: &WorkingEdit, pick: &Pick) -> Option<Vec<Op<Source>>> {
             let to = *pick.track.get(&(0..tracks).collect::<Vec<_>>());
             vec![Op::Move { clip, to: TrackRef::video(to), at: pick.at.max(0) }]
         }
-        // Insert-reorder along its own track (`tracks::reorder`), or the
+        // Insert-reorder along its own track (`th_edit::reorder`), or the
         // plain move it leaves to the caller.
         11 => {
             let spans = edit.spans(clip.track);
-            match crate::tracks::reorder::reorder(&spans, clip.index, pick.at) {
-                Some(placed) => crate::tracks::reorder::rearrange_ops(clip.track, &spans, &placed),
+            match th_edit::reorder::reorder(&spans, clip.index, pick.at) {
+                Some(placed) => th_edit::reorder::rearrange_ops(clip.track, &spans, &placed),
                 None => vec![Op::Move { clip, to: clip.track, at: pick.at.max(0) }],
             }
         }

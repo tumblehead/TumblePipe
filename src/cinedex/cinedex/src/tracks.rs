@@ -8,14 +8,21 @@
 //! also clears the selection). On a clip:
 //! - a click selects it (Shift or Ctrl/Cmd adds it or takes it out);
 //! - dragging its body moves it (to the track under the pointer, of its
-//!   kind), with Alt it slips (the clip stays, its source frames move);
+//!   kind) and the rest of the selection with it; with Alt it drags a copy
+//!   of them (they stay where they are); with Ctrl+Alt (Cmd+Option) it
+//!   slips (the clip stays, its source frames move);
 //! - dragging an edge trims it with ripple (what follows moves with it),
 //!   with Alt it rolls the cut with its neighbour (the length holds);
 //! - dragging its top band sets its fade in (left half) or out (right half).
 //!
-//! A drag becomes one `th_edit` op when it is let go (see [`op_for`]); until
-//! then its outline shows where it goes. A right press names the clip to the
-//! take menu around the tracks.
+//! While dragging, the clips themselves move: the drag's ops are applied
+//! to a stand-in of the rows (`th_edit::drag::preview`) and the rows are
+//! painted from it, so what is shown is what letting go does, the clips
+//! that make room included. Let go, it is one undo step of `th_edit` ops
+//! ([`op_for`], `th_edit::drag::plan`); Esc while dragging puts everything
+//! back. With the tracks focused, Ctrl+C (Cmd+C) copies the selected clips
+//! and Ctrl+V (Cmd+V) pastes them at the playhead (`th_edit::clipboard`).
+//! A right press names the clip to the take menu around the tracks.
 //!
 //! Not `editable` (a preview window's frames, `frames_view`), the clips are
 //! only shown: a press or drag anywhere right of the names scrubs.
@@ -27,25 +34,25 @@ use primer::prelude::*;
 use primer::widget::custom::{
     BoxStyle, Ctx, Cursor, Event, Layout, LayoutCtx, Limits, Node, RenderNode, Shell, Sizing, Status, TextNode, Widget, keyboard, mouse,
 };
-use th_edit::document::{ClipRef, Frame as EditFrame, Source, TrackKind, TrackRef};
-use th_edit::ops::{Edge, Op};
+use th_edit::document::{AudioClip, ClipRef, Edit, Frame as EditFrame, Source, Track, TrackKind, TrackRef, VideoClip};
+use th_edit::drag::{self, BodyDrag, Landed};
+use th_edit::ops::{Edge, NewClip, Op};
 
 use crate::look;
 
-pub mod landing;
 mod lanes;
 mod marks;
 pub mod overview;
 pub mod picks;
 mod reach;
-pub mod reorder;
 pub mod sweep;
 pub mod tags;
-pub use landing::Moving;
+
 #[cfg(test)]
 pub use lanes::ROW_MAX;
 pub use lanes::{ROW_MIN, row_height};
 pub use reach::{Reach, Room, Span, Stop, reach, room};
+use th_edit::landing;
 
 /// The ruler's height, buffered strip included.
 pub const RULER: f32 = 20.0;
@@ -143,6 +150,11 @@ pub enum Part {
     /// The body with Ctrl (Cmd on macOS) held: the clip and every clip
     /// after it on its track move as one ([`Op::Shift`]).
     Push,
+    /// The body with Alt held: a copy of it (and of the selection with
+    /// it) is dragged, and the clips stay where they are (TP #131).
+    Copy,
+    /// The body with Ctrl+Alt (Cmd+Option) held: the clip stays, the
+    /// source frames it shows move.
     Slip,
     Head,
     Tail,
@@ -155,8 +167,9 @@ pub enum Part {
 }
 
 /// The part of a clip spanning `x0..x1` (pixels) that a press at `x`, `y`
-/// pixels below its row's top, takes; `alt` held.
-pub fn part_at(x: f32, y: f32, x0: f32, x1: f32, alt: bool) -> Part {
+/// pixels below its row's top, takes; `alt` held, and `command` (Ctrl, Cmd
+/// on macOS) with it.
+pub fn part_at(x: f32, y: f32, x0: f32, x1: f32, alt: bool, command: bool) -> Part {
     let edge = EDGE.min((x1 - x0) / 3.0);
     if x - x0 < edge {
         return if alt { Part::RollHead } else { Part::Head };
@@ -167,7 +180,11 @@ pub fn part_at(x: f32, y: f32, x0: f32, x1: f32, alt: bool) -> Part {
     if y < FADE_BAND {
         return if x < (x0 + x1) / 2.0 { Part::FadeIn } else { Part::FadeOut };
     }
-    if alt { Part::Slip } else { Part::Body }
+    match (alt, command) {
+        (true, true) => Part::Slip,
+        (true, false) => Part::Copy,
+        _ => Part::Body,
+    }
 }
 
 /// The op a drag of `part` of `clip` (shown as `view`) by `dx` frames makes,
@@ -179,6 +196,8 @@ pub fn op_for(part: Part, clip: ClipRef, view: &ClipView, dx: EditFrame, to: Opt
     }
     Some(match part {
         Part::Body => Op::Move { clip, to, at: (view.at + dx).max(0) },
+        // A copy is ops of the copies' own ([`th_edit::drag::plan`]).
+        Part::Copy => return None,
         Part::Push => Op::Shift { clip, delta: dx },
         // Dragging right moves the picture right: earlier source frames.
         Part::Slip => Op::Slip { clip, delta: -dx },
@@ -254,9 +273,16 @@ pub struct Tracks<Message> {
     /// The pointer moved while it holds a clip: redraw its outline.
     pub on_drag: fn() -> Message,
     pub on_op: fn(Op<Source>) -> Message,
-    /// A drag let go that is several ops, one undo step: a clip put in
-    /// between clips of its track ([`reorder`]).
-    pub on_ops: fn(Vec<Op<Source>>) -> Message,
+    /// A body drag let go ([`th_edit::drag::plan`]): clips moved (the
+    /// selection with the clip held), put in between clips of their track
+    /// ([`reorder`]) or copied; the editor makes its ops on the edit
+    /// ([`Landed::ops`]), one undo step.
+    pub on_drop: fn(Landed) -> Message,
+    /// Ctrl+C (Cmd+C) with the tracks focused: copy the selected clips.
+    pub on_copy: fn() -> Message,
+    /// Ctrl+V (Cmd+V) with the tracks focused: paste the clips copied at
+    /// the playhead.
+    pub on_paste: fn() -> Message,
     /// A right press on a clip, just before the take menu opens.
     pub on_menu: fn(ClipRef, usize) -> Message,
     /// The bottom edge of a track's header was dragged: the track, and the
@@ -394,14 +420,15 @@ impl<Message> Tracks<Message> {
         (self.editable && x < HEADER).then(|| lanes::edge_at(&self.heights(), y - RULER))?
     }
 
-    /// The clip under local `(x, y)`: its row, its index, and the part.
-    fn hit(&self, x: f32, y: f32, width: f32, alt: bool) -> Option<(usize, usize, Part)> {
+    /// The clip under local `(x, y)`: its row, its index, and the part
+    /// (`alt` and `command` held, [`part_at`]).
+    fn hit(&self, x: f32, y: f32, width: f32, alt: bool, command: bool) -> Option<(usize, usize, Part)> {
         // A clip scrolled under the names' column is not there to press.
         let row = self.row_at(y).filter(|_| x >= HEADER)?;
         let top = self.row_top(row);
         self.rows[row].clips.iter().enumerate().find_map(|(i, c)| {
             let (x0, x1) = (self.x(c.at, width), self.x(c.at + c.duration, width));
-            (x >= x0 && x < x1.max(x0 + 2.0)).then(|| (row, i, part_at(x, y - top, x0, x1, alt)))
+            (x >= x0 && x < x1.max(x0 + 2.0)).then(|| (row, i, part_at(x, y - top, x0, x1, alt, command)))
         })
     }
 
@@ -421,12 +448,10 @@ impl<Message> Tracks<Message> {
         ((clip.at, clip.duration) == grab.span).then_some(row)
     }
 
-    /// The rectangle a drag in progress would leave its clip in, and where
-    /// the drag leaves things; None when its clip is no longer held.
-    fn ghost(&self, grab: &Grab, width: f32, cursor_x: f32, cursor_y: f32) -> Option<(Rectangle, Dragged)> {
-        let held = self.held(grab)?;
+    /// The rectangle a drag in progress, `dragged`, leaves its clip (held
+    /// on row `held`) in: where its words go.
+    fn ghost(&self, grab: &Grab, held: usize, dragged: &Dragged, width: f32) -> Rectangle {
         let c = &self.rows[held].clips[grab.clip.index];
-        let dragged = self.dragged(grab, held, cursor_x, cursor_y, width);
         let dx = dragged.reach.dx;
         let (mut at, mut end) = (c.at, c.at + c.duration);
         match grab.part() {
@@ -436,7 +461,7 @@ impl<Message> Tracks<Message> {
                 at += dx;
                 end = last + dx;
             }
-            Part::Body => {
+            Part::Body | Part::Copy => {
                 at += dx;
                 end += dx;
             }
@@ -448,8 +473,7 @@ impl<Message> Tracks<Message> {
         // Scrolled out on the left, it is held at the names' column.
         let (x0, x1) = (self.x(at.max(0), width).max(HEADER), self.x(end.max(at.max(0) + 1), width).max(HEADER));
         let row = dragged.row;
-        let ghost = Rectangle { x: x0, y: self.row_top(row) + 1.0, width: (x1 - x0).max(2.0), height: self.rows[row].height - 2.0 };
-        Some((ghost, dragged))
+        Rectangle { x: x0, y: self.row_top(row) + 1.0, width: (x1 - x0).max(2.0), height: self.rows[row].height - 2.0 }
     }
 
     /// The row a body drag of `grab` (held on row `held`) lands on with
@@ -465,53 +489,86 @@ impl<Message> Tracks<Message> {
         (landing::SNAP_PIXELS / pixels_a_frame).round() as EditFrame
     }
 
-    /// Where a body drag of `grab` by `dx` frames onto row `target` lands
-    /// ([`landing`]): snapped to the cut's start, the playhead, the
-    /// markers and the other clips' ends, then fitted among the clips that
-    /// stay. Let go on its own row, a selected clip takes the rest of the
-    /// selection with it. A clip dragged alone along its own row onto
-    /// other clips goes in between them, those it passed making room
-    /// ([`reorder`]).
-    fn landing(&self, grab: &Grab, held: usize, target: usize, dx: EditFrame, width: f32) -> Dragged {
-        let dragged = &self.rows[held].clips[grab.clip.index];
-        let together = target == held && dragged.selected && self.rows.iter().flat_map(|r| &r.clips).filter(|c| c.selected).count() > 1;
-        let moves = |r: usize, i: usize| (r == held && i == grab.clip.index) || (together && self.rows[r].clips[i].selected);
-        let mut moving = vec![Moving { row: target, at: dragged.at, duration: dragged.duration }];
-        let mut staying: Vec<Vec<(EditFrame, EditFrame)>> = Vec::with_capacity(self.rows.len());
+    /// A stand-in of the rows' clips, as an edit whose clips are named by
+    /// where they are on the rows ([`Key`]): on track `t` of the edit what
+    /// row `t` shows (the spare layer an empty track), and the tracks
+    /// without a row empty. A drag's ops do to it what they do to the edit
+    /// on the rows' tracks ([`th_edit::drag`]).
+    fn stand_in(&self) -> Edit<Key> {
+        let mut edit = Edit::new(24, [1, 1], "00:00:00:00");
+        let count = |kind: TrackKind| self.rows.iter().filter(|r| r.track.kind == kind).map(|r| r.track.index + 1).max().unwrap_or(0);
+        edit.video = (0..count(TrackKind::Video)).map(|i| Track { name: format!("V{i}"), clips: Vec::new(), color: None }).collect();
+        edit.audio = (0..count(TrackKind::Audio)).map(|i| Track { name: format!("A{i}"), clips: Vec::new(), color: None }).collect();
         for (r, row) in self.rows.iter().enumerate() {
-            let mut stay = Vec::new();
-            for (i, c) in row.clips.iter().enumerate() {
-                if !moves(r, i) {
-                    stay.push((c.at, c.at + c.duration));
-                } else if (r, i) != (held, grab.clip.index) {
-                    moving.push(Moving { row: r, at: c.at, duration: c.duration });
+            let key = |i: usize| Key { row: r, index: i, copy: false };
+            match row.track.kind {
+                TrackKind::Video => {
+                    edit.video[row.track.index].clips = row
+                        .clips
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| VideoClip { fade_in: c.fade_in, fade_out: c.fade_out, ..VideoClip::new(c.at, c.duration, 0, key(i)) })
+                        .collect();
+                }
+                TrackKind::Audio => {
+                    edit.audio[row.track.index].clips = row
+                        .clips
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| AudioClip {
+                            at: c.at,
+                            duration: c.duration,
+                            source_in: 0,
+                            source: key(i),
+                            gain_db: 0.0,
+                            fade_in: c.fade_in,
+                            fade_out: c.fade_out,
+                        })
+                        .collect();
                 }
             }
-            staying.push(stay);
         }
+        edit
+    }
+
+    /// Where a body drag (or a copy's) of `grab` by `dx` frames onto row
+    /// `target` lands ([`th_edit::drag::plan`]): snapped to the cut's
+    /// start, the playhead, the markers and the other clips' ends, then
+    /// fitted among the clips that stay. Let go on its own row, a selected
+    /// clip takes the rest of the selection with it. A clip dragged alone
+    /// along its own row onto other clips goes in between them, those it
+    /// passed making room ([`reorder`]).
+    fn landing(&self, grab: &Grab, held: usize, target: usize, dx: EditFrame, width: f32) -> Dragged {
+        let dragged = &self.rows[held].clips[grab.clip.index];
+        let group: Vec<ClipRef> = if dragged.selected {
+            let rows = self.rows.iter().filter(|r| !r.spare);
+            rows.flat_map(|r| r.clips.iter().enumerate().filter(|(_, c)| c.selected).map(|(index, _)| ClipRef { track: r.track, index }))
+                .filter(|&c| c != grab.clip)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut points: Vec<EditFrame> = vec![0, self.playhead as EditFrame];
         points.extend(&self.markers);
-        points.extend(staying.iter().flatten().flat_map(|&(at, end)| [at, end]));
-        // A clip not dragged along (a click, or a drag straight up to
-        // another row) snaps to nothing: a click never moves a clip.
-        let reach = if dx == 0 { 0 } else { self.snap_reach(width) };
-        if target == held && !together {
-            let (asked, point) = landing::snapped(moving[0], &points, reach, dx);
-            if !landing::fits(&moving, &staying, asked)
-                && let Some(placed) = reorder::reorder(&self.row_spans()[held], grab.clip.index, dragged.at + asked)
-            {
-                let delta = placed[grab.clip.index] - dragged.at;
-                return Dragged {
-                    reach: Reach { dx: delta, stop: None },
-                    row: target,
-                    snapped: point.filter(|_| delta == asked),
-                    bumped: false,
-                    placed: Some(placed),
-                };
-            }
+        let plan = drag::plan(
+            &self.stand_in(),
+            &BodyDrag {
+                clip: grab.clip,
+                group: &group,
+                to: self.rows[target].track,
+                delta: dx,
+                points: &points,
+                reach: self.snap_reach(width),
+                copy: grab.part() == Part::Copy,
+            },
+        );
+        Dragged {
+            reach: Reach { dx: plan.delta, stop: None },
+            row: target,
+            snapped: plan.snapped,
+            bumped: plan.bumped,
+            landed: plan.landed,
         }
-        let landed = landing::land(&moving, &staying, &points, reach, dx);
-        Dragged { reach: Reach { dx: landed.delta, stop: None }, row: target, snapped: landed.snapped, bumped: landed.bumped, placed: None }
     }
 
     /// Where the drag in progress, of the clip held on row `held`, leaves
@@ -519,8 +576,8 @@ impl<Message> Tracks<Message> {
     /// and for a body drag where it lands.
     fn dragged(&self, grab: &Grab, held: usize, cursor_x: f32, cursor_y: f32, width: f32) -> Dragged {
         let (reach, snapped) = self.reach(grab, held, cursor_x, width);
-        if grab.part() != Part::Body {
-            return Dragged { reach, row: held, snapped, bumped: false, placed: None };
+        if !matches!(grab.part(), Part::Body | Part::Copy) {
+            return Dragged { reach, row: held, snapped, bumped: false, landed: None };
         }
         let target = self.target_row(grab, held, cursor_y);
         self.landing(grab, held, target, reach.dx, width)
@@ -591,40 +648,171 @@ impl<Message> Tracks<Message> {
                     .collect();
                 format!("{}{snapped}", tags::trim_words(dx, after, &staying))
             }
-            Part::Body => match &dragged.placed {
-                Some(placed) => {
-                    let making_room =
-                        placed.iter().zip(&row.clips).enumerate().filter(|(i, (p, o))| *i != grab.clip.index && **p != o.at).count();
-                    match making_room {
-                        0 => format!("{dx:+}{snapped}"),
-                        1 => format!("{dx:+} \u{b7} in between, 1 clip makes room{snapped}"),
-                        n => format!("{dx:+} \u{b7} in between, {n} clips make room{snapped}"),
+            part @ (Part::Body | Part::Copy) => {
+                let what = if part == Part::Copy { "copy " } else { "" };
+                match &dragged.landed {
+                    Some(Landed::Rearrange { placed, .. }) => {
+                        let making_room =
+                            placed.iter().zip(&row.clips).enumerate().filter(|(i, (p, o))| *i != grab.clip.index && **p != o.at).count();
+                        match making_room {
+                            0 => format!("{dx:+}{snapped}"),
+                            1 => format!("{dx:+} \u{b7} in between, 1 clip makes room{snapped}"),
+                            n => format!("{dx:+} \u{b7} in between, {n} clips make room{snapped}"),
+                        }
                     }
+                    Some(Landed::Move { clips, .. } | Landed::Copy { clips, .. }) if clips.len() > 1 => {
+                        let n = clips.len();
+                        let beside = if dragged.bumped { " \u{b7} beside the clips there" } else { "" };
+                        format!("{what}{dx:+} \u{b7} {n} clips{beside}{snapped}")
+                    }
+                    _ if dragged.bumped => format!("{what}{dx:+} \u{b7} beside the clip there"),
+                    _ => format!("{what}{dx:+}{snapped}"),
                 }
-                None if dragged.bumped => format!("{dx:+} \u{b7} beside the clip there"),
-                None => format!("{dx:+}{snapped}"),
-            },
+            }
             Part::RollHead | Part::RollTail => format!("{dx:+}{snapped}"),
         }
     }
 
     /// What letting go of `grab`, held on row `held`, with the pointer at
-    /// local `(x, y)` sends: the op of the drag, or a body drag in between
-    /// clips of its row as the moves that make it ([`reorder`]).
+    /// local `(x, y)` sends: the op of the drag, or for a body drag (or a
+    /// copy's) where it lands ([`th_edit::drag::plan`]).
     fn let_go(&self, grab: &Grab, held: usize, x: f32, y: f32, width: f32) -> Option<Message> {
         let row = &self.rows[held];
-        if grab.part() != Part::Body {
+        if !matches!(grab.part(), Part::Body | Part::Copy) {
             let (reach, _) = self.reach(grab, held, x, width);
             return drag_op(grab.part(), row.track, &row.clips, grab.clip.index, reach.dx, None).0.map(self.on_op);
         }
         // A move lands where there is room for it ([`landing`]).
         let target = self.target_row(grab, held, y);
-        let dragged = self.landing(grab, held, target, self.frames_dragged(grab, x, width), width);
-        if let Some(placed) = dragged.placed {
-            let ops = reorder::rearrange_ops(row.track, &self.row_spans()[held], &placed);
-            return (!ops.is_empty()).then(|| (self.on_ops)(ops));
+        self.landing(grab, held, target, self.frames_dragged(grab, x, width), width).landed.map(self.on_drop)
+    }
+
+    /// The drag in progress of `grab` with the pointer at local `at`, as
+    /// it would be let go: the rows with every clip where the drop puts it
+    /// (its ops applied to [`Self::stand_in`]), which of their clips the
+    /// drag carries, and where the drag leaves things. None when its clip
+    /// is no longer held, or the drop would be refused (then only its
+    /// outline is shown, [`Self::ghost`]).
+    pub(crate) fn live(&self, grab: &Grab, at: (f32, f32), width: f32) -> Option<Live> {
+        let held = self.held(grab)?;
+        let dragged = self.dragged(grab, held, at.0, at.1, width);
+        let model = self.stand_in();
+        let row = &self.rows[held];
+        let mut ops: Vec<Op<Key>> = match (&dragged.landed, grab.part()) {
+            (Some(landed), _) => landed.ops(&model),
+            (None, Part::Body | Part::Copy) => Vec::new(),
+            (None, part) => {
+                drag_op(part, row.track, &row.clips, grab.clip.index, dragged.reach.dx, None).0.iter().filter_map(keyed).collect()
+            }
+        };
+        // The copies are told from the clips they copy.
+        for op in &mut ops {
+            if let Op::Place { clip: NewClip::Video(VideoClip { source, .. }) | NewClip::Audio(AudioClip { source, .. }), .. } = op {
+                source.copy = true;
+            }
         }
-        op_for(Part::Body, grab.clip, &row.clips[grab.clip.index], dragged.reach.dx, Some(self.rows[target].track)).map(self.on_op)
+        let after = drag::preview(&model, &ops).ok()?;
+        let carried = |key: Key| match &dragged.landed {
+            Some(Landed::Move { clips, .. }) => clips.iter().any(|c| (self.row_of(c.track), c.index) == (Some(key.row), key.index)),
+            Some(Landed::Copy { .. }) => key.copy,
+            _ => (key.row, key.index) == (held, grab.clip.index) && !key.copy,
+        };
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut carry = Vec::new();
+        for (r, shown) in self.rows.iter().enumerate() {
+            let spans: Vec<(Key, EditFrame, EditFrame, EditFrame, EditFrame, EditFrame)> = match shown.track.kind {
+                TrackKind::Video => after.video[shown.track.index]
+                    .clips
+                    .iter()
+                    .map(|c| (c.source, c.at, c.duration, c.source_in, c.fade_in, c.fade_out))
+                    .collect(),
+                TrackKind::Audio => after.audio[shown.track.index]
+                    .clips
+                    .iter()
+                    .map(|c| (c.source, c.at, c.duration, c.source_in, c.fade_in, c.fade_out))
+                    .collect(),
+            };
+            let clips = spans
+                .into_iter()
+                .enumerate()
+                .map(|(i, (key, at, duration, source_in, fade_in, fade_out))| {
+                    let mut view = self.rows[key.row].clips[key.index].clone();
+                    if let Some(crate::waveform::Wave::Ready(placed)) = &mut view.wave {
+                        // The sound under the clip goes where its frames go.
+                        placed.at += at - source_in - view.at;
+                        placed.duration = duration;
+                        (placed.fade_in, placed.fade_out) = (fade_in, fade_out);
+                    }
+                    (view.at, view.duration, view.fade_in, view.fade_out) = (at, duration, fade_in, fade_out);
+                    if carried(key) {
+                        carry.push((r, i));
+                    }
+                    view
+                })
+                .collect();
+            rows.push(RowView { clips, ..shown.clone_empty() });
+        }
+        Some(Live { rows, carry, dragged })
+    }
+
+    /// The rows as the drag held in `state` paints them ([`Self::live`]),
+    /// the tracks `width` wide; None when no clip is held, or its drop
+    /// would be refused.
+    #[cfg(test)]
+    pub(crate) fn live_rows(&self, state: &Pointer, width: f32) -> Option<Vec<RowView>> {
+        state.grab.as_ref().and_then(|grab| self.live(grab, state.at, width)).map(|live| live.rows)
+    }
+
+    /// The row showing `track`.
+    fn row_of(&self, track: TrackRef) -> Option<usize> {
+        self.rows.iter().position(|r| r.track == track)
+    }
+}
+
+/// A clip of the rows as [`Tracks::stand_in`] names it: its row and its
+/// index there, and whether it is a copy a drag carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Key {
+    row: usize,
+    index: usize,
+    copy: bool,
+}
+
+/// `op` (one a drag of an edge, a slip, a fade or a push makes) on the
+/// rows' stand-in: none of these names a source.
+fn keyed(op: &Op<Source>) -> Option<Op<Key>> {
+    Some(match *op {
+        Op::Move { clip, to, at } => Op::Move { clip, to, at },
+        Op::Shift { clip, delta } => Op::Shift { clip, delta },
+        Op::Slip { clip, delta } => Op::Slip { clip, delta },
+        Op::Trim { clip, edge, delta } => Op::Trim { clip, edge, delta },
+        Op::Roll { clip, delta } => Op::Roll { clip, delta },
+        Op::SetFades { clip, fade_in, fade_out } => Op::SetFades { clip, fade_in, fade_out },
+        _ => return None,
+    })
+}
+
+/// A drag in progress as it would be let go ([`Tracks::live`]).
+pub(crate) struct Live {
+    /// The rows with every clip where the drop puts it.
+    pub(crate) rows: Vec<RowView>,
+    /// The clips the drag carries (each its row and index in `rows`).
+    pub(crate) carry: Vec<(usize, usize)>,
+    dragged: Dragged,
+}
+
+impl RowView {
+    /// The row without its clips.
+    fn clone_empty(&self) -> RowView {
+        RowView {
+            track: self.track,
+            name: self.name.clone(),
+            clips: Vec::new(),
+            height: self.height,
+            solo: self.solo,
+            spare: self.spare,
+            color: self.color,
+        }
     }
 }
 
@@ -639,9 +827,9 @@ struct Dragged {
     snapped: Option<EditFrame>,
     /// A body drag's place was taken: it landed beside it.
     bumped: bool,
-    /// A body drag in between clips of its row ([`reorder`]): where every
-    /// clip of the row starts once it is let go.
-    placed: Option<Vec<EditFrame>>,
+    /// What a body drag (or a copy's) does let go here; None for any
+    /// other drag, and for one that changes nothing.
+    landed: Option<Landed>,
 }
 
 /// A press held on a clip.
@@ -684,6 +872,9 @@ pub struct Pointer {
     /// A press on empty track is held: where it was (local), and whether
     /// it has been dragged far enough to be a box ([`BOX_SLOP`]).
     marquee: Option<((f32, f32), bool)>,
+    /// The tracks have the keyboard focus (the last press was on them):
+    /// Ctrl+C and Ctrl+V are theirs.
+    pub(crate) focused: bool,
     /// An Alt+press on empty video track is held ([`sweep`]): where it was
     /// (local), its row, and whether it has been dragged far enough to
     /// sweep ([`BOX_SLOP`]).
@@ -928,8 +1119,10 @@ impl<Message> Widget<Message> for TrackView<Message> {
         let cursor = shell.cursor();
         let now = shell.store().now();
         let held = shell.modifiers();
+        let focused = shell.store().is_focused(&self.id);
         let state = shell.store_mut().state_mut::<Pointer>(&self.id);
         state.follow_keys(event, held);
+        state.focused = focused;
         let (status, message) = self.tracks.update(state, event, bounds, cursor, now);
         if status == Status::Captured
             && matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)))
@@ -968,6 +1161,10 @@ impl<Message> Tracks<Message> {
     /// words first; then, above them all ([`Paint::raise`]), the markers, the
     /// fade ramps, the selection, a drag's outline and the playhead.
     fn paint(&self, state: &Pointer, p: &mut impl Paint, w: f32, h: f32) {
+        // A drag in progress moves the clips themselves (TP #130): the rows
+        // are painted as letting go would leave them.
+        let live = state.grab.as_ref().and_then(|grab| self.live(grab, state.at, w));
+        let rows: &[RowView] = live.as_ref().map_or(&self.rows, |live| &live.rows);
         p.rect(Point::new(0.0, 0.0), Size::new(w, h), look::seam());
         p.rect(Point::new(0.0, 0.0), Size::new(w, RULER), look::panel());
         let slot = (w - HEADER) / self.total.max(1) as f32;
@@ -996,7 +1193,7 @@ impl<Message> Tracks<Message> {
         // Queued badge on a shot not rendered yet). Their words were above.
         let mut over: Vec<Over> = Vec::new();
         let mut top = RULER;
-        for row in &self.rows {
+        for row in rows {
             let tall = row.height;
             let band = if row.track.kind == TrackKind::Video { look::band() } else { look::band_audio() };
             p.rect(Point::new(0.0, top), Size::new(HEADER - 1.0, tall - 1.0), look::panel());
@@ -1148,7 +1345,7 @@ impl<Message> Tracks<Message> {
             });
             p.fill(&tip, marker);
         }
-        for (r, row) in self.rows.iter().enumerate() {
+        for (r, row) in rows.iter().enumerate() {
             let top = self.row_top(r);
             for c in &row.clips {
                 let Some(rect) = self.clip_rect(c, top, row.height, w) else { continue };
@@ -1186,29 +1383,31 @@ impl<Message> Tracks<Message> {
         }
 
         if let Some(grab) = &state.grab
-            && let Some((ghost, dragged)) = self.ghost(grab, w, state.at.0, state.at.1)
+            && let Some(held) = self.held(grab)
         {
+            let dragged = match &live {
+                Some(live) => live.dragged.clone(),
+                None => self.dragged(grab, held, state.at.0, state.at.1, w),
+            };
+            let ghost = self.ghost(grab, held, &dragged, w);
             let Reach { dx, stop } = dragged.reach;
-            outline(p, ghost, 2.0, look::now());
+            match &live {
+                // The clips the drag carries, outlined where they are now.
+                Some(live) => {
+                    for &(r, i) in &live.carry {
+                        if let Some(rect) = self.clip_rect(&live.rows[r].clips[i], self.row_top(r), live.rows[r].height, w) {
+                            outline(p, rect, 2.0, look::now());
+                        }
+                    }
+                }
+                // A drop that would be refused: only where it was asked to go.
+                None => outline(p, ghost, 2.0, look::now()),
+            }
             if let Some(point) = dragged.snapped.filter(|&point| (HEADER..=w).contains(&self.x(point, w))) {
                 // The line it snapped to, down every row.
                 p.rect(Point::new(self.x(point, w) - 0.5, RULER), Size::new(1.0, h - RULER), look::now());
             }
-            if let (Some(placed), Some(held)) = (&dragged.placed, self.held(grab)) {
-                // Put in between clips: where the clips making room go.
-                let top = self.row_top(held);
-                let row = &self.rows[held];
-                for (i, (c, &to)) in row.clips.iter().zip(placed).enumerate() {
-                    let (x0, x1) = (self.x(to, w), self.x(to + c.duration, w));
-                    if i != grab.clip.index
-                        && to != c.at
-                        && let Some((x0, x1)) = Self::seen(x0, (x1 - 1.0).max(x0 + 1.0), w)
-                    {
-                        outline(p, Rectangle { x: x0, y: top + 1.0, width: x1 - x0, height: row.height - 3.0 }, 1.0, look::now());
-                    }
-                }
-            }
-            let mut words = self.held(grab).map(|held| self.drag_words(grab, held, &dragged)).unwrap_or_default();
+            let mut words = self.drag_words(grab, held, &dragged);
             let mut colour = look::now();
             if stop == Some(Stop::Footage) {
                 // The edge is at the end of its source's frames: a bar on
@@ -1339,6 +1538,25 @@ impl<Message> Tracks<Message> {
                 let held = state.grab.as_mut().map(|grab| grab.push = modifiers.command());
                 (Status::Ignored, held.map(|()| (self.on_drag)()))
             }
+            // Esc while dragging a clip: let go of it where it was, the
+            // clips back as they were; taken, so it clears no selection.
+            Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::Named::Escape), .. })
+                if state.grab.is_some() =>
+            {
+                state.grab = None;
+                (Status::Captured, Some((self.on_drag)()))
+            }
+            // Ctrl+C and Ctrl+V (Cmd on macOS) are the tracks' while they
+            // have the focus: a field typed into has it otherwise.
+            Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers })
+                if self.editable && state.focused && state.grab.is_none() && modifiers.command() && !modifiers.alt =>
+            {
+                match c.to_ascii_lowercase() {
+                    'c' => (Status::Captured, Some((self.on_copy)())),
+                    'v' => (Status::Captured, Some((self.on_paste)())),
+                    _ => (Status::Ignored, None),
+                }
+            }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if self.editable => {
                 let Some(local) = cursor.position_relative_to(bounds) else { return (Status::Ignored, None) };
                 match self.wheel(state.modifiers, *delta, local.x, w) {
@@ -1367,9 +1585,10 @@ impl<Message> Tracks<Message> {
                     state.scrubbing = true;
                     return (Status::Captured, Some((self.on_seek)(self.position_at(local.x, w))));
                 }
-                match self.hit(local.x, local.y, w, state.modifiers.alt) {
+                match self.hit(local.x, local.y, w, state.modifiers.alt, state.modifiers.command()) {
                     Some((row, index, part)) => {
-                        let additive = state.modifiers.shift || state.modifiers.command();
+                        // Ctrl+Alt is a slip's, not Ctrl's toggle of the pick.
+                        let additive = (state.modifiers.shift || state.modifiers.command()) && part != Part::Slip;
                         let clip = ClipRef { track: self.rows[row].track, index };
                         let taken = &self.rows[row].clips[index];
                         state.grab = Some(Grab {
@@ -1417,7 +1636,7 @@ impl<Message> Tracks<Message> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) if !self.editable => (Status::Ignored, None),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => match cursor.position_relative_to(bounds) {
-                Some(local) => match self.hit(local.x, local.y, w, false) {
+                Some(local) => match self.hit(local.x, local.y, w, false, false) {
                     Some((row, index, _)) => (
                         Status::Ignored,
                         Some((self.on_menu)(ClipRef { track: self.rows[row].track, index }, self.position_at(local.x, w))),
@@ -1503,7 +1722,7 @@ impl<Message> Tracks<Message> {
         if !self.editable {
             return mouse::Interaction::Pointer;
         }
-        match self.hit(local.x, local.y, bounds.width, state.modifiers.alt) {
+        match self.hit(local.x, local.y, bounds.width, state.modifiers.alt, state.modifiers.command()) {
             Some((_, _, Part::Head | Part::Tail | Part::RollHead | Part::RollTail)) => mouse::Interaction::ResizeHorizontal,
             Some(_) => mouse::Interaction::Grab,
             None => mouse::Interaction::Pointer,
@@ -1612,16 +1831,21 @@ mod tests {
 
     #[test]
     fn edges_trim_alt_rolls_the_top_band_fades() {
-        assert_eq!(part_at(101.0, 20.0, 100.0, 200.0, false), Part::Head);
-        assert_eq!(part_at(199.0, 20.0, 100.0, 200.0, false), Part::Tail);
-        assert_eq!(part_at(199.0, 20.0, 100.0, 200.0, true), Part::RollTail);
-        assert_eq!(part_at(101.0, 20.0, 100.0, 200.0, true), Part::RollHead);
-        assert_eq!(part_at(120.0, 2.0, 100.0, 200.0, false), Part::FadeIn);
-        assert_eq!(part_at(180.0, 2.0, 100.0, 200.0, false), Part::FadeOut);
-        assert_eq!(part_at(150.0, 20.0, 100.0, 200.0, false), Part::Body);
-        assert_eq!(part_at(150.0, 20.0, 100.0, 200.0, true), Part::Slip);
+        assert_eq!(part_at(101.0, 20.0, 100.0, 200.0, false, false), Part::Head);
+        assert_eq!(part_at(199.0, 20.0, 100.0, 200.0, false, false), Part::Tail);
+        assert_eq!(part_at(199.0, 20.0, 100.0, 200.0, true, false), Part::RollTail);
+        assert_eq!(part_at(101.0, 20.0, 100.0, 200.0, true, false), Part::RollHead);
+        assert_eq!(part_at(101.0, 20.0, 100.0, 200.0, true, true), Part::RollHead);
+        assert_eq!(part_at(120.0, 2.0, 100.0, 200.0, false, false), Part::FadeIn);
+        assert_eq!(part_at(180.0, 2.0, 100.0, 200.0, false, false), Part::FadeOut);
+        assert_eq!(part_at(150.0, 20.0, 100.0, 200.0, false, false), Part::Body);
+        // Ctrl alone is decided while dragging (a push), not at the press.
+        assert_eq!(part_at(150.0, 20.0, 100.0, 200.0, false, true), Part::Body);
+        // Alt drags a copy (TP #131); Ctrl+Alt slips.
+        assert_eq!(part_at(150.0, 20.0, 100.0, 200.0, true, false), Part::Copy);
+        assert_eq!(part_at(150.0, 20.0, 100.0, 200.0, true, true), Part::Slip);
         // A clip a few pixels wide is still grabbed by its body.
-        assert_eq!(part_at(101.5, 20.0, 100.0, 103.0, false), Part::Body);
+        assert_eq!(part_at(101.5, 20.0, 100.0, 103.0, false, false), Part::Body);
     }
 
     #[test]
@@ -1779,7 +2003,9 @@ mod tests {
             on_select: |_, _, _| (),
             on_drag: || (),
             on_op: |_| (),
-            on_ops: |_| (),
+            on_drop: |_| (),
+            on_copy: || (),
+            on_paste: || (),
             on_menu: |_, _| (),
             on_row_height: |_, _| (),
             on_solo: |_| (),
@@ -1815,7 +2041,6 @@ mod tests {
                     ..view(at, duration, fade_in.min(duration), fade_out.min(duration - fade_in.min(duration)))
                 })
                 .collect();
-            let faded = views.iter().any(|c| c.fade_in > 0 || c.fade_out > 0);
             let row = RowView { track: TrackRef::video(0), name: "V1".into(), clips: views, height, solo: grabbed, spare: false, color: None };
             let over = RowView { track: TrackRef::video(1), name: "V2".into(), clips: Vec::new(), height, solo: false, spare: true, color: None };
             let any_clip = !row.clips.is_empty();
@@ -1827,6 +2052,12 @@ mod tests {
                 state.grab = Some(Grab { clip, span: (taken.at, taken.duration), cut: 0, part: Part::Body, from_x: 100.0, push: false });
                 state.at = (140.0, RULER + 10.0);
             }
+            // A fade is drawn where its end is in sight, on the clips as
+            // painted: a drag moves them (TP #130).
+            let shown = state.grab.as_ref().and_then(|grab| tracks.live(grab, state.at, width)).map_or_else(|| tracks.rows.clone(), |live| live.rows);
+            let faded = shown.iter().flat_map(|r| &r.clips).any(|c| {
+                (c.fade_in > 0 && tracks.x(c.at, width) >= HEADER) || (c.fade_out > 0 && tracks.x(c.at + c.duration, width) <= width)
+            });
             let mut painted = Geometry::default();
             tracks.paint(&state, &mut painted, width, tracks.height());
             prop_assert_eq!(painted.paths > 0, faded || !markers.is_empty());
@@ -1852,7 +2083,9 @@ mod tests {
         Select(Option<ClipRef>, bool, usize),
         Drag,
         Op(Op<Source>),
-        Ops(Vec<Op<Source>>),
+        Drop(Landed),
+        Copy,
+        Paste,
         Menu(ClipRef, usize),
         RowHeight(TrackRef, f32),
         Solo(TrackRef),
@@ -1877,7 +2110,9 @@ mod tests {
             on_select: Sent::Select,
             on_drag: || Sent::Drag,
             on_op: Sent::Op,
-            on_ops: Sent::Ops,
+            on_drop: Sent::Drop,
+            on_copy: || Sent::Copy,
+            on_paste: || Sent::Paste,
             on_menu: Sent::Menu,
             on_row_height: Sent::RowHeight,
             on_solo: Sent::Solo,
@@ -2194,10 +2429,12 @@ mod tests {
                 .collect();
             let mut points: Vec<EditFrame> = staying.iter().flatten().flat_map(|&(at, end)| [at, end]).chain([0, playhead as EditFrame]).collect();
             points.extend(&markers);
-            let mut moving = vec![Moving { row: onto, at: c.at, duration: c.duration }];
+            let mut moving = vec![landing::Moving { row: onto, at: c.at, duration: c.duration }];
+            let mut carried = vec![clip];
             for (at_row, i) in held.iter().copied().filter(|&(at_row, i)| (at_row, i) != (r, index) && moves(at_row, i)) {
                 let other = &rows[at_row].clips[i];
-                moving.push(Moving { row: at_row, at: other.at, duration: other.duration });
+                moving.push(landing::Moving { row: at_row, at: other.at, duration: other.duration });
+                carried.push(ClipRef { track: rows[at_row].track, index: i });
             }
             prop_assert_eq!(moving.len() > 1, together);
             // Not dragged along, it snaps to nothing: a click moves no clip.
@@ -2218,17 +2455,17 @@ mod tests {
             if onto == r
                 && !together
                 && !landing::fits(&moving, &staying, asked)
-                && let Some(placed) = reorder::reorder(&spans, index, c.at + asked)
+                && let Some(placed) = th_edit::reorder::reorder(&spans, index, c.at + asked)
             {
-                let ops = reorder::rearrange_ops(clip.track, &spans, &placed);
-                prop_assert_eq!(sent, (!ops.is_empty()).then_some(Sent::Ops(ops)));
+                let changed = placed.iter().zip(&spans).any(|(&p, &(a, _))| p != a);
+                prop_assert_eq!(sent, changed.then_some(Sent::Drop(Landed::Rearrange { track: clip.track, placed })));
                 return Ok(());
             }
             let landed = landing::land(&moving, &staying, &points, reach, dx);
             let (at, end) = (c.at + landed.delta, c.at + c.duration + landed.delta);
             prop_assert!(at >= 0 && staying[onto].iter().all(|&(a, e)| end <= a || e <= at), "it lands on a clip: {:?}", landed);
-            let expected =
-                (landed.delta != 0 || onto != r).then(|| Sent::Op(Op::Move { clip, to: rows[onto].track, at }));
+            let expected = (landed.delta != 0 || onto != r)
+                .then(|| Sent::Drop(Landed::Move { clips: carried, to: rows[onto].track, delta: landed.delta }));
             prop_assert_eq!(sent, expected);
         }
     }
@@ -2323,11 +2560,15 @@ mod tests {
                     };
                     prop_assert_eq!(named, clip);
                 }
-                // A clip put in between clips of its row: moves of that
-                // row's clips, the held one among them.
-                Some(Sent::Ops(ops)) => {
-                    prop_assert!(still, "the held clip is gone, yet the drag made {:?}", ops);
-                    prop_assert!(ops.iter().all(|op| matches!(op, Op::Move { clip: moved, to, .. } if moved.track == clip.track && *to == clip.track)), "{:?}", ops);
+                // A body drag let go: the held clip moved first (with the
+                // selection), or put in between clips of its own row.
+                Some(Sent::Drop(landed)) => {
+                    prop_assert!(still, "the held clip is gone, yet the drag made {:?}", landed);
+                    match &landed {
+                        Landed::Move { clips, .. } => prop_assert_eq!(clips[0], clip),
+                        Landed::Rearrange { track, .. } => prop_assert_eq!(*track, clip.track),
+                        Landed::Copy { .. } => return Err(TestCaseError::fail(format!("no Alt, yet a copy: {landed:?}"))),
+                    }
                 }
                 Some(other) => return Err(TestCaseError::fail(format!("a release sent {other:?}"))),
             }
@@ -2366,7 +2607,8 @@ mod tests {
             let over = stage.point(x + stage.px * dx as f32, y);
             stage.send(&tracks, &mut state, mouse::Event::CursorMoved { position: over }, over, now);
             let width = HEADER + stage.px * TOTAL as f32;
-            let (_, dragged) = tracks.ghost(state.grab.as_ref().expect("held"), width, over.x - stage.origin.0, over.y - stage.origin.1).expect("a ghost");
+            let grab = state.grab.as_ref().expect("held");
+            let dragged = tracks.dragged(grab, tracks.held(grab).expect("held"), over.x - stage.origin.0, over.y - stage.origin.1, width);
             let sent = stage.send(&tracks, &mut state, UP, over, now);
             let delta = if ctrl { dx } else { target - edge };
             let clip = ClipRef { track: TrackRef::video(1), index: 0 };

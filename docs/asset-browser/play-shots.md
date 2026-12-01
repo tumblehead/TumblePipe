@@ -604,7 +604,7 @@ window](#the-preview-window) has one.
 
 The actions are in the menu bar: on macOS the one at the top of the screen,
 and on Windows and Linux a bar drawn at the top of the window (press a
-title, or Alt with its underlined letter, or F10). **File** (open,
+title, or Alt with its underlined letter, held or tapped first, or F10). **File** (open,
 save, publish, the master edit, new shot, import media), **Edit** (undo,
 redo, split, lift, ripple delete, marker, selection, and putting the bin's
 pick in the cut), **Playback** (play, step, jump by a second, to an edit
@@ -855,8 +855,15 @@ clip being dragged.
   rows. Each change is one step of undo. There is no mute or disable row:
   a clip has no such switch in the edit. (Up to 1.120.3 only a shot's clip
   had a right-click menu: on any other clip it opened empty.)
-- Drag a clip to move it, onto another track of its kind too. With Alt held
-  it slips: the clip stays and the frames in it move. A moved clip
+- Drag a clip to move it, onto another track of its kind too. **The clips
+  move while you drag**: the clip itself, the rest of the selection with
+  it, and any clips that make room, exactly where letting go leaves them
+  (the clips the drag carries are outlined). Press **Esc** before letting
+  go to put everything back as it was. Each drag is one step of undo. (Up
+  to 1.139.0 only an outline of the clip held showed where it would go:
+  dragging several selected clips showed one outline while all of them
+  moved.) With **Ctrl+Alt** held (**Cmd+Option** on macOS) it slips: the
+  clip stays and the frames in it move. A moved clip
   **snaps**: when its start or its end comes within 8 pixels of the cut's
   start, the playhead, a marker or an edge of a clip that stays, it lands
   exactly there (the nearest wins; a line shows where). And it always
@@ -864,12 +871,29 @@ clip being dragged.
   between them (below); dragged onto another track, or as one of several
   selected clips, where another clip is in the way it goes beside it,
   butted against the nearest free place it fits (as near either way, the
-  one nearer where it came from). The clip drawn under the pointer is
-  where it will land, and the tag beside it says *snapped* or *beside the
-  clip there*. Several selected clips dragged along their own tracks move
-  together, by one distance, and keep their spacing. A click that does not
-  drag never moves a clip. (Up to 1.112.2 a move onto another clip was
-  refused, and the clip went back.)
+  one nearer where it came from). The clips drawn while you drag are
+  where they will land, and the tag beside the clip held says *snapped* or
+  *beside the clip there*. Several selected clips dragged along their own
+  tracks move together, by one distance, and keep their spacing (the tag
+  says how many: "+12 · 3 clips"). A click that does not drag never moves
+  a clip. (Up to 1.112.2 a move onto another clip was refused, and the
+  clip went back.)
+- Hold **Alt** while you drag a clip to drag a **copy** of it: the clip
+  stays where it is and the copy lands where you let go, by the same rules
+  as a move (snapped, and beside a clip in the way, never over one). A
+  selected clip copies the whole selection, each copy on its clip's own
+  track, the same distance on; dragged onto another track, only that clip
+  is copied. The copies are the clips as they were (the same take rule,
+  frames, fades, opacity, position or level) and are selected afterwards.
+  An Alt+click that does not drag copies nothing. One step of undo.
+- **Ctrl+C** copies the selected clips and **Ctrl+V** pastes them at the
+  playhead, each on the track it was copied from, as far from the first
+  one as they were. Where those frames are taken on any of the tracks, the
+  pasted clips go to the nearest place where all of them fit, as a dragged
+  selection does: a paste never covers a clip. The pasted clips are then
+  selected; the paste is one step of undo. The keys are the timeline's
+  once you have clicked it (a field you type in keeps its own Ctrl+C and
+  Ctrl+V); what you copied stays until you copy again or close the editor.
 - A single clip dragged along its own track and let go on other clips is
   **inserted** among them, to change the order. Past the middle of a clip
   it goes after that clip, before the middle it goes before it. The clips
@@ -878,9 +902,9 @@ clip being dragged.
   never more than its own length, so they only move into the room it left
   and nothing past its old place moves. Clips that touched swap and still
   touch, the gaps between the clips that move stay as they were, the track
-  keeps its length, and no other track moves. While you drag, the places
-  the clips that make room will take are outlined, and the tag says so
-  ("+40 · in between, 2 clips make room"). Letting go on free frames (the
+  keeps its length, and no other track moves. While you drag, the clips
+  that make room move aside, and the tag says so ("+40 · in between, 2
+  clips make room"). Letting go on free frames (the
   clip fits there) or onto another track moves the clip as above, as does
   a drag of one of several selected clips. Only the clips it passes move;
   to move every clip after a place, push (Ctrl, below). One step of undo. (Up to 1.120.3 a drop between
@@ -1018,9 +1042,12 @@ Every change is one step of undo, however many clips it moves.
 | Shift+Delete | ripple delete: what follows closes the gap; with a gap selected, close it |
 | Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) | undo / redo |
 | Ctrl+O | open an edit |
-| Ctrl+S / Ctrl+Shift+S | save / save as |
+| Ctrl+S / Ctrl+Shift+S | save (the next version, no dialog) / save as |
 | Ctrl+A | select every clip |
-| Escape | clear the selection |
+| Ctrl+C / Ctrl+V | copy the selected clips / paste them at the playhead, on their own tracks (with the timeline clicked) |
+| Escape | clear the selection; while dragging a clip, put everything back as it was instead |
+| Alt+drag a clip | drag a copy (the clip stays) |
+| Ctrl+Alt+drag a clip | slip it (up to 1.139.0 Alt alone slipped) |
 | B | show / hide the burn-ins |
 | V | View > Show: the cut, renders, playblasts, round (view only, never saved) |
 | F | View > Fit Timeline: the tracks span the cut and a second past it again |
@@ -1177,12 +1204,23 @@ TumbleTrove Desktop (from 1.125.0 a button with Cinedex's icon on the project
 card, and in the card's right-click menu, with TumbleTrove Desktop 0.78.0 or
 newer; before that in the Scripts panel, called **Edits** up to 1.104)
 starts the editor on the whole film: the project's
-[master edit](#the-master-edit), or when the project has none, an untitled
-edit of every shot.
-**Save** writes
-its next working version (`v0001`, `v0002`, ...) with a note; **Save As**
-names a new edit (a name it refuses says why under the Name field, as you
-type). While an edit is open it is autosaved every minute;
+[master edit](#the-master-edit), or when the project has none, the edit
+you opened or saved last (from 1.140; before, an untitled edit of every
+shot, which it still is when no edit of yours is left).
+
+**Save** (Ctrl+S) writes the edit's next working version (`v0001`,
+`v0002`, ...) at once, with no dialog: a working version is never written
+over, each save is a version of its own. **Save Version…** asks for a note
+first; its title names the version it writes (up to 1.139 it named the
+version open, one less). An untitled edit asks for a name either way.
+**Save As** (Ctrl+Shift+S) saves the cut under a name: a new edit, or one
+of the project's edits, listed under the field to click, whose next version
+it becomes (its earlier versions stay). A name it refuses says why under
+the Name field, as you type. **Open…** has **Delete…** beside each edit: it
+asks first, then the edit's saved and published versions move to the
+project's `_deleted` folders and it leaves the list (the master edit
+deleted leaves the project with none; a window open on it keeps the cut as
+an untitled edit). While an edit is open it is autosaved every minute;
 when the editor finds an autosave newer than the working version it opens,
 it offers it back. Undo your changes back to the saved version and the
 autosave goes (up to 1.103 it stayed, and the next open offered the undone
@@ -1458,7 +1496,8 @@ there instead. The drag stays inside the empty stretch it started in, so
 the clip fits; type more frames than that and it goes on the lowest track
 above with room. The clip is one step of undo; a shot made stays made
 (retire it from the master's publish or the Entity Editor). A drag without
-Alt is still the box select, and Alt on a clip still slips or rolls it.
+Alt is still the box select; Alt on a clip's body drags a copy of it, and
+Alt on its edge rolls it.
 
 **An animatic clip made a shot.** Map the film out as a 2D animatic first
 (media or slugs on a video track), then right-click a clip that is not a

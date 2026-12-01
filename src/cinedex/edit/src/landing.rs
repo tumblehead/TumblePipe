@@ -23,7 +23,7 @@
 //! Several clips moved together (a selection) keep their distances: one
 //! shift is found for all of them.
 
-use th_edit::document::Frame;
+use crate::document::Frame;
 
 /// How near (pixels) a dragged clip's end comes to a snap point to go on it.
 pub const SNAP_PIXELS: f32 = 8.0;
@@ -76,7 +76,7 @@ pub fn snapped(dragged: Moving, points: &[Frame], reach: Frame, delta: Frame) ->
 /// of `points` within `reach` frames of where `delta` takes it (the
 /// earlier point when two are as near), and that point; else `delta` as
 /// asked. The edge then still stops where the footage ends
-/// ([`super::reach`]), which can take it off the point.
+/// (the editor's footage reach), which can take it off the point.
 pub fn snapped_edge(edge: Frame, points: &[Frame], reach: Frame, delta: Frame) -> (Frame, Option<Frame>) {
     let to = edge + delta;
     match points.iter().map(|&p| ((p - to).abs(), p)).filter(|c| c.0 <= reach).min() {

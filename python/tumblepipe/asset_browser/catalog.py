@@ -1046,7 +1046,12 @@ class PipelineCatalog(Catalog):
 
     def can_refresh_thumbnail(self, asset: Asset) -> bool:
         """Every card may re-fetch its thumbnail: an edit's follows its
-        first clip's shot (#62), so it changes when the cut does."""
+        first clip's shot (#62), so it changes when the cut does. An
+        asset's or shot's card has it as **Thumbnail ▸ Refresh** in its own
+        menu (TP #129), so the browser's separate entry stays off it."""
+        match self._card(asset.id):
+            case GroupContainer() | SceneContainer() | EntityCard():
+                return False
         return True
 
     def delete_entity(self, asset_id):

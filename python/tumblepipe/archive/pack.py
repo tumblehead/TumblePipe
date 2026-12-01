@@ -160,7 +160,7 @@ def _derived_entries(plan: Plan) -> list[dict]:
         elif item.kind == Kind.RENDER and decision.reason == Reason.RENDER:
             entries[key] = dict(
                 kind='render', root=item.root, unit=item.unit, version=item.version,
-                published=item.published,
+                published=item.published and not item.partial and not item.unreadable,
             )
     # Renders: only the latest version of each series is worth re-making,
     # its newest published one: a check render (Farm Submit's Step,

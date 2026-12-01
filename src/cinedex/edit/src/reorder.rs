@@ -25,13 +25,13 @@
 //! So a clip dragged among clips that touch swaps into the order with
 //! them touching still, the track as long as it was; the gaps between the
 //! clips that move stay as they were; and no clip of another track moves.
-//! A place that is free is left to [`super::landing`]: this rule is only
+//! A place that is free is left to [`crate::landing`]: this rule is only
 //! for a drop on a clip.
 //!
 //! The editor does it as [`Op::Move`]s ([`rearrange_ops`]), one undo step.
 
-use th_edit::document::{ClipRef, Frame, Source, TrackRef};
-use th_edit::ops::Op;
+use crate::document::{ClipRef, Frame, TrackRef};
+use crate::ops::Op;
 
 /// Where each clip of a track (`spans`, each `(at, end)`, in order) starts
 /// once clip `dragged`, asked to start at `asked`, goes in among the others
@@ -81,7 +81,7 @@ pub fn reorder(spans: &[(Frame, Frame)], dragged: usize, asked: Frame) -> Option
 /// that changes place is first moved past the end of all of them, then
 /// to its place, so no move is ever onto another clip. In the order the
 /// editor applies them, each naming its clip by where it is then.
-pub fn rearrange_ops(track: TrackRef, spans: &[(Frame, Frame)], placed: &[Frame]) -> Vec<Op<Source>> {
+pub fn rearrange_ops<S>(track: TrackRef, spans: &[(Frame, Frame)], placed: &[Frame]) -> Vec<Op<S>> {
     // Each clip as it is now: (which, at, length), kept in track order.
     let mut now: Vec<(usize, Frame, Frame)> = spans.iter().enumerate().map(|(i, &(a, e))| (i, a, e - a)).collect();
     let changed: Vec<usize> = (0..spans.len()).filter(|&i| placed.get(i).is_some_and(|&p| p != spans[i].0)).collect();
@@ -107,9 +107,9 @@ pub fn rearrange_ops(track: TrackRef, spans: &[(Frame, Frame)], placed: &[Frame]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::{Source, Track, VideoClip, WorkingEdit};
+    use crate::ops::{Available, Sources, apply};
     use proptest::prelude::*;
-    use th_edit::document::{Track, VideoClip, WorkingEdit};
-    use th_edit::ops::{Available, Sources, apply};
 
     /// A track's clips, each `(at, end)`, in order: gaps of 0 to 11
     /// frames (often none) between clips 1 to 30 long.
@@ -136,7 +136,7 @@ mod tests {
         }
     }
 
-    const V1: TrackRef = TrackRef { kind: th_edit::document::TrackKind::Video, index: 0 };
+    const V1: TrackRef = TrackRef { kind: crate::document::TrackKind::Video, index: 0 };
 
     /// A video track of slugs over `spans`, each named by its index.
     fn edit_of(spans: &[(Frame, Frame)]) -> WorkingEdit {

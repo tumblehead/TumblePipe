@@ -410,7 +410,12 @@ impl Hand {
     /// row), and let go.
     fn drag(&mut self, editor: &mut Editor, clip: ClipRef, grip: Grip, dx: EditFrame, row_y: Option<f32>) {
         let alt = matches!(grip, Grip::RollHead | Grip::RollTail | Grip::Slip);
-        self.hold_alt(editor, alt);
+        // A slip is Ctrl+Alt (Cmd+Option) on the body: Alt alone copies.
+        if grip == Grip::Slip {
+            self.hold(editor, Modifiers { alt, ..Modifiers::COMMAND });
+        } else {
+            self.hold_alt(editor, alt);
+        }
         let from = self.grip_point(editor, clip, grip);
         self.press(editor, from);
         let edge = matches!(grip, Grip::Head | Grip::Tail | Grip::RollHead | Grip::RollTail);
@@ -866,7 +871,7 @@ proptest! {
                 // are free and nothing is near enough to snap to, else on a
                 // snap point within 8 pixels or the nearest free place
                 // beside what is in the way. Let go on other clips of its
-                // track, it goes in between them (`tracks::reorder`): the
+                // track, it goes in between them (`th_edit::reorder`): the
                 // clips between where it was and where it goes move over
                 // by one shift, never more than its length, to make room.
                 // Nothing of another track moves.
@@ -1641,12 +1646,14 @@ fn a_render_on_its_way_shows_on_its_shots_clips() {
 
 mod clip_rows;
 mod dialogs;
+mod drag_live;
 mod flat_new_shot;
 mod flip_and_menus;
 mod picks;
 mod placement;
 mod range_shot;
 mod rendering_versions;
+mod saving;
 
 mod track_menu;
 mod view;

@@ -16,8 +16,9 @@ is one of, its number, and whether it finished:
   incomplete *and* unknown provenance, which the plan flags;
 - a render version is a ``vNNNN`` folder or a ``vNNNN.<ext>`` movie; a
   folder whose ``context.json`` says ``published: false`` is a check render
-  (Farm Submit's Step, ``pipe.paths.render.is_published``), never its
-  series' latest render.
+  (Farm Submit's Step, ``pipe.paths.render.is_published``), and one that
+  records ``frame_ranges`` is a partial (multi-range / Frame List) render
+  (``Item.partial``); neither is ever its series' latest render.
 
 Classification is by layout, so it works on any project the pipeline wrote,
 including a delivered one opened years later without TumblePipe's config
@@ -105,6 +106,15 @@ class Item:
     #: False for a check render's files (a render version whose
     #: context.json says ``published: false``)
     published: bool = True
+    #: True for a partial render's files (a multi-range / Frame List render,
+    #: whose context.json records ``frame_ranges``) and its review movies:
+    #: published, so not a check render, but never complete
+    partial: bool = False
+    #: True for the files of a render version whose context.json is there but
+    #: cannot be read (half written, not an object): its record is lost, so it
+    #: is ``published=False`` as ``pipe.paths.render.is_published`` reads it,
+    #: and never a series' latest. Not a check render
+    unreadable: bool = False
 
     def path(self, roots: ProjectRoots) -> Path:
         return roots.get(self.root).path.joinpath(*self.rel.split('/'))
@@ -193,7 +203,7 @@ class _Classifier:
     def __init__(self, inventory: Inventory):
         self.inventory = inventory
         self._complete: dict[str, bool] = {}
-        self._published: dict[str, bool] = {}
+        self._published: dict[str, tuple[bool, bool, bool]] = {}
         self._layers: dict[str, list[str]] = {}
         self._venv: dict[tuple, bool] = {}
 
@@ -283,29 +293,42 @@ class _Classifier:
         complete = True if kind == Kind.STAGED else self._export_complete(root, parts[:index + 1])
         return self._unit_item(root, parts, size, kind, index, complete)
 
-    def _render_published(self, root: Root, unit: tuple[str, ...]) -> bool:
-        """Whether the render version folder ``unit`` is published: not a
-        check render, whose ``context.json`` says ``published: false``."""
+    def _render_state(self, root: Root, unit: tuple[str, ...]) -> tuple[bool, bool, bool]:
+        """``(published, partial, unreadable)`` of the render version folder
+        ``unit``: published unless its ``context.json`` says ``published:
+        false`` (a check render) or is there and cannot be read (unreadable,
+        as ``pipe.paths.render.is_published`` reads it; no context at all
+        is published); partial when it records ``frame_ranges`` (a
+        multi-range / Frame List render, the spelling of
+        ``farm.specs.frame_ranges.CONFIG_KEY``; kept literal, the archive
+        reads no config code)."""
         key = f'{root.purpose}:{_join(unit)}'
         if key not in self._published:
-            published = True
+            state = (True, False, False)
             try:
                 with long_path(root.path.joinpath(*unit, 'context.json')).open('r', encoding='utf-8') as handle:
                     context = json.load(handle)
-                published = not (isinstance(context, dict) and context.get('published', True) is False)
-            except (OSError, ValueError):
+                if isinstance(context, dict):
+                    state = (context.get('published', True) is not False, bool(context.get('frame_ranges')), False)
+                else:
+                    state = (False, False, True)
+            except FileNotFoundError:
                 pass
-            self._published[key] = published
+            except (OSError, ValueError):
+                state = (False, False, True)
+            self._published[key] = state
         return self._published[key]
 
-    def _movie_published(self, root: Root, parts: tuple[str, ...]) -> bool:
-        """Whether the review movie ``parts`` (``playblast/<entity>/<dept>/
-        <stem>_vNNNN.mp4``, or a layer's ``…/<dept>/<layer>/…_vNNNN.mov``)
-        is of a published render: a render department's review movie shares
-        its render version's name, ``render/<entity>/<dept>/<layer>/vNNNN``,
-        so it is of a check render when one of those is."""
+    def _movie_state(self, root: Root, parts: tuple[str, ...]) -> tuple[bool, bool, bool]:
+        """``(published, partial, unreadable)`` of the review movie ``parts``
+        (``playblast/<entity>/<dept>/<stem>_vNNNN.mp4``, or a layer's
+        ``…/<dept>/<layer>/…_vNNNN.mov``): a render department's review movie
+        shares its render version's name,
+        ``render/<entity>/<dept>/<layer>/vNNNN``, so it is of a check render
+        (partial or unreadable render) when one of those is."""
         if len(parts) < 3 or parts[0] != 'playblast':
-            return True
+            return True, False, False
+        published, partial, unreadable = True, False, False
         version_name = file_version(parts[-1])
         middle = parts[1:-1]
         for department in (middle, middle[:-1]):
@@ -317,9 +340,12 @@ class _Classifier:
                 except OSError:
                     self._layers[key] = []
             for layer in self._layers[key]:
-                if not self._render_published(root, ('render', *department, layer, version_name)):
-                    return False
-        return True
+                layer_published, layer_partial, layer_unreadable = self._render_state(
+                    root, ('render', *department, layer, version_name))
+                published = published and layer_published
+                partial = partial or layer_partial
+                unreadable = unreadable or layer_unreadable
+        return published, partial, unreadable
 
     def render_item(self, root: Root, parts, size) -> Item:
         index = _version_index(parts, stems=True)
@@ -328,8 +354,10 @@ class _Classifier:
         item = self._unit_item(root, parts, size, Kind.RENDER, index, True)
         if index == len(parts) - 1:
             # A vNNNN.<ext> movie: no context of its own, its render's
-            return replace(item, published=self._movie_published(root, tuple(parts)))
-        return replace(item, published=self._render_published(root, parts[:index + 1]))
+            published, partial, unreadable = self._movie_state(root, tuple(parts))
+        else:
+            published, partial, unreadable = self._render_state(root, parts[:index + 1])
+        return replace(item, published=published, partial=partial, unreadable=unreadable)
 
     def project_item(self, root: Root, parts, size) -> Item:
         rel = _join(parts)

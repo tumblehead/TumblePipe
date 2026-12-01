@@ -14,8 +14,11 @@ anything outside the pipeline (client material, the edit, delivery) unless
 ``_config/archive.json`` includes it. Caches and renders are derived and
 only go in when asked (``with_caches`` / ``with_renders``), and then only
 their latest complete version. A render's latest is its newest *published*
-version: a check render (Farm Submit's Step, ``published: false``) is never
-it, and is left out (``Reason.CHECK_RENDER``).
+version: a check render (Farm Submit's Step, ``published: false``) or a
+partial Frame List render (``frame_ranges``) is never it, and is left out
+(``Reason.CHECK_RENDER``, ``Reason.PARTIAL_RENDER``). A render whose
+``context.json`` is there but cannot be read counts as unpublished too, and
+is left out as ``Reason.UNREADABLE_RECORD``.
 
 **Only the latest export.** The pipeline's import nodes move to the latest
 version of each export when a workfile opens, so a workfile never needs an
@@ -53,6 +56,8 @@ class Reason:
     RENDER = 'render (opt in with renders)'
     RENDER_OLD = 'older render version'
     CHECK_RENDER = 'check render (stepped, never published)'
+    UNREADABLE_RECORD = "render whose context.json can't be read (never the shot's render)"
+    PARTIAL_RENDER = 'partial render (frame list or several ranges, never the full render)'
     NOT_PIPELINE = 'not pipeline data (client material, edit, delivery)'
     ENVIRONMENT = 'installed software (Python environment, node_modules)'
 
@@ -121,7 +126,7 @@ def _versions_by_series(items, kinds) -> dict[str, dict[int, bool]]:
     for item in items:
         if item.kind in kinds and item.unit is not None:
             key = f'{item.root}:{item.series}'
-            series[key][item.version] = item.complete and item.published
+            series[key][item.version] = item.complete and item.published and not item.partial
     return series
 
 
@@ -200,8 +205,12 @@ def make_plan(
         if kind == Kind.RENDER:
             if not options.with_renders:
                 return False, Reason.RENDER
+            if item.unit is not None and item.unreadable:
+                return False, Reason.UNREADABLE_RECORD
             if item.unit is not None and not item.published:
                 return False, Reason.CHECK_RENDER
+            if item.unit is not None and item.partial:
+                return False, Reason.PARTIAL_RENDER
             if item.unit is not None and item.version != latest_of(renders, item):
                 return False, Reason.RENDER_OLD
             return True, Reason.INCLUDED

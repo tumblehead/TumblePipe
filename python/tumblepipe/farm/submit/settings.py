@@ -300,12 +300,10 @@ FIELDS: tuple[Field, ...] = (
     # darkened, on by default as before it could be turned off.
     Field('pb_ao', 'playblast', 'Ambient occlusion', prop='playblast.ao',
           default=True, kind='bool'),
-    # Where that occlusion comes from (specs.playblast.PLAYBLAST_AO_METHODS):
-    # screen space, as before there was a choice, or radiance cascades on
-    # the GPU (a CPU render, the farm's by default, draws screen space). An entity
-    # without playblast.ao_method plays screen space.
-    Field('pb_ao_method', 'playblast', 'Occlusion method',
-          prop='playblast.ao_method', default='screen', kind='str'),
+    # Where it comes from is not a choice (TP #127): radiance cascades on
+    # the GPU, screen space on the CPU (the farm's by default). An entity's
+    # old playblast.ao_method, and a saved form's pb_ao_method, are not read
+    # (specs.playblast.RETIRED_LOOK_KEYS).
     # The viewport renderer's shadows from the scene's lights, on by
     # default as before they could be turned off.
     Field('pb_shadows', 'playblast', 'Shadows', prop='playblast.shadows',
@@ -349,7 +347,7 @@ PLAYBLAST_LOOK_KEYS = {
     'pb_lighting': 'lighting', 'pb_cull': 'cull',
     'pb_transparency': 'transparency', 'pb_light': 'light',
     'pb_samples': 'samples', 'pb_materials': 'materials',
-    'pb_ao': 'ao', 'pb_ao_method': 'ao_method', 'pb_shadows': 'shadows',
+    'pb_ao': 'ao', 'pb_shadows': 'shadows',
     'pb_motion_blur': 'motion_blur', 'pb_dof': 'dof',
     'pb_blur_samples': 'blur_samples',
 }

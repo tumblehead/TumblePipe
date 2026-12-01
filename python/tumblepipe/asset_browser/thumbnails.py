@@ -3,14 +3,17 @@
 Each pipeline asset / shot stores its thumbnail as ``thumbnail.png``
 next to ``description.txt`` in the entity's project-share folder.
 :class:`ThumbnailManager` resolves that path, serves it to the
-browser via :meth:`get_thumbnail`, and provides two write-side
-actions:
+browser via :meth:`get_thumbnail`, and provides three write-side
+actions, the card menu's **Thumbnail ▸** submenu with :meth:`refresh`:
 
-- :meth:`select` — open a file picker and copy a chosen image.
 - :meth:`capture` — flipbook one frame from the active Scene Viewer.
+- :meth:`capture_region` — mark a region of the screen, snipping-tool
+  style (``util.screen_region_qt``), and save its pixels (TP #129).
+- :meth:`select` — open a file picker and copy a chosen image.
 
-Both write actions then ask the open browsers to drop the card's cached
-thumbnail and re-fetch the detail panel (:meth:`BrowserRefresh.thumbnail`).
+Each write action then asks the open browsers to drop the card's cached
+thumbnail and re-fetch the detail panel (:meth:`BrowserRefresh.thumbnail`),
+which is also all :meth:`refresh` does.
 """
 
 from __future__ import annotations
@@ -61,8 +64,9 @@ class ThumbnailManager:
 
     # ── Write actions ────────────────────────────────────
     #
-    # Both run behind a card menu entry, which is their failure boundary
-    # (menus.reporting_menu): anything that goes wrong raises.
+    # Each runs behind a card menu entry, which is its failure boundary
+    # (menus.reporting_menu): anything that goes wrong raises. The region
+    # grab finishes later, from the overlay, so it reports for itself.
 
     def select(self, asset_id: str) -> None:
         """Pick an image off disk and write it to the asset's
@@ -88,15 +92,64 @@ class ThumbnailManager:
         if img.isNull():
             raise ValueError(f"{src} is not an image Houdini's Qt can read")
 
+        self._write(asset_id, out_path, img, f"Thumbnail set for {asset_id}")
+
+    def refresh(self, asset_id: str) -> None:
+        """Drop the card's cached thumbnail and load it again (the browser
+        clears its disk and memory copies), for a sidecar changed on disk."""
+        self._refresh.thumbnail(asset_id)
+
+    def capture_region(self, asset_id: str) -> None:
+        """Let the artist mark a region of the screen, snipping-tool style,
+        and save its pixels as the asset's ``thumbnail.png``: a marked
+        square at 512 x 512 like :meth:`capture`, a free rectangle (Shift)
+        with its long edge 512. Esc cancels and leaves the sidecar alone.
+
+        Returns at once; the overlay opens once the menu has closed, and
+        what goes wrong after that is reported under the entry's name."""
+        from tumblepipe.pipe.houdini.ui.report import report_failure, reporting
+        from tumblepipe.util.screen_region_qt import grab_region
+
+        out_path = self.thumbnail_path(asset_id)
+        if out_path is None:
+            return
+        action = f"Capture Region for {asset_id}"
+
+        def save(image) -> None:
+            reporting(action, lambda: self.save_region(asset_id, image))()
+
+        grab_region(save, on_error=lambda exc: report_failure(action, exc))
+
+    def save_region(self, asset_id: str, image) -> None:
+        """Save a grabbed screen region (a ``QImage``) as the asset's
+        thumbnail, at :func:`~tumblepipe.util.screen_region.thumbnail_size`."""
+        from PySide6.QtCore import Qt
+        from tumblepipe.util.screen_region import thumbnail_size
+
+        out_path = self.thumbnail_path(asset_id)
+        if out_path is None:
+            return
+        if image.isNull() or image.width() == 0 or image.height() == 0:
+            raise ValueError("the marked region holds no pixels")
+        width, height = thumbnail_size(image.width(), image.height())
+        scaled = image.scaled(
+            width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation,
+        )
+        self._write(
+            asset_id, out_path, scaled, f"Captured thumbnail for {asset_id}",
+        )
+
+    def _write(self, asset_id: str, out_path: Path, img, message: str) -> None:
+        """Write *img* as PNG to the sidecar *out_path*, say *message* in
+        the status bar and refresh the card."""
+        import hou
+
         out_path.parent.mkdir(parents=True, exist_ok=True)
         if not img.save(str(out_path), "PNG"):
             raise OSError(f"could not write the thumbnail to {out_path}")
 
-        log.info("Set thumbnail for %s -> %s", asset_id, out_path)
-        hou.ui.setStatusMessage(
-            f"Thumbnail set for {asset_id}",
-            severity=hou.severityType.Message,
-        )
+        log.info("%s -> %s", message, out_path)
+        hou.ui.setStatusMessage(message, severity=hou.severityType.Message)
         self._refresh.thumbnail(asset_id)
 
     def capture(self, asset_id: str) -> None:

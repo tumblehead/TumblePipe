@@ -123,6 +123,62 @@ pub fn load_working(project: &Project, name: &str, version: &str) -> Result<Work
     WorkingEdit::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The working version a save writes after `versions` (an edit's, in any
+/// order): one past the highest, `v0001` for an edit never saved. What the
+/// Save dialog names and [`save_working`] writes are both this.
+pub fn next_version_after(versions: &[String]) -> String {
+    version_name(versions.iter().map(|v| version_key(v)).max().map_or(1, |highest| highest + 1))
+}
+
+/// The working version a save of edit `name` would write now.
+pub fn next_working_version(project: &Project, name: &str) -> Result<String, String> {
+    Ok(next_version_after(&working_versions(project, name)?))
+}
+
+/// Where a cut is saved, as the name typed for it says: a new edit, or an
+/// edit the project has, whose next version it becomes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveTarget {
+    New(String),
+    Existing(String),
+}
+
+/// Where a save under the name `typed` goes, the project's edits being
+/// `edits`: the edit of that name when there is one (spaces around the name
+/// ignored), else a new edit. Refused: a name not of letters and digits,
+/// and a case variant of an edit's name (the config refuses those as new
+/// edits, and guessing which edit was meant is not done).
+pub fn save_target(typed: &str, edits: &[String]) -> Result<SaveTarget, String> {
+    let name = typed.trim();
+    if let Some(problem) = entity_name_problem(name) {
+        return Err(format!("An edit's name {problem}"));
+    }
+    if edits.iter().any(|e| e == name) {
+        return Ok(SaveTarget::Existing(name.to_owned()));
+    }
+    if let Some(other) = edits.iter().find(|e| e.eq_ignore_ascii_case(name)) {
+        return Err(format!("There is an edit {other}: type its name as it is spelled to save into it"));
+    }
+    Ok(SaveTarget::New(name.to_owned()))
+}
+
+/// Delete edit `name`: its folders (working versions, autosave, published
+/// versions) move to the storage roots' `_deleted/<stamp>/` folders, all
+/// or nothing ([`crate::entities::delete_entity`]), and it leaves the
+/// project's edits. The master edit stops being the master. The folders
+/// moved, `(from, to)`.
+pub fn delete_edit(project: &Project, name: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    if !list_edits(project)?.iter().any(|e| e == name) {
+        return Err(format!("there is no edit {name}"));
+    }
+    let was_master = crate::master::master_edit(project)?.as_deref() == Some(name);
+    let moved = crate::entities::delete_entity(project, &edit_uri(name), &crate::entities::archive_stamp()).map_err(|e| e.to_string())?;
+    if was_master {
+        crate::master::set_master_edit(project, None)?;
+    }
+    Ok(moved)
+}
+
 /// Write `contents` to `path`, which must not exist yet.
 fn write_new(path: &Path, contents: &[u8]) -> Result<(), String> {
     use std::io::Write;
@@ -137,8 +193,7 @@ pub fn save_working(project: &Project, name: &str, edit: &WorkingEdit, from: Opt
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // One past the highest, retried if another saver takes it first.
     for _ in 0..16 {
-        let next = working_versions(project, name)?.last().map_or(1, |v| version_key(v) + 1);
-        let version = version_name(next);
+        let version = next_version_after(&working_versions(project, name)?);
         match write_new(&dir.join(working_file(name, &version)), edit.to_json().as_bytes()) {
             Ok(()) => {
                 let context = json!({
@@ -653,6 +708,114 @@ mod tests {
                     .collect(),
             };
             prop_assert_eq!(got, want);
+        }
+    }
+
+    mod managing {
+        use super::*;
+
+        fn name() -> impl Strategy<Value = String> {
+            "[A-Z][a-z]{1,6}[0-9]?"
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+            /// The version the Save dialog names is the one the save
+            /// writes: one past the highest there, whatever versions an
+            /// edit has (gaps, any order), so never one already there.
+            #[test]
+            fn the_named_version_is_the_one_a_save_writes(codes in prop::collection::btree_set(1u64..40, 0..5)) {
+                let (_dir, root) = make_project();
+                let project = Project::open(&root, &root).unwrap();
+                create_edit(&project, "Main").unwrap();
+                let project = Project::open(&root, &root).unwrap();
+                let dir = working_dir(&project, "Main").unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                for code in &codes {
+                    std::fs::write(dir.join(working_file("Main", &version_name(*code))), working().to_json()).unwrap();
+                }
+                let named = next_working_version(&project, "Main").unwrap();
+                let versions = working_versions(&project, "Main").unwrap();
+                prop_assert!(!versions.contains(&named));
+                prop_assert!(versions.iter().all(|v| version_key(v) < version_key(&named)));
+                let written = save_working(&project, "Main", &working(), versions.last().map(String::as_str), "").unwrap();
+                prop_assert_eq!(&written, &named);
+                prop_assert_eq!(next_working_version(&project, "Main").unwrap(), next_version_after(&[written]));
+            }
+
+            /// A typed name saves into the edit of that name when there
+            /// is one, else into a new edit; a name of other characters,
+            /// and another spelling of an edit's name, are refused.
+            #[test]
+            fn a_typed_name_finds_its_edit(edits in prop::collection::btree_set(name(), 0..5), typed in name(), pad in "[ ]{0,2}", pick in any::<prop::sample::Index>()) {
+                let edits: Vec<String> = edits.into_iter().collect();
+                let padded = format!("{pad}{typed}{pad}");
+                let got = save_target(&padded, &edits);
+                if edits.contains(&typed) {
+                    prop_assert_eq!(got, Ok(SaveTarget::Existing(typed.clone())));
+                } else if edits.iter().any(|e| e.eq_ignore_ascii_case(&typed)) {
+                    prop_assert!(got.is_err());
+                } else {
+                    prop_assert_eq!(got, Ok(SaveTarget::New(typed.clone())));
+                }
+                if !edits.is_empty() {
+                    let some = pick.get(&edits);
+                    prop_assert_eq!(save_target(some, &edits), Ok(SaveTarget::Existing(some.clone())));
+                    let shouted = some.to_uppercase();
+                    if !edits.contains(&shouted) {
+                        prop_assert!(save_target(&shouted, &edits).is_err(), "{} saved beside {}", shouted, some);
+                    }
+                }
+                let spaced = format!("{typed} cut");
+                prop_assert!(save_target(&spaced, &edits).is_err());
+                prop_assert!(save_target("", &edits).is_err());
+            }
+
+            /// Deleting an edit takes it out of the project's edits and
+            /// moves its folders to `_deleted`, leaving every other edit
+            /// and its versions as they were; the master stops being the
+            /// master when it is the one deleted, and a new edit of the
+            /// same name starts again at v0001.
+            #[test]
+            fn deleting_an_edit_leaves_the_others(edits in prop::collection::btree_set(name(), 1..4), pick in any::<prop::sample::Index>(), master in any::<prop::sample::Index>(), saves in 1usize..3) {
+                let (_dir, root) = make_project();
+                let project = Project::open(&root, &root).unwrap();
+                let edits: Vec<String> = edits.into_iter().collect();
+                for e in &edits {
+                    create_edit(&Project::open(&root, &root).unwrap(), e).unwrap();
+                }
+                let project_now = || Project::open(&root, &root).unwrap();
+                for e in &edits {
+                    for _ in 0..saves {
+                        save_working(&project_now(), e, &working(), None, "").unwrap();
+                    }
+                }
+                drop(project);
+                let gone = pick.get(&edits).clone();
+                let master = master.get(&edits).clone();
+                crate::master::set_master_edit(&project_now(), Some(&master)).unwrap();
+                let moved = delete_edit(&project_now(), &gone).unwrap();
+                prop_assert!(!moved.is_empty());
+                for (from, to) in &moved {
+                    prop_assert!(!from.exists() && to.exists());
+                    prop_assert!(crate::storage::slashed(to).contains("/_deleted/"));
+                }
+                let project = project_now();
+                let left = list_edits(&project).unwrap();
+                prop_assert!(!left.contains(&gone));
+                for e in edits.iter().filter(|e| **e != gone) {
+                    prop_assert!(left.contains(e));
+                    prop_assert_eq!(working_versions(&project, e).unwrap().len(), saves);
+                }
+                let now_master = crate::master::master_edit(&project).unwrap();
+                prop_assert_eq!(now_master, (master != gone).then(|| master.clone()));
+                prop_assert!(delete_edit(&project, &gone).is_err(), "deleted twice");
+                create_edit(&project, &gone).unwrap();
+                let project = project_now();
+                prop_assert_eq!(working_versions(&project, &gone).unwrap(), Vec::<String>::new());
+                prop_assert_eq!(save_working(&project, &gone, &working(), None, "").unwrap(), "v0001");
+            }
         }
     }
 }

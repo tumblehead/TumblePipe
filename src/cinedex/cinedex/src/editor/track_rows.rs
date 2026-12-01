@@ -99,17 +99,21 @@ pub(crate) fn fresh_name<N: AsRef<str>>(letter: char, taken: &[N]) -> String {
     format!("{letter}{number}")
 }
 
-/// The ops a drag's `op` is done with: a clip moved onto the spare layer
-/// (the video track one past the top) first makes that track, in the same
-/// undo step; anything else is the op alone.
+/// The ops a drag's `op` is done with: a clip moved (or a copy put) onto
+/// the spare layer (the video track one past the top) first makes that
+/// track, in the same undo step; anything else is the op alone.
 pub(crate) fn landing<S>(edit: &Edit<S>, op: Op<S>) -> Vec<Op<S>> {
-    match &op {
-        Op::Move { clip, to, .. } if clip.track.kind == TrackKind::Video && to.kind == TrackKind::Video && to.index == edit.video.len() => {
-            let taken: Vec<&str> = edit.video.iter().map(|t| t.name.as_str()).collect();
-            vec![Op::AddTrack { kind: TrackKind::Video, name: fresh_name('V', &taken) }, op]
-        }
-        _ => vec![op],
+    let spare = |to: &TrackRef| to.kind == TrackKind::Video && to.index == edit.video.len();
+    let onto_spare = match &op {
+        Op::Move { clip, to, .. } => clip.track.kind == TrackKind::Video && spare(to),
+        Op::Place { track, clip: th_edit::ops::NewClip::Video(_) } => spare(track),
+        _ => false,
+    };
+    if !onto_spare {
+        return vec![op];
     }
+    let taken: Vec<&str> = edit.video.iter().map(|t| t.name.as_str()).collect();
+    vec![Op::AddTrack { kind: TrackKind::Video, name: fresh_name('V', &taken) }, op]
 }
 
 /// What the rows leave out, for the line under them; None when every track

@@ -7,6 +7,7 @@ dailies live in ``paths.review``.
 """
 
 import fnmatch
+import logging
 import os
 import threading
 from contextlib import contextmanager
@@ -66,11 +67,38 @@ def _cached(key, read):
         cache[key] = read()
     return cache[key]
 
-def _read_context(context_path: Path) -> Optional[dict]:
-    """A version's ``context.json`` as read, None when it has none."""
+class _Unreadable:
+    """What :func:`_read_context` gives for a ``context.json`` that is there
+    but cannot be read: half written, not JSON, not an object, or refused by
+    the disk. Not the same as no context: a version without one was not made
+    by a render submission, a version with an unreadable one is one whose
+    record is lost, so it is never read as the shot's render."""
+    def __repr__(self): return 'UNREADABLE'
+
+UNREADABLE = _Unreadable()
+_warned_unreadable: set[str] = set()
+
+def _read_context(context_path: Path):
+    """A version's ``context.json`` as read: the dict, None when it has none,
+    :data:`UNREADABLE` when it is there and cannot be read (said once in the
+    log, naming the file)."""
     def read():
-        if not context_path.exists(): return None
-        return load_json(context_path)
+        try:
+            context = load_json(context_path)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            reason = f'{type(error).__name__}: {error}'
+        else:
+            if isinstance(context, dict): return context
+            reason = 'it does not hold a JSON object'
+        if str(context_path) not in _warned_unreadable:
+            _warned_unreadable.add(str(context_path))
+            logging.warning(
+                f"{context_path} cannot be read ({reason}); this render version "
+                "is skipped, older versions are used instead"
+            )
+        return UNREADABLE
     return _cached(('context', str(context_path)), read)
 
 def _folder_names(folder: Path) -> tuple[str, ...]:
@@ -93,7 +121,7 @@ def _load_frame_range(context_path: Path) -> Optional[BlockRange]:
     submission and has no range to check frames against.
     """
     context = _read_context(context_path)
-    if context is None: return None
+    if context is None or context is UNREADABLE: return None
     return BlockRange(
         context['first_frame'],
         context['last_frame'],
@@ -105,9 +133,13 @@ def is_published(context_path: Path) -> bool:
     read as the shot's render: False for a check render (Farm Submit's Step,
     ``farm.pipelines.post_render.Shot.check_render``), which records
     ``published: false``. Its frames are complete on its step and stay on
-    disk to view, but have gaps a comp, the edit or a daily cannot use."""
+    disk to view, but have gaps a comp, the edit or a daily cannot use.
+    False too for a ``context.json`` that is there but cannot be read
+    (:data:`UNREADABLE`): the version is not usable, and the ones before it
+    still resolve. A version with no ``context.json`` stays published."""
     context = _read_context(context_path)
     if context is None: return True
+    if context is UNREADABLE: return False
     return context.get('published', True) is not False
 
 def check_step(context: dict) -> Optional[int]:

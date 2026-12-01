@@ -11,7 +11,7 @@
 //! on, so the tests hold it to its rules: nothing that changes the cut on an
 //! edit that cannot change, nothing at a frame where none was clicked.
 //!
-//! No Paste: the editor has no copy or clipboard to paste from.
+//! No Paste row: Ctrl+C / Ctrl+V on the tracks copy and paste clips (TP #131).
 
 use th_edit::document::{ClipRef, TrackKind, TrackRef};
 use th_edit::ops::Op;

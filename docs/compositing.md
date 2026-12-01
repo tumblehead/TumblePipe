@@ -697,8 +697,8 @@ units, assuming metres. The occlusion is worked out for every sample, not
 once per pixel, so it is anti-aliased with the rest of the picture: a chair
 leg's contact shadow does not spill onto the wall behind it, and creases
 and frame edges do not crawl as the camera moves. A tier fades in as it
-grows past a pixel on screen. On the GPU the occlusion can instead come
-from radiance cascades (**Occlusion method**: Radiance cascades): probes a
+grows past a pixel on screen. On the GPU the occlusion comes instead
+from radiance cascades (always, since v1.140.0): probes a
 few pixels apart look out over their hemisphere up to 6 m, so a corner, a
 floor under furniture and the gap between stacked boxes darken broadly, as
 in a Karma render, where the screen-space tiers darken creases and edges.
@@ -708,7 +708,7 @@ beside it and the shadow side of a ball picks up the floor's light, about
 as Karma's first diffuse bounce does. It costs about as much as the
 screen-space occlusion. The CPU, which the farm and
 husk use unless told otherwise (`TH_PLAYBLAST_GPU=1`, below), draws the
-screen-space occlusion whatever the setting. Details in [Development → hdThPlayblast: radiance cascade
+screen-space occlusion. Details in [Development → hdThPlayblast: radiance cascade
 occlusion](development.md#hdthplayblast-radiance-cascade-occlusion).
 Then it shades as the dialog's **Shading** says:
 
@@ -747,9 +747,10 @@ faces left out, whatever Hydra asks or the mesh's `doubleSided`),
 `th:transparency` (`on`, the default: a see-through material or
 `displayOpacity` blends over what is behind it; or `off`: every mesh drawn
 opaque, whatever its opacity), `th:ao`
-(bool, on by default; the `occlusion` shading always draws it),
-`th:aoMethod` (`screen`, the default, or `cascades`: where the occlusion
-comes from, cascades on the GPU only and with one bounce of light),
+(bool, on by default; the `occlusion` shading always draws it; on the GPU
+it is the radiance-cascade probe gather, with one bounce of light in lit
+and clay shading, on the CPU screen space: not a choice since v1.140.0,
+and an old `th:aoMethod` is not read),
 `th:shadows` (bool, on by default:
 the scene lights' shadows, a big light's soft as Karma's: cast from
 points spread over it) and
@@ -757,15 +758,13 @@ points spread over it) and
 unset, the delegate reads `TH_PLAYBLAST_SHADING`, `TH_PLAYBLAST_LIGHTING`,
 `TH_PLAYBLAST_CULL`, `TH_PLAYBLAST_TRANSPARENCY`, `TH_PLAYBLAST_AO`
 (`1`/`on` draws the occlusion, any other value turns it off),
-`TH_PLAYBLAST_AO_METHOD` (`screen` or `cascades`),
 `TH_PLAYBLAST_SHADOWS` (the same: `1`/`on` casts them) and
 `TH_PLAYBLAST_SAMPLES`; the farm worker passes the dialog's shading,
-lighting, culling, transparency, occlusion, occlusion method and shadows
+lighting, culling, transparency, occlusion and shadows
 that way (the playblast's **Shading**, **Lighting**, **Culling**,
-**Transparency**, **Occlusion**, **Occlusion method** and **Shadows**, and
+**Transparency**, **Occlusion** and **Shadows**, and
 the th::playblast nodes' **Shading**, **Lighting**, **Backface Culling**,
-**Transparency**, **Ambient Occlusion**, **Occlusion Method** and
-**Shadows**)
+**Transparency**, **Ambient Occlusion** and **Shadows**)
 and leaves the samples at the default, eight. On HideAndReek/010 one sample a pixel takes about 0.14 s a frame,
 four 0.27 s, eight 0.34 s and sixteen 0.56 s.
 
@@ -830,8 +829,7 @@ there too, read again for every frame. `th:interactive` (bool, or
 it is on in Houdini's viewer and off elsewhere, so husk and the farm render
 every frame to the end as before. `th:alpha` defaults to on with it.
 The viewer's **Display Options → Render** tab lists TumbleView's settings
-(Shading, Headlight Only, Ambient Occlusion, Radiance Cascades Occlusion
-(GPU), Shadows, See-Through Surfaces,
+(Shading, Headlight Only, Ambient Occlusion, Shadows, See-Through Surfaces,
 Cull Back Faces, Samples per Pixel, Motion Blur, Depth of Field, Blur
 Samples, Transparent Background, Draw on the GPU). Each starts at what the
 viewer draws without it, a `TH_PLAYBLAST_*` variable included when one is

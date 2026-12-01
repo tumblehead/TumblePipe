@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use primer::prelude::*;
 use serde_json::json;
 use th_edit::document::{Frame as EditFrame, FrozenSource, Source, TrackRef};
+use th_pipe::edit_files::SaveTarget;
 use th_pipe::edits::EditSources;
 use th_pipe::master::Change;
 use th_pipe::{Project, edit_files, master, media};
 
 use crate::editing::Origin;
 use crate::rpc::{self, Refusal};
-use crate::{editing, look};
+use crate::{editing, look, recent_edits};
 
 use super::document_io::edit_listings;
 use super::{Editor, Message, bin_menu, export_dialog, timeline_dialog, timeline_menu};
@@ -66,17 +67,30 @@ pub(super) enum Dialog {
         edits: Vec<EditListing>,
         problem: Option<String>,
     },
-    /// A new working version of the named edit.
+    /// A new working version of edit `name`: `version`, the one the save
+    /// writes (one past the newest there when the dialog opened).
     Save {
         note: String,
         warning: Option<String>,
+        name: String,
+        version: String,
     },
-    /// A new edit (or a new one from a published version).
+    /// The cut saved under a name typed: a new edit, or one of the
+    /// project's `edits` (each with the version a save into it writes), as
+    /// its next version (TP #132).
     SaveAs {
         name: String,
         note: String,
         /// Save was pressed: an empty name says so under the field too.
         tried: bool,
+        edits: Vec<(String, String)>,
+    },
+    /// Delete edit `name`? `master`: it is the master edit; `here`: it is
+    /// the edit this window has open.
+    DeleteEdit {
+        name: String,
+        master: bool,
+        here: bool,
     },
     /// For the master edit, `changes` are the shot changes it offers;
     /// `problem` is why it cannot be published.
@@ -139,6 +153,13 @@ pub enum OpenDialog {
     NewShot,
     /// Another name for this track.
     RenameTrack(TrackRef),
+}
+
+/// Where Save As saves the name typed, the project's edits being `edits`
+/// (`th_pipe::edit_files::save_target`).
+fn save_as_target(typed: &str, edits: &[(String, String)]) -> Result<SaveTarget, String> {
+    let names: Vec<String> = edits.iter().map(|(name, _)| name.clone()).collect();
+    edit_files::save_target(typed, &names)
 }
 
 /// What the autosave tick does with an edit's autosave.
@@ -210,33 +231,79 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                                 .on_press(move || Message::OpenEdit(published.clone())),
                         );
                     }
+                    let name = e.name.clone();
+                    line = line.push(
+                        look::button(Id::new(format!("delete {i}")), text("Delete\u{2026}").font_size(12.0))
+                            .padding(Padding::from([3.0, 10.0]))
+                            .on_press(move || Message::AskDeleteEdit(name.clone())),
+                    );
                     rows = rows.push(line);
                 }
                 page = page.push(rows);
             }
             buttons = buttons.push(choice("cancel", "Close", Message::Dismiss));
         }
-        Dialog::Save { note, warning } => {
-            page = page.push(heading(&format!("Save {title}")));
+        Dialog::Save { note, warning, name, version } => {
+            // The version the save writes, not the one open (Remy: it said
+            // v0001 and wrote v0002).
+            page = page.push(heading(&format!("Save {name} {version}")));
             if let Some(w) = warning {
                 page = page.push(text(w.clone()).font_size(12.0).color(look::caution()));
             }
             page = page.push(label("Note (what changed)")).push(field("note", note, Field::Note, "optional"));
             buttons = buttons.push(choice("ok", "Save", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
         }
-        Dialog::SaveAs { name, note, tried } => {
-            page = page.push(heading("Save as a new edit")).push(label("Name (letters and digits)")).push(field(
-                "name",
-                name,
-                Field::Name,
-                "Main",
-            ));
+        Dialog::SaveAs { name, note, tried, edits } => {
+            page = page
+                .push(heading("Save as an edit"))
+                .push(label("Name (letters and digits): a new edit, or one of the project's to save as its next version"))
+                .push(field("name", name, Field::Name, "Main"));
+            let mut save = "Save".to_owned();
             // Under the field as it is typed, not in the status bar (#25).
-            if let Some(problem) = editing::edit_name_problem(name).filter(|_| *tried || !name.trim().is_empty()) {
-                page = page.push(text(problem).font_size(12.0).color(look::error()));
+            match save_as_target(name, edits) {
+                Err(problem) if *tried || !name.trim().is_empty() => {
+                    page = page.push(text(problem).font_size(12.0).color(look::error()));
+                }
+                Ok(SaveTarget::Existing(into)) => {
+                    let version = edits.iter().find(|(e, _)| *e == into).map_or("", |(_, v)| v.as_str());
+                    page = page.push(
+                        text(format!(
+                            "{into} is one of the project's edits: this cut becomes its next version, {version}. Its earlier versions stay."
+                        ))
+                        .font_size(12.0)
+                        .color(look::caution()),
+                    );
+                    save = format!("Save into {into}");
+                }
+                _ => {}
+            }
+            if !edits.is_empty() {
+                page = page.push(label("The project's edits (click one to save into it)"));
+                let mut names = row().spacing(6.0);
+                for (i, (edit, _)) in edits.iter().enumerate() {
+                    let picked = edit.clone();
+                    names = names.push(
+                        look::button(Id::new(format!("into {i}")), text(edit.clone()).font_size(12.0))
+                            .padding(Padding::from([3.0, 10.0]))
+                            .on_press(move || Message::Text(Field::Name, picked.clone())),
+                    );
+                }
+                page = page.push(names);
             }
             page = page.push(label("Note")).push(field("note", note, Field::Note, "optional"));
-            buttons = buttons.push(choice("ok", "Save", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.push(choice("ok", &save, Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+        }
+        Dialog::DeleteEdit { name, master, here } => {
+            page = page
+                .push(heading(&format!("Delete {name}?")))
+                .push(label("Its saved and published versions move to the project's _deleted folders, and it leaves the list of edits."));
+            if *master {
+                page = page.push(label("It is the master edit: the project has no master edit until another is made the master."));
+            }
+            if *here {
+                page = page.push(label("This window keeps the cut as an untitled edit: Save As names it again."));
+            }
+            buttons = buttons.push(choice("ok", "Delete", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
         }
         Dialog::Publish { note, changes, problem } => {
             page = page
@@ -368,12 +435,19 @@ impl Editor {
                 Err(e) => Dialog::OpenEdit { edits: Vec::new(), problem: Some(e) },
             },
             OpenDialog::Save => match &self.doc.origin {
-                Origin::Untitled | Origin::Published { .. } => Dialog::SaveAs { name: String::new(), note: String::new(), tried: false },
-                Origin::Working { name, version } => {
-                    Dialog::Save { note: String::new(), warning: self.newer_version(name, version.as_deref()) }
-                }
+                Origin::Untitled | Origin::Published { .. } => self.save_as_dialog(),
+                Origin::Working { name, version } => Dialog::Save {
+                    note: String::new(),
+                    warning: self.newer_version(name, version.as_deref()),
+                    name: name.clone(),
+                    version: self
+                        .paths
+                        .open()
+                        .and_then(|project| edit_files::next_working_version(&project, name))
+                        .unwrap_or_else(|_| "(next version)".into()),
+                },
             },
-            OpenDialog::SaveAs => Dialog::SaveAs { name: String::new(), note: String::new(), tried: false },
+            OpenDialog::SaveAs => self.save_as_dialog(),
             OpenDialog::Publish => self.publish_dialog(),
             OpenDialog::Import => Dialog::Import { path: String::new(), item: editing::Offered::default(), note: String::new() },
             OpenDialog::RenameTrack(track) => match self.rename_track_dialog(track) {
@@ -394,6 +468,20 @@ impl Editor {
                 }
             }
         });
+    }
+
+    /// Save As, offering the project's edits to save into (none listed
+    /// when they cannot be read: a new name still saves).
+    fn save_as_dialog(&self) -> Dialog {
+        let edits = self
+            .paths
+            .open()
+            .and_then(|project| edit_listings(&project))
+            .map(|listings| {
+                listings.into_iter().map(|e| (e.name, edit_files::next_version_after(&e.working.into_iter().collect::<Vec<_>>()))).collect()
+            })
+            .unwrap_or_default();
+        Dialog::SaveAs { name: String::new(), note: String::new(), tried: false, edits }
     }
 
     /// The Publish dialog: for the master edit, with the shot changes its
@@ -486,21 +574,55 @@ impl Editor {
     }
 
     pub(super) fn save(&mut self, name: String, note: String, create: bool) -> Command<Message> {
+        self.dialog = Some(Dialog::Busy(format!("Saving {name}…")));
+        self.save_command(name, note, create)
+    }
+
+    /// File > Save (Ctrl+S): the edit's next version, with no dialog and no
+    /// note (Remy: Ctrl+S should just save). A working version is never
+    /// written over (`edit_files`: each save is a record of its own, which
+    /// the Asset Browser lists), so a quiet save is the next version too;
+    /// File > Save Version… asks for a note. An edit with no name yet (an
+    /// untitled cut) asks for one.
+    pub(super) fn quick_save(&mut self) -> Command<Message> {
+        if self.dialog.is_some() || self.doc.read_only() {
+            return Command::none();
+        }
+        let Origin::Working { name, .. } = self.doc.origin.clone() else {
+            self.open_dialog(OpenDialog::SaveAs);
+            return Command::none();
+        };
+        if self.saving.is_some() {
+            self.status = Some((format!("Still saving {name}\u{2026}"), false));
+            return Command::none();
+        }
+        self.saving = Some(self.doc.edit.clone());
+        self.status = Some((format!("Saving {name}\u{2026}"), false));
+        self.save_command(name, String::new(), false)
+    }
+
+    /// The save itself, in the background: `name`'s next working version,
+    /// the edit made first when `create`.
+    fn save_command(&mut self, name: String, note: String, create: bool) -> Command<Message> {
         let paths = self.paths.clone();
         let edit = self.doc.edit.clone();
         let from = match &self.doc.origin {
             Origin::Working { name: n, version } if *n == name => version.clone(),
             _ => None,
         };
-        self.dialog = Some(Dialog::Busy(format!("Saving {name}…")));
         Command::perform_blocking(
             move || {
                 let project = paths.open()?;
+                let edits = edit_files::list_edits(&project)?;
                 if create {
-                    if edit_files::list_edits(&project)?.contains(&name) {
+                    if edits.contains(&name) {
                         return Err(format!("There is an edit named {name} already"));
                     }
                     edit_files::create_edit(&project, &name)?;
+                } else if !edits.contains(&name) {
+                    // Deleted since it opened: its folders would come back
+                    // with no edit to list them.
+                    return Err(format!("there is no edit {name} any more: Save As keeps the cut under a name"));
                 }
                 let version = edit_files::save_working(&project, &name, &edit, from.as_deref(), &note)?;
                 edit_files::discard_autosave(&project, &name)?;
@@ -534,6 +656,31 @@ impl Editor {
             },
             Message::Published,
         )
+    }
+
+    /// Delete edit `name` (the Delete dialog's Delete).
+    fn delete_edit(&mut self, name: String) -> Command<Message> {
+        let paths = self.paths.clone();
+        self.dialog = Some(Dialog::Busy(format!("Deleting {name}\u{2026}")));
+        Command::perform_blocking(
+            move || {
+                let project = paths.open()?;
+                let was_master = master::master_edit(&project)?.as_deref() == Some(name.as_str());
+                edit_files::delete_edit(&project, &name)?;
+                Ok((name, was_master))
+            },
+            Message::EditDeleted,
+        )
+    }
+
+    /// Note edit `name` as the one this user had open last
+    /// (`recent_edits`): the next Cinedex opened on the project opens it.
+    pub(super) fn note_recent(&self, name: &str) {
+        let Some(layout) = &self.layout_path else { return };
+        let file = recent_edits::path(layout);
+        if let Err(e) = recent_edits::note(&file, &th_pipe::storage::slashed(&self.paths.root), name) {
+            eprintln!("cinedex: the edit was not noted in {}: {e}", file.display());
+        }
     }
 
     pub(super) fn import(&mut self, path: String, item: String, note: String) -> Command<Message> {
@@ -616,21 +763,19 @@ impl Editor {
                 }
             }
             Message::Confirm => match self.dialog.clone() {
-                Some(Dialog::Save { note, .. }) => {
-                    if let Origin::Working { name, .. } = self.doc.origin.clone() {
-                        return self.save(name, note, false);
-                    }
-                }
-                Some(Dialog::SaveAs { name, note, .. }) => {
-                    if editing::edit_name_problem(&name).is_some() {
+                Some(Dialog::Save { note, name, .. }) => return self.save(name, note, false),
+                Some(Dialog::SaveAs { name, note, edits, .. }) => match save_as_target(&name, &edits) {
+                    Ok(SaveTarget::Existing(into)) => return self.save(into, note, false),
+                    Ok(SaveTarget::New(new)) => return self.save(new, note, true),
+                    Err(_) => {
                         // The dialog stays and says why, under the field.
                         if let Some(Dialog::SaveAs { tried, .. }) = &mut self.dialog {
                             *tried = true;
                         }
                         return Command::none();
                     }
-                    return self.save(name.trim().to_owned(), note, true);
-                }
+                },
+                Some(Dialog::DeleteEdit { name, .. }) => return self.delete_edit(name),
                 Some(Dialog::Publish { problem: Some(_), .. }) => {}
                 Some(Dialog::Publish { note, changes, problem: None }) => {
                     let ticked = changes.into_iter().filter(|r| r.ticked).map(|r| r.change).collect();
@@ -707,8 +852,40 @@ impl Editor {
                     self.quit_after_save = false;
                 }
             }
-            Message::Saved(result) => {
+            Message::QuickSave => return self.quick_save(),
+            Message::AskDeleteEdit(name) => {
+                let here = matches!(&self.doc.origin, Origin::Working { name: n, .. } | Origin::Published { name: n, .. } if *n == name);
+                let master = self.bins.master.as_deref() == Some(name.as_str());
+                self.dialog = Some(Dialog::DeleteEdit { name, master, here });
+            }
+            Message::EditDeleted(result) => {
                 self.dialog = None;
+                match result {
+                    Ok((name, was_master)) => {
+                        if matches!(&self.doc.origin, Origin::Working { name: n, .. } | Origin::Published { name: n, .. } if *n == name) {
+                            // Its autosave went with its folder.
+                            self.autosaved = None;
+                            self.doc.detach();
+                        }
+                        if was_master {
+                            self.bins.master = None;
+                        }
+                        self.events.push("deleted", json!({"edit": name}));
+                        self.status = Some((format!("Deleted {name}: its files are in the project's _deleted folders"), false));
+                        // Back to the list it was deleted from.
+                        self.open_dialog(OpenDialog::Open);
+                        return self.refresh_bins();
+                    }
+                    Err(e) => self.status = Some((format!("Not deleted: {e}"), true)),
+                }
+            }
+            Message::Saved(result) => {
+                let quiet = self.saving.take();
+                // A Save dialog's Busy goes; a dialog opened during a quiet
+                // save stays.
+                if quiet.is_none() {
+                    self.dialog = None;
+                }
                 if let Some(call) = self.agent_save.take() {
                     call.answer(match &result {
                         Ok((name, version)) => Ok(json!({"edit": name, "version": version})),
@@ -721,8 +898,12 @@ impl Editor {
                         self.autosaved = None;
                         self.events.push("saved", json!({"edit": name, "version": version}));
                         self.status = Some((format!("Saved {name} {version}"), false));
+                        self.note_recent(&name);
                         self.doc.origin = Origin::Working { name, version: Some(version) };
-                        self.doc.mark_saved();
+                        match quiet {
+                            Some(saved) => self.doc.mark_saved_as(saved),
+                            None => self.doc.mark_saved(),
+                        }
                         if self.quit_after_save {
                             self.leave();
                         }

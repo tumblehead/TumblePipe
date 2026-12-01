@@ -146,7 +146,8 @@ struct ThFrame {
     uint32_t shading;           // 0 lit, 1 clay, 2 albedo, 3 occlusion
     uint32_t ao;                // ambient occlusion: 0 none, 1 screen-space, 2 the
                                 // GPU's probe gather (radiance cascades; the CPU
-                                // path draws screen-space); others as 1
+                                // path draws screen-space; the shim sends 2
+                                // whenever occlusion is on); others as 1
     uint32_t blur_samples;      // layers over shutter and lens; 0/1 = no blur
     uint32_t motion;            // nonzero: motion blur over the shutter
     uint32_t camera_keys;       // 0, or 2..4 camera-to-world keys over the shutter

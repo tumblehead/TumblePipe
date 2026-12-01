@@ -154,9 +154,9 @@ fn the_window_starts_by_reading() {
 #[test]
 fn the_read_opens_what_is_asked() {
     let (paths, ocio) = template();
-    let all = read(&paths, &ocio, &Request::default()).expect("the template opens");
+    let all = read(&paths, &ocio, &Request::default(), None).expect("the template opens");
     assert!(all.doc.filled && all.doc.origin == Origin::Untitled);
-    let missing = read(&paths, &ocio, &Request { edit: Some("entity:/edits/nosuchedit".into()), shots: Vec::new() });
+    let missing = read(&paths, &ocio, &Request { edit: Some("entity:/edits/nosuchedit".into()), shots: Vec::new() }, None);
     assert!(missing.is_err_and(|e| e.contains("there is no edit nosuchedit")));
 }
 

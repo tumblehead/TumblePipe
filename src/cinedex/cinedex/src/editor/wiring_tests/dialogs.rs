@@ -84,8 +84,14 @@ fn dialogs() -> impl Strategy<Value = Dialog> {
     let text = || "[a-z0-9 ]{0,8}";
     prop_oneof![
         Just(Dialog::OpenEdit { edits: Vec::new(), problem: None }),
-        text().prop_map(|note| Dialog::Save { note, warning: None }),
-        (text(), text(), any::<bool>()).prop_map(|(name, note, tried)| Dialog::SaveAs { name, note, tried }),
+        text().prop_map(|note| Dialog::Save { note, warning: None, name: "cut".into(), version: "v0002".into() }),
+        (text(), text(), any::<bool>()).prop_map(|(name, note, tried)| Dialog::SaveAs {
+            name,
+            note,
+            tried,
+            edits: vec![("Master".into(), "v0003".into())]
+        }),
+        Just(Dialog::DeleteEdit { name: "Master".into(), master: true, here: false }),
         text().prop_map(|note| Dialog::Publish { note, changes: Vec::new(), problem: None }),
         (text(), any::<bool>()).prop_map(|(name, tried)| Dialog::RenameTrack {
             track: TrackRef::video(0),
