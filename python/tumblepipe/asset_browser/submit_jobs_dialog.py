@@ -1979,6 +1979,7 @@ class _ContextPane(QWidget):
             self._comp_copy_edit = None
             self._comp_preview = None
             self._comp_preview_timeline = None
+            self._comp_check = None
         self._no_settings = QLabel(
             "Tick a cell to see its settings.\n\nHover a column's header for "
             "what it does and what its marks mean."
@@ -2766,11 +2767,24 @@ class _ContextPane(QWidget):
         ))
         self._comp_step = self._spin('comp_step', 1, 100)
         self._comp_step.setToolTip(
-            "Comp every Nth frame of the range (1: every frame). Above 1 "
-            "it is a check comp: not published, no daily, no Copy to edit. "
-            "A comp of a check render goes on any Step and frames: the "
-            "frames it lacks hold the nearest rendered one."
+            "Comp every Nth frame of the range (1: every frame). A stepped "
+            "comp is the shot's comp like any other (animation on twos, "
+            "say): published, its movie and edit copy holding each frame "
+            "until the next. Tick Check comp for a look that is not "
+            "published. A comp of a check render goes on any Step and "
+            "frames: the frames it lacks hold the nearest rendered one."
         )
+        # Check comp (TP #134, comps as renders), beside the Step: a look,
+        # never published, on any Step. Off on every opening: it is not
+        # remembered (_batch_choices leaves it out).
+        self._comp_check = QCheckBox("Check comp")
+        self._comp_check.setToolTip(
+            "A check comp to look at: comped and made into a movie, but not "
+            "published: no daily, no Copy to edit. A comp beside a check "
+            "render is one whether ticked or not. Untick it for the shot's "
+            "comp."
+        )
+        self._comp_check.toggled.connect(self._comp_check_toggled)
         self._comp_batch = self._spin('comp_batch_size', 1, 1000)
         self._comp_batch.setToolTip("Frames per farm task of the comp.")
         # On This machine the comp runs as one task (grid.LOCAL_COMP_BATCH):
@@ -2784,6 +2798,7 @@ class _ContextPane(QWidget):
         self._comp_local_batch.setVisible(False)
         form.addRow("Step / Batch:", self._row(
             self._comp_step, "/", self._comp_batch, self._comp_local_batch,
+            self._comp_check,
             revert=('comp_step', 'comp_batch_size'),
         ))
         self._comp_pool = self._pool('comp_pool')
@@ -2795,6 +2810,11 @@ class _ContextPane(QWidget):
             "Add an edit job that syncs the merged comp to the edit as its "
             "comp layer (mattes and ramps still per channel)."
         )
+        # What a ticked Check comp turns off, with each widget's own
+        # tooltip to give back when it is unticked (as the Render's).
+        self._comp_disabled_targets = {
+            'comp_copy_to_edit': (self._comp_copy_edit, self._comp_copy_edit.toolTip()),
+        }
         form.addRow("", self._row(self._comp_copy_edit))
         return box
 
@@ -3258,9 +3278,15 @@ class _ContextPane(QWidget):
             # Its fields for those are hidden there.
             values = submission.as_turntable(values)
         if self._comp_copy_edit is not None:
-            values['comp_copy_to_edit'] = self._comp_copy_edit.isChecked()
+            # Off (not sent) while Check comp disables it; the tick itself
+            # is kept for when it is unticked.
+            values['comp_copy_to_edit'] = (
+                self._comp_copy_edit.isChecked()
+                and 'comp_copy_to_edit' not in self._comp_disabled()
+            )
             values['comp_preview'] = self._comp_preview.isChecked()
             values['comp_preview_frame_list'] = self._comp_preview_list.text()
+            values['comp_check'] = self._comp_check.isChecked()
         return values
 
     def _into_target(self) -> str:
@@ -3334,6 +3360,27 @@ class _ContextPane(QWidget):
             why = disabled.get(key)
             widget.setEnabled(why is None)
             widget.setToolTip(tooltip if why is None else why)
+
+    def _comp_disabled(self) -> dict[str, str]:
+        """What the Comp's Check comp makes the submit ignore
+        (``grid.comp_disabled``)."""
+        check = self._comp_check is not None and self._comp_check.isChecked()
+        return grid.comp_disabled(self._context, check)
+
+    def _apply_comp_disabled(self) -> None:
+        """Disable what a ticked Check comp makes the submit ignore
+        (:meth:`_comp_disabled`), its tooltip saying why; give each back as
+        it was (tick and tooltip) once unticked. No silent override: the
+        artist sees the box off."""
+        disabled = self._comp_disabled()
+        for key, (widget, tooltip) in self._comp_disabled_targets.items():
+            why = disabled.get(key)
+            widget.setEnabled(why is None)
+            widget.setToolTip(tooltip if why is None else why)
+
+    def _comp_check_toggled(self, *_args) -> None:
+        self._apply_comp_disabled()
+        self._changed()
 
     def _render_mode(self) -> str | None:
         """The render_mode the Range checkboxes ask for; None with neither ticked."""

@@ -383,6 +383,17 @@ def _resolve(entity_uri: Uri, entity_context: str, settings: dict, kinds) -> Ent
         for key in ('first_frame', 'last_frame'):
             if settings.get(f'comp_{key}') is not None:
                 comp_block[key] = settings[f'comp_{key}']
+        # Check comp (TP #134, comps as renders): a look, never published,
+        # on any Step. A submission without the key (a script, an older
+        # Farm Submit) comps a published comp: the Step alone decides
+        # nothing. Only a ticked one sends the key.
+        comp_check = settings.get('comp_check', False)
+        if not isinstance(comp_check, bool):
+            raise BatchSubmitError(
+                f"Invalid Check comp for {entity_uri}: {comp_check!r} (true or false)"
+            )
+        if comp_check:
+            comp_block['check_comp'] = True
         # A workfile comp with no th::import_render (#80, a slap comp in the
         # render scene): Farm Submit saved the workfile with the submission
         # (``comp_scene``), and it comps the render beside it.
@@ -1102,10 +1113,13 @@ def submit_entity_batch(config: dict) -> list[str]:
                                   render_step (int, 1 for every frame):
                                   every Nth frame of the
                                   range, or of each Frame List range, from
-                                  its first; above 1 a shot's render is a
-                                  check render, never published (as a
-                                  multi-range one). A turntable takes 1
-                                  (it renders on the studio's step).
+                                  its first; a stepped render publishes,
+                                  complete on its step (TP #134). A
+                                  turntable takes 1 (it renders on the
+                                  studio's step).
+                                  render_check (bool, optional, default
+                                  False): a shot's check render, never
+                                  published (as a multi-range one).
                                   into_version (str, '' for new
                                   versions; ``latest`` or a
                                   version name, ``farm.specs.repair``,
@@ -1133,14 +1147,18 @@ def submit_entity_batch(config: dict) -> list[str]:
                         render beside it, so needs render with the full range
                 - Comp section: comp_pool, comp_priority, comp_batch_size,
                                 comp_copy_to_edit, and (required)
-                                comp_step (1 for every frame),
+                                comp_step (1 for every frame; a stepped
+                                comp publishes, complete on its step),
                                 comp_preview (True: comp first/middle/last
                                 first), comp_preview_frame_list (str, those
                                 frames instead of first/middle/last; ''
                                 for them); optional comp_first_frame /
                                 comp_last_frame (default:
                                 the render's range, else the shot's; with a
-                                render, inside the render's)
+                                render, inside the render's), and
+                                comp_check (bool, default False: a check
+                                comp, never published; a comp beside a
+                                check render is one whatever it says)
 
             An Edits tab row (context ``edits``) is a Render Edit instead:
             its settings are version, pool_name and priority

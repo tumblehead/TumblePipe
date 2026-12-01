@@ -259,6 +259,7 @@ fn main() {
             specular: 0.0,
             roughness: 0.0,
             metallic: 0.0,
+            topology: 0,
         })
         .collect();
     let tris: usize = meshes.iter().map(|m| m.triangles.len() / 3).sum();

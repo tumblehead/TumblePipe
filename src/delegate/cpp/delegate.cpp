@@ -2139,6 +2139,7 @@ private:
         view->polygonal = _polygonal ? 1u : 0u;
         view->key = _key;
         view->version = _version;
+        view->topology = _topology;
         view->transforms = transforms->data();
         view->transform_count = static_cast<uint32_t>(transforms->size() / 16);
         if (shutter.on) {
@@ -2454,10 +2455,49 @@ private:
         }
     }
 
+    // A rebuild (_Build) that made the same triangles, colours, uvs and
+    // parts as before changed only the points, as when Hydra marks every
+    // primvar of an animated mesh dirty each frame (time-sampled display
+    // colour, say): it keeps the old arrays, which the core's copies were
+    // made from, and the topology version, so the core redoes only what
+    // the points decide (TP #133). Comparing them costs far less than the
+    // core building and uploading the mesh again.
     void _Rebuild(HdSceneDelegate* delegate, bool motion)
+    {
+        std::vector<uint32_t> triangles;
+        std::vector<float> colors;
+        std::map<TfToken, std::vector<float>> uvs;
+        triangles.swap(_triangles);
+        colors.swap(_colors);
+        uvs.swap(_uvs);
+        std::vector<_Part> const parts = _parts;
+        bool const polygonal = _polygonal;
+        uint64_t const topology = _topology;
+        _Build(delegate, motion);
+        auto const sameParts = [&] {
+            if (parts.size() != _parts.size()) return false;
+            for (size_t i = 0; i < parts.size(); ++i) {
+                if (parts[i].material != _parts[i].material || parts[i].first != _parts[i].first
+                    || parts[i].count != _parts[i].count) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (!triangles.empty() && _triangles == triangles && _colors == colors && _uvs == uvs
+            && _polygonal == polygonal && sameParts()) {
+            _triangles.swap(triangles);
+            _colors.swap(colors);
+            _uvs.swap(uvs);
+            _topology = topology;
+        }
+    }
+
+    void _Build(HdSceneDelegate* delegate, bool motion)
     {
         SdfPath const& id = GetId();
         ++_version;  // the GPU path's copy of the old geometry is stale
+        ++_topology;  // and not a points-only update (ThMeshView::topology)
         _points.clear();
         _triangles.clear();
         _normals.clear();
@@ -2702,6 +2742,9 @@ private:
     std::map<TfToken, int> _fvarChannels;
     uint64_t const _key;
     uint64_t _version = 0;
+    // Bumped by every _Rebuild, not by _UpdatePoints: the core redoes only
+    // what the points decide while it holds (ThMeshView::topology).
+    uint64_t _topology = 0;
 };
 
 // -----------------------------------------------------------------------------

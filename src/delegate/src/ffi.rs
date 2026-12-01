@@ -91,6 +91,12 @@ pub struct ThMeshView {
     pub specular: f32,
     pub roughness: f32,
     pub metallic: f32,
+    /// Changes whenever anything but the points changes (the triangles,
+    /// colours, uvs; a rebuild): a new `version` at the same nonzero
+    /// `topology` is a points-only update, of which the core redoes only
+    /// what the points decide (normals, positions on the card). 0, a zeroed
+    /// view, says nothing: every new version is then a rebuild.
+    pub topology: u64,
 }
 
 /// A view's highlight: its material's ([`ThMeshView::highlight`]), else the
@@ -328,7 +334,7 @@ pub struct ThLight {
 const _: () = {
     use std::mem::{offset_of, size_of};
     assert!(size_of::<ThTextureTile>() == 16 && offset_of!(ThTextureTile, texture) == 8);
-    assert!(size_of::<ThMeshView>() == 168 && offset_of!(ThMeshView, metallic) == 164);
+    assert!(size_of::<ThMeshView>() == 176 && offset_of!(ThMeshView, topology) == 168);
     assert!(size_of::<ThCurvesView>() == 128 && offset_of!(ThCurvesView, no_shadow) == 124);
     assert!(size_of::<ThLight>() == 240 && offset_of!(ThLight, dome) == 232);
     assert!(size_of::<ThFrame>() == 888 && offset_of!(ThFrame, rec709_to_scene) == 848);
@@ -786,7 +792,7 @@ unsafe fn render_into(
             .iter()
             .map(|v| {
                 v.corner_normals.is_null().then(|| crate::normals::Request {
-                    key: (v.key != 0).then_some(MeshKey { id: v.key, version: v.version }),
+                    key: (v.key != 0).then_some(MeshKey { id: v.key, version: v.version, topology: v.topology }),
                     points: points(v),
                     triangles: triangles(v),
                     smooth: v.polygonal == 0,
@@ -863,7 +869,7 @@ unsafe fn render_into(
                 tiles: tiles.iter().filter(|t| !t.texture.is_null()).map(|t| (t.tile, unsafe { &*t.texture })).collect(),
                 // SAFETY: as above.
                 transforms: unsafe { view(v.transforms.cast::<Mat4>(), v.transform_count as usize) },
-                key: (v.key != 0).then_some(MeshKey { id: v.key, version: v.version }),
+                key: (v.key != 0).then_some(MeshKey { id: v.key, version: v.version, topology: v.topology }),
                 // SAFETY: as above.
                 points_close: given(unsafe { view(v.points_close.cast::<Vec3>(), v.point_count as usize) }),
                 transform_keys: if v.transform_key_count < 2 {
@@ -971,11 +977,14 @@ pub unsafe extern "C" fn th_mesh_normals(
 }
 
 /// [`th_mesh_normals`]'s normals, one per corner.
+/// Worked out in blocks on every thread ([`crate::normals::Topology`]):
+/// the shim calls this for a mesh drawn in parts each time its points move.
 pub(crate) fn mesh_normals(points: &[Vec3], triangles: &[[u32; 3]], polygonal: bool) -> Vec<Vec3> {
+    let topology = crate::normals::Topology::new(points.len(), triangles);
     if polygonal {
-        return raster::cusp_normals(points, triangles, raster::CUSP_DEGREES);
+        return topology.cusp(points, triangles, raster::CUSP_DEGREES);
     }
-    let smooth = raster::smooth_normals(points, triangles);
+    let smooth = topology.smooth(points, triangles);
     triangles.iter().flat_map(|t| t.map(|i| smooth.get(i as usize).copied().unwrap_or([0.0, 0.0, 1.0]))).collect()
 }
 
@@ -1149,7 +1158,7 @@ mod tests {
         }
         let layouts = [
             ("ThTextureTile", "texture", size_of::<ThTextureTile>(), offset_of!(ThTextureTile, texture)),
-            ("ThMeshView", "metallic", size_of::<ThMeshView>(), offset_of!(ThMeshView, metallic)),
+            ("ThMeshView", "topology", size_of::<ThMeshView>(), offset_of!(ThMeshView, topology)),
             ("ThCurvesView", "no_shadow", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, no_shadow)),
             ("ThLight", "dome", size_of::<ThLight>(), offset_of!(ThLight, dome)),
             ("ThFrame", "rec709_to_scene", size_of::<ThFrame>(), offset_of!(ThFrame, rec709_to_scene)),

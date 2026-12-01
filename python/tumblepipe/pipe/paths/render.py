@@ -128,6 +128,11 @@ def _load_frame_range(context_path: Path) -> Optional[BlockRange]:
         context['step_size']
     )
 
+#: The frame range the ``context.json`` at a path records, None without one
+#: (:func:`_load_frame_range`): for a version laid out as no :class:`Layer`
+#: or :class:`AOV` reads it (the edit sync's merged comp).
+load_frame_range = _load_frame_range
+
 def is_published(context_path: Path) -> bool:
     """Whether the version whose ``context.json`` is ``context_path`` may be
     read as the shot's render: False for a check render (Farm Submit's

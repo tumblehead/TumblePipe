@@ -10,6 +10,8 @@ still sync per channel, for the grade."""
 import shutil
 import json
 import sys
+from dataclasses import dataclass
+from typing import Optional
 
 from tumblepipe.api import api
 from tumblepipe import naming
@@ -19,6 +21,7 @@ from tumblepipe.util.io import load_json_if_exists, store_json
 from tumblepipe.pipe import comp
 from tumblepipe.pipe.aovs import is_edit_aov
 from tumblepipe.pipe.paths import AOV, get_render_context
+from tumblepipe.pipe.paths.render import load_frame_range
 from tumblepipe.pipe.paths.naming import entity_stem
 from tumblepipe.util.uri import Uri
 from tumblepipe.farm import worker
@@ -114,6 +117,17 @@ def _sync_aov_frames(shot_uri, layer_name, aov_name, aov, render_range):
 # The edit layer a merged comp is synced as.
 EDIT_COMP_LAYER = 'comp'
 
+@dataclass(frozen=True)
+class MergedCompAOV(AOV):
+    """The merged comp as an AOV: its frames, and the ``context.json`` that
+    records their range, sit in the version folder itself (a render AOV's
+    in a folder under it). Its range is the version's, so a stepped comp,
+    published since TP #134 (comps as renders), syncs held over its gaps
+    (:func:`source_frame`)."""
+
+    def get_frame_range(self) -> Optional[BlockRange]:
+        return load_frame_range(self.path / 'context.json')
+
 def merged_comp_aov(render_context):
     """``(version, AOV, shot department)`` of the composite department's
     newest complete merged comp, None when it has none. The merged layer's
@@ -124,7 +138,7 @@ def merged_comp_aov(render_context):
     if version_name is None: return None
     layer = render.layers[comp.MERGED_FOLDER][version_name]
     context = load_json_if_exists(layer.path / 'context.json') or dict()
-    aov = AOV(path=layer.path, label='beauty', name=layer.name, suffix=layer.suffix)
+    aov = MergedCompAOV(path=layer.path, label='beauty', name=layer.name, suffix=layer.suffix)
     return version_name, aov, context.get('department')
 
 def edit_plan(latest_aovs, merged):

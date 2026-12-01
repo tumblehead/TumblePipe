@@ -132,6 +132,22 @@ pub(crate) fn each_thread(f: &(dyn Fn() + Sync)) {
     assert!(!theirs, "a worker thread panicked");
 }
 
+/// Fill `out` in blocks of `block` values on every thread: `f(first, values)`
+/// gets each block once, with the index of its first value. A short `out`
+/// (one block) is filled on this thread alone.
+pub(crate) fn fill_blocks<T: Send>(out: &mut [T], block: usize, f: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    let block = block.max(1);
+    if out.len() <= block {
+        f(0, out);
+        return;
+    }
+    let blocks: Mutex<Vec<(usize, &mut [T])>> = Mutex::new(out.chunks_mut(block).enumerate().map(|(i, b)| (i * block, b)).collect());
+    each_thread(&|| loop {
+        let Some((first, values)) = lock(&blocks).pop() else { break };
+        f(first, values);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

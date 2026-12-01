@@ -300,9 +300,28 @@ def comp_frame_problems(frames: Range, follows: Range, *, inside: bool) -> list[
 
 
 def comp_step(settings: dict) -> int:
-    """The Comp's Step, 1 when unset or not a whole number above 0."""
+    """The Comp's Step, 1 when unset or not a whole number above 0. It only
+    sets the frames the comp makes: a stepped comp publishes, complete on
+    its step (TP #134, comps as renders)."""
     step = _int(settings.get('comp_step'))
     return step if step is not None and step > 0 else 1
+
+
+def comp_check(settings: dict) -> bool:
+    """Whether Farm Submit's **Check comp** is ticked (TP #134, comps as
+    renders): the comp is a look, never published, on any Step. Unset
+    (settings saved or sent before it existed) is unticked: the comp
+    publishes, unless it reads a check render
+    (:func:`comp_reads_check_render`)."""
+    return settings.get('comp_check') is True
+
+
+def comp_is_check(settings: dict) -> bool:
+    """Whether the Comp of ``settings`` is a check comp as Farm Submit knows
+    it (``pipe.comp.is_check_comp``): ticked **Check comp**, or beside a
+    check render it reads. A re-comp that reads a check render on disk is
+    one too, which only the farm knows when it resolves the imports."""
+    return comp_check(settings) or comp_reads_check_render(settings)
 
 
 def stepped_comp_frames(settings: dict) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:

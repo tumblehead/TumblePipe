@@ -143,11 +143,16 @@ pub fn any_glass(meshes: &[Mesh]) -> bool {
 
 /// A mesh's identity across frames, from the shim: `id` is the Hydra mesh's
 /// (never reused in the process), and `version` changes whenever its points,
-/// topology or primvars are rebuilt.
+/// topology or primvars are rebuilt. `topology` changes whenever anything
+/// but the points (and normals made from them) changes: the triangles,
+/// colours, uvs. A new `version` at the same nonzero `topology` is a
+/// points-only update, of which the normal cache and the GPU path redo only
+/// what the points decide. 0 says nothing: every new version is a rebuild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MeshKey {
     pub id: u64,
     pub version: u64,
+    pub topology: u64,
 }
 
 #[derive(Clone, Copy)]

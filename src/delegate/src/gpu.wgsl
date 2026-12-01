@@ -251,21 +251,34 @@ fn lambert(n: vec3<f32>, l: vec3<f32>, s_in: f32) -> f32 {
     return max(((c * acos(y) - x * st) * s + atan(st / x)) / (3.14159265358979 * s), 0.0);
 }
 
-// lights::edge: the edge from unit `a` to unit `b`'s angle times the unit
-// normal of the plane through them.
-fn edge(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let c = cross(a, b);
+// lights::edge: the edge from `q + a` to `q + b`'s angle times the unit
+// normal of the plane through them, less its far limit q x (b - a) / |q|^2
+// (nothing round a closed polygon), so a small far light keeps f32's digits.
+fn edge(q: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let far = cross(q, b - a);
+    let near = cross(a, b);
+    let c = far + near;
     let len = length(c);
-    if (len > 0.0) {
-        return c * (atan2(len, dot(a, b)) / len);
+    let qq = dot(q, q);
+    if (!(len > 0.0 && qq > 0.0)) {
+        return vec3<f32>(0.0);
     }
-    return vec3<f32>(0.0);
+    let lead = -(dot(q, a + b) + dot(a, b));
+    let dd = qq - lead;
+    let s = len / dd;
+    let w = atan2(len, dd) / len;
+    var past = w - 1.0 / qq;
+    if (dd > 0.0 && s < 0.1) {
+        let s2 = s * s;
+        past = s2 * (-1.0 / 3.0 + s2 * (1.0 / 5.0 + s2 * (-1.0 / 7.0 + s2 / 9.0))) / dd + lead / (dd * qq);
+    }
+    return far * past + near * w;
 }
 
 // lights::Lamp::over_area's corners: corner `i` of `sides` of a rect lamp
-// (half sizes extra.z, axis.w) or a disk lamp (radius extra.z) whose centre
-// is `q` from the point, unit.
-fn area_corner(lamp: Lamp, q: vec3<f32>, x: vec3<f32>, y: vec3<f32>, i: u32, sides: u32) -> vec3<f32> {
+// (half sizes extra.z, axis.w) or a disk lamp (radius extra.z), as its
+// offset from the centre.
+fn area_corner(lamp: Lamp, x: vec3<f32>, y: vec3<f32>, i: u32, sides: u32) -> vec3<f32> {
     var a = 0.0;
     var b = 0.0;
     if (sides == 4u) {
@@ -283,7 +296,7 @@ fn area_corner(lamp: Lamp, q: vec3<f32>, x: vec3<f32>, y: vec3<f32>, i: u32, sid
         a = r * cos(t);
         b = r * sin(t);
     }
-    return normalize(q + x * a + y * b);
+    return x * a + y * b;
 }
 
 // lights::Lamp::over_area: a rect (w 2) or disk (w 4, a 12-gon of its area)
@@ -316,30 +329,30 @@ fn over_area(lamp: Lamp, p: vec3<f32>, n: vec3<f32>) -> Toward {
     var out = vec3<f32>(0.0);
     var back = vec3<f32>(0.0);
     var cuts = 0u;
-    var prev = area_corner(lamp, q, x, y, sides - 1u, sides);
+    var prev = area_corner(lamp, x, y, sides - 1u, sides);
     for (var i = 0u; i < sides; i = i + 1u) {
-        let u = area_corner(lamp, q, x, y, i, sides);
-        let e = edge(prev, u);
+        let u = area_corner(lamp, x, y, i, sides);
+        let e = edge(q, prev, u);
         f = f + e;
-        let ha = dot(n, prev);
-        let hb = dot(n, u);
-        // Where the edge crosses the horizon: (ha u - hb prev) / (ha - hb).
-        let cut = normalize((u * ha - prev * hb) * sign(ha - hb));
+        let ha = dot(n, q + prev);
+        let hb = dot(n, q + u);
+        // Where the edge crosses the horizon: prev + (u - prev) ha / (ha - hb).
+        let cut = prev + (u - prev) * (ha / (ha - hb));
         if (ha >= 0.0 && hb >= 0.0) {
             g = g + e;
         } else if (ha >= 0.0) {
-            g = g + edge(prev, cut);
+            g = g + edge(q, prev, cut);
             out = cut;
             cuts = cuts | 1u;
         } else if (hb >= 0.0) {
-            g = g + edge(cut, u);
+            g = g + edge(q, cut, u);
             back = cut;
             cuts = cuts | 2u;
         }
         prev = u;
     }
     if (cuts == 3u) {
-        g = g + edge(out, back);
+        g = g + edge(q, out, back);
     }
     var sgn = 1.0;
     if (dot(f, z) < 0.0) {

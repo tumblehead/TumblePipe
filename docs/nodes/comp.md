@@ -149,16 +149,19 @@ then show its first or last frame instead of black.
   Submit's **Comp** on its own does the
   same with the renders on disk, taking a check render as held.
 - **A comp that reads a check render is a check comp, never the shot's
-  comp**, and so is any shot comp on a **Step** above 1, whatever it reads
-  (its frames have gaps). A comp of a published stepped render on Step 1
-  holds that render's frames and publishes. It is a composite
+  comp**, and so is a comp with **Check Comp** ticked, on any **Step**.
+  The Step alone makes none (since v1.142.0): a stepped comp publishes,
+  its frames complete on its step, its daily and Copy to Edit holding each
+  frame until the next; a comp of a published stepped render on any Step
+  holds that render's frames and publishes. A check comp is a composite
   version to look at: its frame stacks record `"published": false` in
   their `context.json` (so nothing that chooses the shot's comp takes it),
   its MP4 is written but no daily, and **Copy to edit** is skipped (Submit
   asks first, listing the check comps; the farm log has a `WARNING:` line;
   Farm Submit's [Warnings](../asset-browser/submit-jobs.md#warnings) column
-  says so). For a comp that publishes, comp on Step 1 from published
-  renders.
+  says so). For a comp that publishes, untick Check Comp and comp from
+  published renders. Comps recorded `"published": false` before v1.142.0
+  (stepped comps were check comps then) stay check comps.
 
 | Label | Default | What it does |
 |---|---|---|
@@ -335,7 +338,7 @@ Source: [`otls/cop_th.export_comp.1.0`](../../otls/cop_th.export_comp.1.0/th_8_8
 | Jobs › Preview Frames | off | Also render first, middle and last frame as a quick task, posted before the full range |
 | Jobs › Preview Frames › List | empty | Beside the toggle (enabled while it is on). Empty: first, middle and last. Otherwise the frames to preview, space separated, in that order (key poses, say), any number; the panorama posted to Discord shows the first 8. A frame outside the comp's frames or off **Step**, or a word that is not a whole number, is dropped and named in **Warning** (checked against the node's Frame Range) and again by Submit (against the frames it comps); with none left the preview is first, middle and last |
 | Jobs › Frame Range | From Config | The menu shows the frames From Config gives, e.g. `From Config (1001-1100)`. The frames every import's render covers (each frozen read's `context.json` range, intersected), else the shot's range plus roll; or From Settings (**Start/End-Frame**, **Pre/Post-Roll**). Submit warns when a range reaches past the renders: those frames comp over empty input. The farm log also has a `WARNING:` line per channel for any frame its render does not cover |
-| Jobs › Step, Batch Size | `1`, `5` | Above 1 the comp is a [check comp](#reading-a-check-render): not published, no daily, no Copy to Edit. A comp of a check render goes on any Step and frames, the frames it lacks held |
+| Jobs › Step, Check Comp, Batch Size | `1`, off, `5` | **Step**: comp every Nth frame. A stepped comp is published (since v1.142.0), the shot's comp: its daily and Copy to Edit hold each frame until the next. **Check Comp**: a [check comp](#reading-a-check-render) on any Step: not published, no daily, no Copy to Edit. A comp of a check render is one whether ticked or not, and goes on any Step and frames, the frames it lacks held |
 | Jobs › Copy to Edit | off | Sync the comp into the edit when it is done |
 | Farm › Pool, Priority | the project's default pool, `50` | |
 

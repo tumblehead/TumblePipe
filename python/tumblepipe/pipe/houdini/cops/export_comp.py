@@ -21,9 +21,11 @@ from its nearest rendered frame, its first before its range and its last
 after it, as the import holds it here (``comp.held_frames``), and Submit
 names the held frames before it sends; an import whose Missing Frames is
 Empty leaves them black, and Submit says that instead
-(``comp.missing_note``). Such a comp, and any
-comp on a Step above 1, is a check comp: never published, no daily, Copy to
-Edit skipped (``comp.is_check_comp``), and Submit says so before it sends.
+(``comp.missing_note``). Such a comp, and any comp with **Check Comp**
+ticked, is a check comp: never published, no daily, Copy to Edit skipped
+(``comp.is_check_comp``), and Submit says so before it sends. The Step alone
+makes none (TP #134, comps as renders): a stepped comp publishes, complete
+on its step. A node from before Check Comp has it off.
 
 A shot no import_render reads (a slap comp in the render scene) has
 nothing to comp on its own: it comps the render of the same Farm Submit
@@ -116,6 +118,13 @@ class ExportComp(FrameRangeNode, FarmNode, EntityNode):
 
     def get_copy_to_edit(self) -> bool:
         return bool(self.parm('copy_to_edit').eval())
+
+    def get_check_comp(self) -> bool:
+        """**Check Comp** (TP #134, comps as renders): a comp to look at,
+        never published, on any Step. Off on a node saved before the parm
+        existed: its comp publishes unless it reads a check render."""
+        parm = self.parm('check_comp')
+        return False if parm is None else bool(parm.eval())
 
     def render_node(self):
         return self.native().node(RENDER_NODE)
@@ -407,6 +416,7 @@ def job_config(submit: ShotSubmit, department: str, input_path: str) -> dict:
             batch_size = node.get_batch_size(),
             copy_to_edit = node.get_copy_to_edit(),
             reads_check_render = submit.reads_check_render,
+            check_comp = node.get_check_comp(),
             **preview_entry,
         ),
         exports = submit.exports,
@@ -450,15 +460,15 @@ def preview_drops(submits: list[ShotSubmit]) -> list[str]:
 
 def check_comps(submits: list[ShotSubmit]) -> list[str]:
     """A line per shot whose comp is a check comp (``comp.is_check_comp``:
-    on a Step above 1, or reading a check render): written to look at,
-    never published, so no daily, and Copy to Edit skipped. A comp that
-    holds frames of a check render names them, and those an import on
-    Missing Frames Empty leaves black (``comp.missing_note``)."""
+    Check Comp ticked, or reading a check render; not its Step): written to
+    look at, never published, so no daily, and Copy to Edit skipped. A
+    comp that holds frames of a check render names them, and those an
+    import on Missing Frames Empty leaves black (``comp.missing_note``)."""
     lines = []
     for submit in submits:
         node = submit.settings
         note = comp.check_comp_note(
-            node.get_step_size(), submit.reads_check_render, node.get_copy_to_edit(),
+            node.get_check_comp(), submit.reads_check_render, node.get_copy_to_edit(),
             submit.held,
         )
         if note:
@@ -502,8 +512,8 @@ def _confirm_unread(submits: list[ShotSubmit]) -> bool:
         message += ('\n\n' if message else '') + (
             'These comps are check comps:\n\n' + '\n'.join(checks) + '\n\n'
             'A check comp is a composite version to look at, never the '
-            "shot's comp. For one that publishes, comp on Step 1 from "
-            'published renders.'
+            "shot's comp. For one that publishes, untick Check Comp and "
+            'comp from published renders.'
         )
         if any(submit.held for submit in submits):
             message += (

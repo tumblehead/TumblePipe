@@ -27,6 +27,10 @@ def _valid_settings(settings) -> bool:
     if not valid_preview_frame_list(settings, settings['step_size']): return False
     if 'reads_check_render' in settings and not check_bool(settings, 'reads_check_render'):
         return False
+    # Ticked a check comp (TP #134, comps as renders); absent: not ticked,
+    # whatever the step.
+    if 'check_comp' in settings and not check_bool(settings, 'check_comp'):
+        return False
     return True
 
 

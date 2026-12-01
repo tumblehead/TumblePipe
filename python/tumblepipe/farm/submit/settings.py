@@ -341,7 +341,14 @@ FIELDS: tuple[Field, ...] = (
           default=False, kind='bool'),
     Field('comp_preview_frame_list', 'comp', 'Preview frames list', prop=None,
           default='', kind='str'),
+    # The comp's Step only sets its frames (TP #134, comps as renders): a
+    # stepped comp publishes, complete on its step.
     Field('comp_step', 'comp', 'Step', prop=None, default=1, kind='int'),
+    # Check comp, beside the comp's Step: a look, never published (no
+    # daily, no Copy to edit), on any Step. A batch field, off by default
+    # and not remembered; a form saved before it reads off.
+    Field('comp_check', 'comp', 'Check comp', prop=None, default=False,
+          kind='bool'),
     Field('comp_first_frame', 'comp', 'First', kind='int', override=True),
     Field('comp_last_frame', 'comp', 'Last', kind='int', override=True),
 )
@@ -1110,6 +1117,21 @@ def check_disabled(check: bool) -> dict[str, str]:
     return {key: why for key in CHECK_IGNORED}
 
 
+#: The Comp settings a check comp ignores, as a check render does its own.
+COMP_CHECK_IGNORED = ('comp_copy_to_edit',)
+
+
+def comp_check_disabled(check: bool) -> dict[str, str]:
+    """``{setting key: why}`` for the Comp settings **Check comp** ticked
+    makes the submit ignore (:data:`COMP_CHECK_IGNORED`), shown off with
+    the reason as :func:`check_disabled` does for the Render; none
+    unticked. The comp's Step disables nothing: a stepped comp publishes."""
+    if check is not True:
+        return {}
+    why = f"Off while Check comp is ticked: {frame_ranges.CHECK_COMP_NOT_PUBLISHED}."
+    return {key: why for key in COMP_CHECK_IGNORED}
+
+
 def rendered_frames(resolved: dict) -> int | None:
     """How many frames a row's render makes on its step: its Frame list's
     ranges, else its rolled range; None without a range or with a list
@@ -1152,9 +1174,11 @@ def step_warnings(resolved: dict) -> list[str]:
 def comp_step_warnings(resolved: dict) -> list[str]:
     """The Warnings-column line of a check comp: not published, so no daily
     (and Copy to edit skipped), as a check render
-    (``pipe.comp.is_check_comp``). A Comp on a Step above 1 is one, and so
-    is a Comp beside a check render, which reads it
-    (``submission.comp_reads_check_render``), on any Step. A comp that
+    (``pipe.comp.is_check_comp``). A Comp with **Check comp** ticked
+    (``submission.comp_check``) is one, and so is a Comp beside a check
+    render, which reads it (``submission.comp_reads_check_render``), on any
+    Step; a Comp on a Step above 1 alone publishes (TP #134, comps as
+    renders) and says nothing here. A comp that
     reads a check render on disk is one too, which only the farm knows
     when it resolves the imports. A Comp on frames the render beside it
     does not make names how many it holds (``submission.stepped_comp_frames``,
@@ -1166,7 +1190,6 @@ def comp_step_warnings(resolved: dict) -> list[str]:
     from tumblepipe.pipe import comp
     if not resolved.get('comp'):
         return []
-    step = _int(resolved.get('comp_step')) or 1
     beside = submission.stepped_comp_frames(resolved)
     # Farm Submit never opens a re-comp's workfile, so cannot know each
     # import's Missing Frames: Empty leaves the frames black, and the line
@@ -1175,12 +1198,13 @@ def comp_step_warnings(resolved: dict) -> list[str]:
         beside[0], [beside[1]], comp.HELD_UNLESS_EMPTY)
     reads_check = submission.comp_reads_check_render(resolved)
     note = comp.check_comp_note(
-        step, reads_check, bool(resolved.get('comp_copy_to_edit')),
+        submission.comp_check(resolved), reads_check,
+        bool(resolved.get('comp_copy_to_edit')),
         held if reads_check else '',
     )
     if held and not reads_check:
         # Beside a published stepped render: the frames held, and only a
-        # comp on a Step above 1 of its own is a check comp.
+        # comp ticked Check comp is a check comp.
         return [f"comp {held}" + (f"; {note}" if note else '')]
     return [f"comp {note}"] if note else []
 

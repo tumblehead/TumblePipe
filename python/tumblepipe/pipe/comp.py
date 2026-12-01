@@ -1026,32 +1026,39 @@ def follow_pins(
     return {channel: by_channel[channel]}
 
 
-def is_check_comp(step: int, reads_check_render: bool) -> bool:
+def is_check_comp(check_comp: bool, reads_check_render: bool) -> bool:
     """Whether a shot's comp is a check comp, never published (no daily, no
-    Copy to edit, ``"published": false`` in its ``context.json``): on a
-    Step above 1, its frames have gaps; and a comp that reads a check
-    render (``farm.pipelines.render.is_check_render``) is a look at one,
-    whatever its step. A comp that holds the frames of a published stepped
-    render is not one (TP #134)."""
-    return step > 1 or reads_check_render
+    Copy to edit, ``"published": false`` in its ``context.json``): one the
+    artist ticked as a check (``check_comp``: Farm Submit's **Check comp**,
+    th::export_comp's **Check Comp**), or one that reads a check render
+    (``farm.pipelines.render.is_check_render``), a look at one, whatever
+    its step. Only ``True`` ticks it: a caller from before this, passing
+    the comp's step, gets the step's new meaning, which decides nothing.
+
+    The Step alone no longer makes one (TP #134, comps as renders): a comp
+    on a Step above 1 is the shot's comp, complete on its step, its edit
+    copy and review holding each frame until the next, as a published
+    stepped render's are. A comp that holds the frames of a published
+    stepped render is not one either."""
+    return check_comp is True or bool(reads_check_render)
 
 
-def check_comp_note(step: int, reads_check_render: bool, copy_to_edit: bool = False,
+def check_comp_note(check_comp: bool, reads_check_render: bool, copy_to_edit: bool = False,
                     held: str = '') -> str:
     """Why a comp is a check comp (:func:`is_check_comp`) and what that
     skips, for a Submit to say; empty for a comp that publishes. ``held``
     is :func:`held_text` of the check renders it reads: when it holds
     frames, that is the why (``every frame of 1001-1122 from a render every
     2nd frame: 61 frames held, a check comp, not published, no daily``)."""
-    if not is_check_comp(step, reads_check_render or bool(held)): return ''
+    if not is_check_comp(check_comp, reads_check_render or bool(held)): return ''
     if held:
         text = f'{held}, a check comp, not published, no daily'
         if copy_to_edit:
             text += ', Copy to edit skipped'
         return text
     why = []
-    if step > 1:
-        why.append(f'every {ordinal(step)} frame')
+    if check_comp is True:
+        why.append('Check comp ticked')
     if reads_check_render:
         why.append('reads a check render')
     text = f'{" and ".join(why)}: a check comp, not published, no daily'
@@ -1070,16 +1077,16 @@ def unpublished_reason(contexts: Iterable[tuple[str, Optional[Mapping]]]) -> Opt
     the worker's ``record_reads`` writes ``"published": false``, after the
     daily and the sync were queued. A missing ``context.json`` or one with
     no ``published`` is published, so versions written before the flag
-    keep publishing (``pipe.paths.render.is_published``)."""
+    keep publishing (``pipe.paths.render.is_published``).
+
+    A comp ticked as a check comp is known one when it is submitted, so no
+    daily or Copy to edit is queued for it; a version flagged by the time
+    they run read a check render. Its step says nothing: a stepped comp
+    publishes (TP #134, comps as renders)."""
     for name, context in contexts:
         if context is None or context.get('published', True) is not False:
             continue
-        step = context.get('step_size', 1)
-        if isinstance(step, int) and not isinstance(step, bool) and step > 1:
-            why = f'every {ordinal(step)} frame'
-        else:
-            why = 'reads a check render'
-        return f'{name} {why}: a check comp, not published'
+        return f'{name} reads a check render: a check comp, not published'
     return None
 
 

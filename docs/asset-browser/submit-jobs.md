@@ -336,12 +336,14 @@ The Warnings column says, per row, what the submission would run into:
 - `an asset's turntable is always published; untick Check render` — a
   script sent Check render for an asset (the Assets tab hides the box).
   **Blocks**.
-- `comp every Nth frame: a check comp, not published, no daily` (`…, Copy
+- `comp Check comp ticked: a check comp, not published, no daily` (`…, Copy
   to edit skipped` with the Comp's **Copy to edit** ticked) — the Comp's
-  **Step** is above 1. `comp reads a check render: …` (or `comp every Nth
-  frame and reads a check render: …`) — the Comp is ticked beside a full
-  render with **Check render** ticked, which it reads, so it is a check
-  comp on any Step of its own, a one-frame Comp on Step 1 too. `comp every
+  **Check comp** is ticked, on any **Step**. A Comp on a Step above 1 alone
+  gets no line: it publishes (since v1.142.0). `comp reads a check render:
+  …` (or `comp Check comp ticked and reads a check render: …`) — the Comp
+  is ticked beside a full render with **Check render** ticked, which it
+  reads, so it is a check comp on any Step of its own, a one-frame Comp on
+  Step 1 too. `comp every
   frame of 999-1103 from a render every 2nd frame: 52 frames held (black on
   an import set to Missing Frames: Empty), a check comp, not published, no
   daily` — such a Comp on frames the check render does not make (a Step 1
@@ -351,8 +353,8 @@ The Warnings column says, per row, what the submission would run into:
   comp workfile to know; the job's log says which). Beside a published
   stepped render (Check render unticked) the line names the frames held and
   nothing more, `comp every frame of 999-1103 from a render every 2nd frame:
-  52 frames held (…)`: that comp publishes (on a comp **Step** of its own
-  above 1 it adds `; every Nth frame: a check comp, …`). A warning, not a
+  52 frames held (…)`: that comp publishes, on any comp **Step** of its own,
+  unless its **Check comp** is ticked. A warning, not a
   block; a Comp beside a published Step 1 render whose frames reach past it
   is blocked by `the comp frames … reach outside the render's …`.
 - `render preview frames: …, dropped` / `comp preview frames: …, dropped`
@@ -724,7 +726,7 @@ the shot's render.
   say): it reads this render, not the shot's older published one, each
   frame the render does not make holding the nearest one it does (the
   [Warnings](#warnings) column says how many), and is a check comp, not
-  published either (the comp's **Step** row below). **Into** takes no Check
+  published either (the comp's **Check comp** row below). **Into** takes no Check
   render: a repaired version stays published or not, as it was. Each frame stack it writes records `"published": false` in its
   `context.json`, so nothing that *chooses* the shot's render takes it:
   a comp's `latest` and `th::import_render`'s default, the edit sync, the
@@ -927,7 +929,8 @@ dialog's way: a field you leave alone follows each shot.
 | **Range** | — | off | **Preview frames (first / middle / last)**: comp those three frames first and post them to Discord (`previews`); the full comp waits for them. The node's **Preview Frames**. Beside a render, the preview frames still wait for the whole render. |
 | **Preview frames** | — | empty: first / middle / last | The comp's Preview Frames List, as the Render's (above) and the node's **Preview Frames › List**: shown only while its **Range** box is ticked, with a [frame timeline](#frame-timelines) under it; frames to comp first, space separated, in that order. Read against the comp's frames on its **Step**: a frame outside them or off the step is dropped with a warning. Without a render beside it, the Warnings column checks against the shot's range and the submit against what the renders on disk cover, so the submit log has the final word. |
 | **Frames** | — | `⟨full range⟩` | Left on `⟨full range⟩`, the comp comps every frame of the render ticked beside it (its **Frames** with the rolls), or, ticked alone, the shot's range from the config with its rolls (the node's **From Config**). Type a first and/or last frame to comp from or to it instead (the node's **From Settings**); the other end keeps following. Beside a render the frames must lie inside the render's; past them, or the wrong way round, the row is blocked (see [Warnings](#warnings)). ↺ goes back to `⟨full range⟩`. Not remembered for the next opening. |
-| **Step** | — | 1 | Comp every Nth frame of the range. Above 1 the comp is a check comp, like a [check render](#check-renders): each frame stack records `"published": false`, its MP4 is written but no daily, and **Copy to edit** is skipped; the [Warnings](#warnings) column says so. A comp that reads a check render is one too, whatever its Step, and goes to the farm on any frames, the frames it lacks held from the nearest it has (its first or last past its range) ([Reading a check render](../nodes/comp.md#reading-a-check-render)). A Comp on its own finds out what its imports read only when its job runs (Step 1 over one frame of a check render goes): its daily MP4 and Copy to edit then read the comp's `published` flag when they run and skip with a `WARNING:` line in their log, still ending as succeeded; the versioned MP4 is written. |
+| **Step** | — | 1 | Comp every Nth frame of the range. A stepped comp is published like a [stepped render](#stepped-renders) (since v1.142.0): its daily is written, each frame held until the next, and **Copy to edit** copies every frame of the shot, each from the nearest comped frame. For a look that is not published, tick **Check comp**. |
+| **Check comp** (beside **Step**) | — | off | A check comp, like a [check render](#check-renders), on any **Step**: each frame stack records `"published": false`, its MP4 is written but no daily, and the comp's **Copy to edit** is greyed out (its tooltip saying why, its tick back when Check comp is unticked), as Check render does the Render's; the [Warnings](#warnings) column says so. Off on every opening (not remembered). A comp that reads a check render is one too, ticked or not, and goes to the farm on any frames, the frames it lacks held from the nearest it has (its first or last past its range) ([Reading a check render](../nodes/comp.md#reading-a-check-render)). A Comp on its own finds out what its imports read only when its job runs (Step 1 over one frame of a check render goes): its daily MP4 and Copy to edit then read the comp's `published` flag when they run and skip with a `WARNING:` line in their log, still ending as succeeded; the versioned MP4 is written. |
 | **Batch** | — | 5 | Frames per farm task of the comp. With **Run on: This machine** the field reads *one task on this machine*: the local queue runs one task at a time, so the comp runs its whole range as one task (each task costs a few seconds of Houdini start-up). A comp's time limit is 20 minutes per frame, on the farm and here, so the one local task is not stopped halfway. |
 | **Pool** | `farm.default_pool` | `general` | A dropdown of the project's farm pools, the project default marked `(project default)`, as a `th::` node's **Pool** menu offers them. `⟨per entity⟩` leaves each shot on its own pool. A project that lists no pools gets a text field instead. |
 | **Priority** | `farm.priority` | 50 | |

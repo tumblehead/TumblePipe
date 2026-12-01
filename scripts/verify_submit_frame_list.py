@@ -22,7 +22,10 @@ bare pane (only what the section builder touches) and pins:
   6. The Render's Preview frames row (field + timeline) is hidden while
      Preview is off and shows when ticked; clicks add frames in order.
   7. The Comp's Preview frames row does the same; its timeline picks only
-     frames on the comp's step.
+     frames on the comp's step. Check comp (TP #134, comps as renders)
+     sits on the comp's Step row, off, sent as comp_check; ticked it is
+     sent and the rows recompute, the comp's Copy to edit goes off (saying
+     why, not sent) and comes back unticked; it is never remembered.
   8. A remembered Preview tick restores its row shown (or hidden).
   9. The render's Step (Remy, 2026-11-17) sits on the Frames row and is
      sent as render_step; above 1 the note says the list renders every
@@ -302,6 +305,36 @@ def main() -> int:
           (ctl.view().lo, ctl.view().hi) == (1010, 1020), repr(ctl.view()))
     pane._statuses = {}
     pane._comp_preview_list.setText('')
+    # Check comp (TP #134, comps as renders): beside the comp's Step, off,
+    # sent as comp_check, never remembered
+    comp_check = pane._comp_check
+    check("Check comp sits on the comp's Step row, off, sent as comp_check",
+          comp_check.parentWidget() is pane._comp_step.parentWidget()
+          and not comp_check.isChecked()
+          and pane._form_values().get('comp_check') is False,
+          repr(pane._form_values().get('comp_check')))
+    comp_copy = pane._comp_copy_edit
+    comp_copy.setChecked(True)
+    comp_copy_tip = comp_copy.toolTip()
+    before = len(changes)
+    comp_check.setChecked(True)
+    check("Check comp ticked: sent, the rows recomputed, not a remembered choice",
+          pane._form_values().get('comp_check') is True and len(changes) > before
+          and 'comp_check' not in pane._batch_choices(),
+          repr(pane._batch_choices()))
+    values = pane._form_values()
+    check("Check comp disables the comp's Copy to edit, saying why, and sends none",
+          not comp_copy.isEnabled() and comp_copy.isChecked()
+          and frame_ranges.CHECK_COMP_NOT_PUBLISHED in comp_copy.toolTip()
+          and values['comp_copy_to_edit'] is False
+          and pane._comp_disabled() == grid.comp_disabled('shots', True),
+          f"enabled={comp_copy.isEnabled()} tip={comp_copy.toolTip()!r}")
+    comp_check.setChecked(False)
+    check("Check comp unticked gives the comp's Copy to edit back",
+          comp_copy.isEnabled() and comp_copy.toolTip() == comp_copy_tip
+          and pane._form_values()['comp_copy_to_edit'] is True,
+          f"enabled={comp_copy.isEnabled()} tip={comp_copy.toolTip()!r}")
+    comp_copy.setChecked(False)
 
     # 8. A remembered Preview box shows its row as it is set back
     pane._remembered = remembered.capture({}, {'render_preview': True, 'render_full': True, 'comp_preview': False}, [])

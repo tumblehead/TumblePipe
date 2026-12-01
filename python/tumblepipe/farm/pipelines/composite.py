@@ -54,8 +54,11 @@ config = {
                                         # order, inside the range and on the
                                         # step (farm.specs.preview_frames); absent:
                                         # first, middle and last (on the step)
-        'reads_check_render': 'bool'    # optional, default False: an import
+        'reads_check_render': 'bool',   # optional, default False: an import
                                         # reads a check render
+        'check_comp': 'bool'            # optional, default False: ticked a
+                                        # check comp (Farm Submit's Check
+                                        # comp, th::export_comp's Check Comp)
     },
     'exports': [{'node_path': '/stage/comp/export_comp', 'layer': 'comp'}],
     # A node path '' (a re-comp): the shot's export_comp on that layer.
@@ -79,8 +82,9 @@ config = {
 
 ``tasks.*.channel_name`` is the Discord channel the notify posts to.
 
-A **check comp** (``pipe.comp.is_check_comp``: a Step above 1, or an import
-reading a check render, ``settings.reads_check_render``) is written and
+A **check comp** (``pipe.comp.is_check_comp``: ticked one,
+``settings.check_comp``, or an import reading a check render,
+``settings.reads_check_render``) is written and
 encoded like any comp, but never published, as a check render is not: its
 frame stacks record ``"published": false``, no daily is written and Copy to
 edit is skipped. A re-comp that turns out to read a check render when it
@@ -91,6 +95,13 @@ exiting 0 (Soren, 2026-11-23). Every composite job carries the comp's
 frames (``comp_frames``): a re-comp's worker comps a check render on any of
 them (``pipe.comp.check_render_refusal``), holding the frames it lacks, its
 first and last outside its range.
+
+The step alone makes no check comp (TP #134, comps as renders): a comp on a
+Step above 1 publishes, complete on its step, its daily movie and Copy to
+edit holding each frame until the next. A config without ``check_comp`` (one
+queued before it existed) is published unless it reads a check render;
+composite versions recorded ``"published": false`` before then stay check
+comps.
 """
 
 from pathlib import Path
@@ -141,7 +152,8 @@ def _shot(config: dict, staging_path: Path) -> post_render.Shot:
         staging_path = staging_path,
         preview_frames = (tuple(settings.get(PREVIEW_FRAMES_KEY) or ())
                           or default_preview_frames(first, last, step)),
-        check_render = comp.is_check_comp(step, settings.get('reads_check_render', False)),
+        check_render = comp.is_check_comp(
+            settings.get('check_comp', False), settings.get('reads_check_render', False)),
     )
 
 
@@ -517,6 +529,8 @@ def _chained_config(shot_uri, block, workfile: Path, exports: list[dict], *,
             copy_to_edit = block['copy_to_edit'],
             **({} if preview_frame_list is None
                else {PREVIEW_FRAMES_KEY: preview_frame_list}),
+            # Farm Submit's Check comp: only a ticked one carries the key
+            **({'check_comp': True} if block.get('check_comp') is True else {}),
         ),
         exports = exports,
         imports = dict(),

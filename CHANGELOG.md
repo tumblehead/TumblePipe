@@ -12,6 +12,40 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.141.0 — 2026-12-01
+
+### Features
+- feat(farm): Check render toggle; a Step render publishes (TP #134) (`aa337423`)
+- feat(preflight): --changed leaves the delegate's husk smoke renders to the release tag (`8776c478`)
+- feat(preflight): --changed runs only the checks a change touches, the full suite is for release tags (`4652c2d6`)
+
+### Fixes
+- fix(preflight): --changed leaves out an untracked cache dir's files (`6d574828`)
+- fix(tumbleview): rect and disk light shadows reach their casters' feet (`3fcb100a`)
+- fix(tumbleview): the cascades shade each sample's own surface and bounce as Karma does (`cd22679d`)
+- fix(radial): Alt+D slices read titles and say why they are greyed; no project opens Radial's why-ring (`e545057f`)
+- fix(radial): recipes place in the network the ring opened over; rings grey what does not fit (`24082497`)
+- fix(stock): stock radials are department menus and place Houdini 22's nodes (`86f90009`)
+
+### Performance
+- perf(preflight): --changed tests the delegate only in release with its gpu feature (`34c4bdd4`)
+
+### Documentation
+- docs(upgrading): the cascade and shadow notes ship in v1.141.0; the AO section's last lines rejoin it (`6c323c68`)
+- docs(farm): Step renders publish, Check render makes a check render (TP #134) (`01fab376`)
+- docs(upgrading): v1.140.0 notes for the cascade and shadow fixes (`2394bdc0`)
+- docs(radial): Alt+R/Alt+T greying, the Department menu key, and VOP's two menus (`c61f67be`)
+
+### Tests
+- test(farm-submit): refresh the grid record for Check render (TP #134) (`d5043fd1`)
+- test(farm): check flag decides published, a stepped published render is the shot's (TP #134) (`e45d971b`)
+- test(tumbleview): moved worlds cast the same shadows; the foot test waits for contact shadows (`7bb1bbb0`)
+- test(tumbleview): the bounce colour test skips the box's outline and edge-on faces (`731f8c05`)
+- test(tumbleview): material highlights allow an upright side decided down a column (`d02fd34c`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.140.0 (`b4040eac`)
+
 ## v1.140.0 — 2026-12-01
 
 ### Features

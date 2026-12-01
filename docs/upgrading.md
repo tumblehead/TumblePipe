@@ -5,6 +5,77 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.142.0
+
+### TumbleView: animated meshes play back about ten times faster
+
+A mesh whose points move every frame (a deforming character, a
+simulation, a time-dependent wrangle) no longer re-uploads its whole
+mesh and recomputes its normals from scratch on every frame. On a
+1.9-million-triangle animated mesh at 2494 x 1032 on the GPU, a frame
+went from about 300 ms to about 30 ms. A held-still frame is as before.
+Nothing needs migrating, and the picture is unchanged.
+
+- Vertices are shared between triangles and drawn indexed; corners split
+  only where face-varying colour, uvs or normals need them. This mesh now
+  keeps about 61 MB on the GPU instead of 237 MB.
+- When only the points change (same triangles, colours, uvs and parts),
+  the existing GPU buffers are written in place. A primvar that is
+  time-sampled but holds the same values every frame counts as unchanged.
+- Normals are recomputed in parallel from triangles kept between frames;
+  authored normals still win.
+
+For builds of the delegate core: `ThMeshView` gains a `topology` field
+(`uint64_t`, at offset 168; the struct is now 176 bytes). The shim and
+the core are built together, so nothing outside the delegate is
+affected.
+
+### Comps: a Step comp is published; check comps have their own box
+
+As renders did in v1.141.0 (TP #134), a comp's **Step** now only sets
+which frames it comps. A stepped comp is the shot's comp like any other:
+it writes its daily, **Copy to edit** copies every frame of the shot (each
+from the nearest comped frame), and the review playlist and Cinedex treat
+it as a stepped published version, complete when every frame on its step
+is there, gaps holding the nearest frame. For a comp to look at, tick
+**Check comp**: beside the comp's **Step** in Farm Submit (off by default,
+not remembered; it greys out the comp's **Copy to edit**, saying why, as
+Check render does the Render's), and a new **Check Comp** toggle on
+th::export_comp (off).
+A comp that reads a check render is still a check comp, ticked or not.
+
+Nothing needs migrating. Comp versions already recorded
+`"published": false` (stepped comps were check comps until now) keep
+reading as check comps. Job configs queued without the new key are
+published comps. A scene saved with th::export_comp on a Step above 1
+publishes its next comp unless Check Comp is ticked.
+
+The edit sync also read a merged comp's frame range from the wrong
+folder, so a stepped merged comp would have synced frames it does not
+have; it now reads the version's own `context.json`.
+
+For scripts:
+
+- `pipe.comp.is_check_comp(check_comp, reads_check_render)`: the first
+  argument is now the tick (only `True` counts), no longer the comp's
+  step. `pipe.comp.check_comp_note(check_comp, reads_check_render, ...)`
+  likewise. `pipe.comp.unpublished_reason` now always says
+  `<version> reads a check render: a check comp, not published`.
+- Farm Submit setting `comp_check` (bool, section `comp`);
+  `farm.specs.submission.comp_check(settings)` and
+  `comp_is_check(settings)`; `farm.submit.settings.comp_check_disabled` and
+  `farm.submit.grid.comp_disabled` (what the dialog greys out), and
+  `farm.specs.frame_ranges.CHECK_COMP_NOT_PUBLISHED`.
+- `farm.pipelines.batch_submit`: a ticked `comp_check` adds
+  `"check_comp": true` to the render's `composite` block or a re-comp
+  block; a value that is not a bool is refused.
+- Composite pipeline config setting `check_comp` (optional bool); the
+  composite specs refuse anything else.
+- th::export_comp parm `check_comp` (toggle) and
+  `ExportComp.get_check_comp()`.
+- `farm.workers.sync.MergedCompAOV` (an `AOV` whose range is its version
+  folder's `context.json`) and `pipe.paths.render.load_frame_range`.
+
 ## v1.141.0
 
 ### Farm Submit: a Step render is published; check renders have their own box (TP #134)

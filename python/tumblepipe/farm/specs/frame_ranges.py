@@ -52,6 +52,10 @@ NOT_PUBLISHED = 'multi-range renders are not published'
 #: (TP #134): a look, never the shot's render.
 CHECK_NOT_PUBLISHED = 'check renders are not published'
 
+#: The same for a Comp with Farm Submit's **Check comp** ticked (v1.142.0,
+#: comps as renders): a look, never the shot's comp.
+CHECK_COMP_NOT_PUBLISHED = 'check comps are not published'
+
 #: What Farm Submit said of a Step above 1 before TP #134. A stepped render
 #: is now published unless Check render is ticked (:data:`CHECK_NOT_PUBLISHED`);
 #: kept for scripts that import it, nothing in the pipeline says it.

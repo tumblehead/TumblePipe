@@ -470,11 +470,12 @@ Beside a stepped render or a check render the imports read that render
 instead (pinned to its versions when the job runs), on any **Step** and any
 frames of the comp, holding the frames the render does not make; beside a
 check render the comp is a check comp, beside a published stepped render it
-publishes (on Step 1). The cell shows whether the
+publishes (on any Step of its own, unless **Check comp** is ticked). The
+cell shows whether the
 newest comp is older than the newest render. Its settings follow the
 node's: **Preview frames**, **Frames** (the render's range, else the shot's,
-unless you type your own), **Step**, **Batch**, **Pool**, **Priority** and
-**Copy to edit**. See
+unless you type your own), **Step**, **Check comp** (off on every opening),
+**Batch**, **Pool**, **Priority** and **Copy to edit**. See
 [Submitting to the farm → Comp](asset-browser/submit-jobs.md#comp-shots-only).
 
 ### A comp of the render it is submitted with
@@ -514,13 +515,17 @@ The job chains on Deadline, or in the same order on this machine:
 4. for the merged comp, the department's *MP4* and *daily* and a Discord
    *notify*.
 
-A comp on a **Step** above 1, or one that reads a check render, is a
+A comp ticked **Check comp** (Farm Submit) or **Check Comp**
+(th::export_comp), or one that reads a check render, is a
 *check comp* (Soren, 2026-11-22): a composite version to look at, never
-the shot's comp. Its frame stacks record `"published": false` in their
+the shot's comp. The **Step** alone makes none (since v1.142.0, as for
+renders): a stepped comp publishes, complete when every frame on its step
+is there; its daily, the review playlist and *Copy to edit* hold each
+frame until the next. Its frame stacks record `"published": false` in their
 `context.json`, its MP4s are written without the daily, and *Copy to edit*
 is left out of the chain, with a `WARNING:` line in the submit log (Submit
 lists the check comps before it sends them, with the frames each holds;
-Farm Submit's Warnings column names a stepped Comp, and a Comp beside a
+Farm Submit's Warnings column names a Comp with Check comp ticked, and a Comp beside a
 check render, with the frames it holds). A frame a check render lacks is
 held from the nearest frame it has, on the farm as in the session
 (Soren, 2026-11-23: a Step 1 comp of a Step 2 render); nothing that reads a

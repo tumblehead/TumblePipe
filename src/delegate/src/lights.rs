@@ -431,17 +431,43 @@ pub(crate) fn lambert(n: Vec3, l: Vec3, s: f32) -> f32 {
     (((c * y.acos() - x * st) * s + (st / x).atan()) / (PI * s)).max(0.0)
 }
 
-/// Lambert's term for the edge from unit direction `a` to unit `b`: its
+/// Lambert's term for the edge from `q + a` to `q + b` seen from the
+/// origin (`q` a light's centre, `a` and `b` offsets on its face): its
 /// angle times the unit normal of the plane through them (twice the edge's
-/// part of a polygon's vector irradiance).
-fn edge(a: Vec3, b: Vec3) -> Vec3 {
-    let c = math::cross(a, b);
+/// part of a polygon's vector irradiance), less its far limit
+/// `q x (b - a) / |q|^2`, which sums to nothing round a closed polygon, so
+/// summed round one it is the same.
+///
+/// Both are for f32's sake, for a light small and far off: there its
+/// corners' directions are nearly one, and their cross product lost nearly
+/// all of its digits, so the plane is taken through `q x (b - a) + a x b`;
+/// and the terms, nearly at right angles to the light, nearly cancel round
+/// it (all but entirely for a light seen edge-on), so what is summed is
+/// what is left of each past its far limit. A 5 cm disk 3 units off, seen
+/// nearly edge-on, was turned 0.003, differently in every frame the light
+/// was turned into.
+fn edge(q: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+    let far = math::cross(q, math::sub(b, a));
+    let near = math::cross(a, b);
+    let c = math::add(far, near);
     let len = math::dot(c, c).sqrt();
-    if len > 0.0 {
-        math::scale(c, len.atan2(math::dot(a, b)) / len)
-    } else {
-        [0.0; 3]
+    let qq = math::dot(q, q);
+    if !(len > 0.0 && qq > 0.0) {
+        return [0.0; 3];
     }
+    // `|q|^2 - (q + a).(q + b)`, and the angle over `len` less `1 / |q|^2`
+    // (`atan(s) / s - 1` by its series where `s`, its tangent, is small).
+    let lead = -(math::dot(q, math::add(a, b)) + math::dot(a, b));
+    let dd = qq - lead;
+    let s = len / dd;
+    let w = len.atan2(dd) / len;
+    let past = if dd > 0.0 && s < 0.1 {
+        let s2 = s * s;
+        s2 * (-1.0 / 3.0 + s2 * (1.0 / 5.0 + s2 * (-1.0 / 7.0 + s2 / 9.0))) / dd + lead / (dd * qq)
+    } else {
+        w - 1.0 / qq
+    };
+    math::add(math::scale(far, past), math::scale(near, w))
 }
 
 /// One light of [`Lighting`], camera space.
@@ -579,6 +605,7 @@ impl Lamp {
         if area.is_nan() || area <= 0.0 {
             return none;
         }
+        // The corners as offsets from the centre on its face ([`edge`]).
         let corner = |i: usize| {
             let (a, b) = if disk {
                 let t = 2.0 * PI * i as f32 / sides as f32;
@@ -589,7 +616,7 @@ impl Lamp {
                 let sy = if i < 2 { 1.0 } else { -1.0 };
                 (sx * self.half, sy * self.half_y)
             };
-            math::normalize(math::add(q, math::add(math::scale(x, a), math::scale(y, b))))
+            math::add(math::scale(x, a), math::scale(y, b))
         };
         let up = n.unwrap_or(z);
         let (mut f, mut g) = ([0.0f32; 3], [0.0f32; 3]);
@@ -597,29 +624,26 @@ impl Lamp {
         let mut prev = corner(sides - 1);
         for i in 0..sides {
             let u = corner(i);
-            let t = edge(prev, u);
+            let t = edge(q, prev, u);
             f = math::add(f, t);
-            let (ha, hb) = (math::dot(up, prev), math::dot(up, u));
-            // Where the edge crosses the horizon: (ha u - hb prev) / (ha - hb).
-            let cut = || {
-                let c = math::sub(math::scale(u, ha), math::scale(prev, hb));
-                math::normalize(math::scale(c, (ha - hb).signum()))
-            };
+            let (ha, hb) = (math::dot(up, math::add(q, prev)), math::dot(up, math::add(q, u)));
+            // Where the edge crosses the horizon: prev + (u - prev) ha / (ha - hb).
+            let cut = || math::add(prev, math::scale(math::sub(u, prev), ha / (ha - hb)));
             if ha >= 0.0 && hb >= 0.0 {
                 g = math::add(g, t);
             } else if ha >= 0.0 {
                 let c = cut();
-                g = math::add(g, edge(prev, c));
+                g = math::add(g, edge(q, prev, c));
                 out = Some(c);
             } else if hb >= 0.0 {
                 let c = cut();
-                g = math::add(g, edge(c, u));
+                g = math::add(g, edge(q, c, u));
                 back = Some(c);
             }
             prev = u;
         }
         if let (Some(a), Some(b)) = (out, back) {
-            g = math::add(g, edge(a, b));
+            g = math::add(g, edge(q, a, b));
         }
         // Towards the light: the corners' winding turns with the side `p` is on.
         let sign = if math::dot(f, z) < 0.0 { -1.0 } else { 1.0 };
@@ -1660,6 +1684,83 @@ mod tests {
             let lamps_kept = kept.as_slice().iter().filter(|l| l.shape != LightShape::Dome).count();
             let dome_slots = apart.len() + usize::from(!even.is_empty() || by.len() > MAX_DOMES);
             prop_assert_eq!(lamps_kept, lamps.min(MAX_LIGHTS - dome_slots));
+        }
+
+        /// A small rect or disk light far off, turned any way, even nearly
+        /// edge-on, gives the direction and light its edges' sum gives in
+        /// f64: f32 loses none of it to the corners' directions being
+        /// nearly one, nor to the edges' terms cancelling round it
+        /// ([`edge`]).
+        #[test]
+        fn a_small_far_rect_or_disk_lights_as_in_f64(
+            disk: bool,
+            (w, h) in (0.01f32..0.2, 0.01f32..0.2),
+            (yaw, pitch, roll) in (-3.2f32..3.2, -1.5f32..1.5, -3.2f32..3.2),
+            dir in unit(),
+            far in 1.0f32..50.0,
+            at in [-3.0f32..3.0, -3.0f32..3.0, -3.0f32..3.0],
+        ) {
+            let z = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+            let up = if z[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+            let x0 = math::normalize(math::cross(up, z));
+            let y0 = math::cross(z, x0);
+            let (s, c) = roll.sin_cos();
+            let x = math::add(math::scale(x0, c), math::scale(y0, s));
+            let y = math::cross(z, x);
+            let mut m = math::IDENTITY;
+            for (r, axis) in [x, y, z, at].iter().enumerate() {
+                for k in 0..3 {
+                    m[r * 4 + k] = axis[k] as f64;
+                }
+            }
+            // In front of it (it faces its -Z), at least a hundredth of the
+            // way off edge-on.
+            let dir = if math::dot(dir, z) > 0.0 { math::scale(dir, -1.0) } else { dir };
+            prop_assume!(math::dot(dir, z) < -0.01);
+            let shape = if disk { LightShape::Disk } else { LightShape::Rect };
+            let light = SceneLight::placed(shape, [1.0; 3], false, false, 0.0, [0.5 * w, w, h, 0.0], &m);
+            let p = math::add(at, math::scale(dir, far));
+            let lamp = Lighting::new(&SceneLights::new(&[light]), &math::IDENTITY).lamps[0];
+            let (l, e) = lamp.toward(p);
+            // The same edges summed in f64 from the lamp's own corners.
+            let d = |v: Vec3| v.map(|c| c as f64);
+            let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let (lx, lz) = (d(lamp.side), d(math::scale(lamp.aim, -1.0)));
+            let ly = cross(lz, lx);
+            let q = [0, 1, 2].map(|k| lamp.at[k] as f64 - p[k] as f64);
+            let sides = if disk { DISK_SIDES } else { 4 };
+            let corner = |i: usize| {
+                let (a, b) = if disk {
+                    let t = 2.0 * std::f64::consts::PI * i as f64 / sides as f64;
+                    let r = lamp.half as f64 * DISK_CORNER as f64;
+                    (r * t.cos(), r * t.sin())
+                } else {
+                    let sx = if i == 0 || i == 3 { 1.0 } else { -1.0 };
+                    let sy = if i < 2 { 1.0 } else { -1.0 };
+                    (sx * lamp.half as f64, sy * lamp.half_y as f64)
+                };
+                [0, 1, 2].map(|k| q[k] + lx[k] * a + ly[k] * b)
+            };
+            let mut f = [0.0f64; 3];
+            let mut prev = corner(sides - 1);
+            for i in 0..sides {
+                let u = corner(i);
+                let c = cross(prev, u);
+                let len = dot(c, c).sqrt();
+                let angle = len.atan2(dot(prev, u));
+                for k in 0..3 {
+                    f[k] += c[k] * angle / len;
+                }
+                prev = u;
+            }
+            let sign = if dot(f, lz) < 0.0 { -1.0 } else { 1.0 };
+            let len = 0.5 * dot(f, f).sqrt();
+            let want = f.map(|c| (0.5 * sign * c / len) as f32);
+            let area = if disk { std::f64::consts::PI * (lamp.half as f64).powi(2) } else { 4.0 * lamp.half as f64 * lamp.half_y as f64 };
+            let want_e = (lamp.color[0] as f64 * len / area) as f32;
+            prop_assert!((0..3).all(|k| (l[k] - want[k]).abs() <= 1e-4), "direction {l:?}, in f64 {want:?}");
+            prop_assert!((e[0] - want_e).abs() <= 1e-4 * want_e, "light {}, in f64 {want_e}", e[0]);
         }
     }
 }

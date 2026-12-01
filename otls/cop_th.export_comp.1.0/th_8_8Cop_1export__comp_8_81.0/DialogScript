@@ -138,8 +138,17 @@
             name    "stepsize"
             label   "Step"
             type    integer
+            joinnext
             default { "1" }
+            help    "Comp every Nth frame (1: every frame). A stepped comp is the shot's comp like any other: published, its movie and edit copy holding each frame until the next. Tick Check Comp for a look that is not published."
             range   { 1! 10 }
+        }
+        parm {
+            name    "check_comp"
+            label   "Check Comp"
+            type    toggle
+            default { "0" }
+            help    "A check comp to look at: comped and made into a movie, but not published: no daily, no Copy to Edit. A comp that reads a check render is one whether ticked or not."
         }
         parm {
             name    "batchsize"

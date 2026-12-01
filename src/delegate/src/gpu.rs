@@ -56,6 +56,9 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
+mod mesh_upload;
+use mesh_upload::Chunk;
+
 // Under test, budgets small enough that the tests' scenes (a few boxes, a
 // few thousand instances) cross chunk and submission boundaries, so every
 // picture and id the tests compare has been drawn over several submissions
@@ -380,14 +383,6 @@ struct CachedTexture {
     frame: u64,
 }
 
-/// A vertex buffer of a mesh's corners.
-struct Chunk {
-    buffer: wgpu::Buffer,
-    vertices: u32,
-    /// The mesh triangle it starts at.
-    start: usize,
-}
-
 /// Everything a mesh's corners are made from. Its version changes when the
 /// shim rebuilds it; the data's addresses, sizes and base colour change when
 /// its material switches between colours and textures without a rebuild.
@@ -403,6 +398,8 @@ struct Signature {
     colors: usize,
     uvs: usize,
     base: [u32; 3],
+    /// The key's topology version ([`mesh_upload`]: points-only updates).
+    topology: u64,
 }
 
 impl Signature {
@@ -415,6 +412,7 @@ impl Signature {
             colors: mesh.corner_colors.map_or(0, |c| c.as_ptr() as usize),
             uvs: mesh.corner_uvs.map_or(0, |u| u.as_ptr() as usize),
             base: mesh.base_color.map(f32::to_bits),
+            topology: mesh.key.map_or(0, |k| k.topology),
         }
     }
 }
@@ -425,6 +423,8 @@ pub(crate) struct Stats {
     /// Meshes whose corners went up this frame, and their bytes.
     pub uploaded_meshes: usize,
     pub uploaded_bytes: usize,
+    /// Meshes whose points alone moved, written over in place ([`mesh_upload::refresh`]).
+    pub updated_meshes: usize,
     /// Meshes drawn from corners already on the card.
     pub cached_meshes: usize,
     /// Bytes of corners the cache holds after the frame.
@@ -444,6 +444,7 @@ impl Stats {
     fn add(&mut self, o: &Stats) {
         self.uploaded_meshes += o.uploaded_meshes;
         self.uploaded_bytes += o.uploaded_bytes;
+        self.updated_meshes += o.updated_meshes;
         self.cached_meshes += o.cached_meshes;
         self.resident_bytes = o.resident_bytes;
         self.upload += o.upload;
@@ -572,10 +573,11 @@ pub fn render(frame: &Frame, meshes: &[Mesh], cache: Option<&Cache>, ids: bool) 
     if std::env::var_os("TH_PLAYBLAST_TIMING").is_some() {
         let mb = |b: usize| b as f64 / (1 << 20) as f64;
         eprintln!(
-            "hdThPlayblast: GPU upload {} ms ({} meshes, {:.0} MB; {} kept on the card, {:.0} MB there), \
+            "hdThPlayblast: GPU upload {} ms ({} meshes, {} moved in place, {:.0} MB; {} kept on the card, {:.0} MB there), \
              raster {} ms at {} samples a pixel{}, post pass {} ms, read back {} ms",
             stats.upload.as_millis(),
             stats.uploaded_meshes,
+            stats.updated_meshes,
             mb(stats.uploaded_bytes),
             stats.cached_meshes,
             mb(stats.resident_bytes),
@@ -879,6 +881,14 @@ impl Batch<'_> {
         }
     }
 
+    /// The chunk a draw's corners are in.
+    fn chunk<'c>(&'c self, cache: &'c CacheInner, corners: Corners) -> &'c Chunk {
+        match corners {
+            Corners::Cached { id, chunk } => &cache.meshes[&id].chunks[chunk],
+            Corners::Transient(i) => &self.transient[i],
+        }
+    }
+
     /// Submit the queued draws (and the uploads before them) and wait.
     fn flush(&mut self, cache: &CacheInner) {
         let started = Instant::now();
@@ -893,23 +903,21 @@ impl Batch<'_> {
                 let mut current = None;
                 for d in &self.draws {
                     let r = self.resources[d.mesh].as_ref().expect("drawn meshes have resources");
-                    let buffer = match d.corners {
-                        Corners::Cached { id, chunk } => &cache.meshes[&id].chunks[chunk].buffer,
-                        Corners::Transient(i) => &self.transient[i].buffer,
-                    };
+                    let chunk = self.chunk(cache, d.corners);
                     let wanted = (d.motion.is_some(), d.cull);
                     if current != Some(wanted) {
                         current = Some(wanted);
                         p.set_pipeline(&if wanted.0 { moved } else { still }[d.cull as usize]);
                     }
                     p.set_bind_group(1, &r.bind, &[]);
-                    p.set_vertex_buffer(0, buffer.slice(..));
+                    p.set_vertex_buffer(0, chunk.buffer.slice(..));
+                    p.set_index_buffer(chunk.index.slice(..), wgpu::IndexFormat::Uint32);
                     p.set_vertex_buffer(1, r.instances.slice(..));
                     if let Some(m) = d.motion {
                         p.set_vertex_buffer(2, self.motion[m].slice(..));
                     }
                     let base = k as u32 * r.layer_stride;
-                    p.draw(0..d.vertices, base + d.instances.start..base + d.instances.end);
+                    p.draw_indexed(0..d.vertices, 0, base + d.instances.start..base + d.instances.end);
                 }
             }
             if let (false, Some(s)) = (self.glass, &self.shadow) {
@@ -938,14 +946,12 @@ impl Batch<'_> {
                     for d in &self.draws {
                         let Some(instances) = &s.instances[d.mesh] else { continue };
                         let r = self.resources[d.mesh].as_ref().expect("drawn meshes have resources");
-                        let buffer = match d.corners {
-                            Corners::Cached { id, chunk } => &cache.meshes[&id].chunks[chunk].buffer,
-                            Corners::Transient(i) => &self.transient[i].buffer,
-                        };
-                        p.set_vertex_buffer(0, buffer.slice(..));
+                        let chunk = self.chunk(cache, d.corners);
+                        p.set_vertex_buffer(0, chunk.buffer.slice(..));
+                        p.set_index_buffer(chunk.index.slice(..), wgpu::IndexFormat::Uint32);
                         p.set_vertex_buffer(1, instances.slice(..));
                         let base = vi as u32 * r.instance_count;
-                        p.draw(0..d.vertices, base + d.instances.start..base + d.instances.end);
+                        p.draw_indexed(0..d.vertices, 0, base + d.instances.start..base + d.instances.end);
                     }
                 }
             }
@@ -956,10 +962,7 @@ impl Batch<'_> {
                 let mut current = None;
                 for d in &self.draws {
                     let r = self.resources[d.mesh].as_ref().expect("drawn meshes have resources");
-                    let buffer = match d.corners {
-                        Corners::Cached { id, chunk } => &cache.meshes[&id].chunks[chunk].buffer,
-                        Corners::Transient(i) => &self.transient[i].buffer,
-                    };
+                    let chunk = self.chunk(cache, d.corners);
                     let wanted = (d.motion.is_some(), d.cull);
                     if current != Some(wanted) {
                         current = Some(wanted);
@@ -967,12 +970,13 @@ impl Batch<'_> {
                         p.set_pipeline(&set[d.cull as usize]);
                     }
                     p.set_bind_group(1, &r.bind, &[]);
-                    p.set_vertex_buffer(0, buffer.slice(..));
+                    p.set_vertex_buffer(0, chunk.buffer.slice(..));
+                    p.set_index_buffer(chunk.index.slice(..), wgpu::IndexFormat::Uint32);
                     p.set_vertex_buffer(1, r.instances.slice(..));
                     if let Some(m) = d.motion {
                         p.set_vertex_buffer(2, self.motion[m].slice(..));
                     }
-                    p.draw(0..d.vertices, d.instances.clone());
+                    p.draw_indexed(0..d.vertices, 0, d.instances.clone());
                 }
             }
         }
@@ -1021,48 +1025,6 @@ fn shadow_bind(
             wgpu::BindGroupEntry { binding: 1, resource: data.as_entire_binding() },
         ],
     })
-}
-
-/// The corners of triangles `start..end` of `mesh` as vertices, skipping
-/// triangles that index past its points. `smooth` is its smoothed point
-/// normals when it has no corner normals.
-fn corner_vertices(mesh: &Mesh, smooth: Option<&[Vec3]>, start: usize, end: usize) -> Vec<Vertex> {
-    let mut verts: Vec<Vertex> = Vec::with_capacity((end - start) * 3);
-    for t in start..end {
-        let vi = mesh.triangles[t].map(|i| i as usize);
-        if vi.iter().any(|&i| i >= mesh.points.len()) {
-            continue;
-        }
-        for (k, &v) in vi.iter().enumerate() {
-            let c = t * 3 + k;
-            let normal: Vec3 = match (mesh.corner_normals, smooth) {
-                (Some(n), _) => n[c],
-                (None, Some(n)) => n[v],
-                (None, None) => [0.0, 0.0, 1.0],
-            };
-            verts.push(Vertex {
-                pos: mesh.points[v],
-                normal,
-                color: mesh.corner_colors.map_or(mesh.base_color, |cc| cc[c]),
-                uv: mesh.corner_uvs.map_or([0.0, 0.0], |u| u[c]),
-            });
-        }
-    }
-    verts
-}
-
-/// The closing positions of the corners [`corner_vertices`] makes of
-/// triangles `start..end`, in the same order.
-fn closing_corners(mesh: &Mesh, close: &[Vec3], start: usize, end: usize) -> Vec<Vec3> {
-    let mut out = Vec::with_capacity((end - start) * 3);
-    for t in start..end {
-        let vi = mesh.triangles[t].map(|i| i as usize);
-        if vi.iter().any(|&i| i >= mesh.points.len()) {
-            continue;
-        }
-        out.extend(vi.map(|v| close[v]));
-    }
-    out
 }
 
 /// A matrix's rows as the shaders take them.
@@ -2067,14 +2029,13 @@ impl Gpu {
             }
             let signature = Signature::of(mesh);
             let id = mesh.key.filter(|_| caching).map(|k| k.id);
-            // A moving mesh's corners' closing positions, triangles
-            // `start..` of a chunk, queued for this submission.
+            // A moving mesh's vertices' closing positions, of a chunk,
+            // queued for this submission.
             let close = if motion { blur::closing_points(mesh) } else { None };
-            let closing = |batch: &mut Batch, stats: &mut Stats, start: usize| -> Option<usize> {
+            let closing = |batch: &mut Batch, stats: &mut Stats, chunk: &Chunk| -> Option<usize> {
                 let close = close?;
                 let started = Instant::now();
-                let end = (start + CHUNK_TRIANGLES).min(mesh.triangles.len());
-                let corners = closing_corners(mesh, close, start, end);
+                let corners = mesh_upload::closing(chunk, close);
                 let buffer = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("closing corners"),
                     contents: bytes(&corners),
@@ -2086,13 +2047,39 @@ impl Gpu {
                 batch.motion.push(buffer);
                 Some(batch.motion.len() - 1)
             };
+            // Its point normals when it has no corner normals, made once
+            // something is to be written.
+            let mut smooth: Option<Option<Vec<Vec3>>> = None;
             if let Some(id) = id {
-                if let Some(cached) = inner.meshes.get_mut(&id).filter(|c| c.signature == signature) {
-                    cached.frame = now;
-                    stats.cached_meshes += 1;
-                    let chunks: Vec<(u32, usize)> = cached.chunks.iter().map(|c| (c.vertices, c.start)).collect();
-                    for (chunk, (vertices, start)) in chunks.into_iter().enumerate() {
-                        let moving = closing(&mut batch, &mut stats, start);
+                let mut reuse = false;
+                if let Some(cached) = inner.meshes.get_mut(&id) {
+                    if cached.signature == signature {
+                        reuse = true;
+                        stats.cached_meshes += 1;
+                    } else if cached.signature.points_only(&signature) {
+                        // Only the points moved: the vertices written over
+                        // in place, the indices kept.
+                        let started = Instant::now();
+                        let smooth = smooth.get_or_insert_with(|| mesh_upload::smooth_normals(mesh)).as_deref();
+                        if let Some(n) = mesh_upload::refresh(&gpu.queue, &cached.chunks, mesh, smooth) {
+                            reuse = true;
+                            cached.signature = signature;
+                            stats.updated_meshes += 1;
+                            stats.uploaded_bytes += n;
+                            batch.pending_bytes += n;
+                        }
+                        stats.upload += started.elapsed();
+                    }
+                    if reuse {
+                        cached.frame = now;
+                    }
+                }
+                if reuse {
+                    let chunks = inner.meshes[&id].chunks.len();
+                    for chunk in 0..chunks {
+                        let c = &inner.meshes[&id].chunks[chunk];
+                        let vertices = c.vertices;
+                        let moving = closing(&mut batch, &mut stats, c);
                         batch.draw(inner, m, Corners::Cached { id, chunk }, vertices, moving);
                     }
                     continue;
@@ -2102,44 +2089,40 @@ impl Gpu {
                     inner.bytes -= stale.bytes;
                 }
             }
-            let size = mesh.triangles.len() * 3 * std::mem::size_of::<Vertex>();
+            stats.uploaded_meshes += 1;
+            let started = Instant::now();
+            let smooth = smooth.get_or_insert_with(|| mesh_upload::smooth_normals(mesh)).as_deref();
+            let built = mesh_upload::build(mesh, smooth);
+            stats.upload += started.elapsed();
+            let size: usize = built.iter().map(|b| b.bytes()).sum();
             let keep = id.filter(|_| inner.bytes + size <= CACHE_BYTES);
             if let Some(id) = keep {
                 inner.meshes.insert(id, CachedMesh { signature, chunks: Vec::new(), bytes: 0, frame: now });
             }
-            stats.uploaded_meshes += 1;
-            let started = Instant::now();
-            let smooth = mesh.corner_normals.is_none().then(|| raster::smooth_normals(mesh.points, mesh.triangles));
-            stats.upload += started.elapsed();
-            for start in (0..mesh.triangles.len()).step_by(CHUNK_TRIANGLES) {
-                let started = Instant::now();
-                let end = (start + CHUNK_TRIANGLES).min(mesh.triangles.len());
-                let verts = corner_vertices(mesh, smooth.as_deref(), start, end);
-                if verts.is_empty() {
+            for built in built {
+                if built.is_empty() {
                     continue;
                 }
-                let buffer = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("corners"),
-                    contents: bytes(&verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+                let started = Instant::now();
+                let n = built.bytes();
+                let chunk = built.upload(&gpu.device);
                 stats.upload += started.elapsed();
-                let (vertices, n) = (verts.len() as u32, std::mem::size_of_val(verts.as_slice()));
                 stats.uploaded_bytes += n;
+                let vertices = chunk.vertices;
+                let moving = closing(&mut batch, &mut stats, &chunk);
                 let corners = match keep {
                     Some(id) => {
                         let cached = inner.meshes.get_mut(&id).expect("inserted above");
-                        cached.chunks.push(Chunk { buffer, vertices, start });
+                        cached.chunks.push(chunk);
                         cached.bytes += n;
                         inner.bytes += n;
                         Corners::Cached { id, chunk: cached.chunks.len() - 1 }
                     }
                     None => {
-                        batch.transient.push(Chunk { buffer, vertices, start });
+                        batch.transient.push(chunk);
                         Corners::Transient(batch.transient.len() - 1)
                     }
                 };
-                let moving = closing(&mut batch, &mut stats, start);
                 batch.draw(inner, m, corners, vertices, moving);
                 batch.uploaded(inner, n);
             }
@@ -4383,7 +4366,7 @@ mod tests {
     }
 
     fn keyed<'a>(points: &'a [Vec3], triangles: &'a [[u32; 3]], transforms: &'a [Mat4], id: u64, version: u64) -> Mesh<'a> {
-        Mesh { key: Some(MeshKey { id, version }), ..mesh(points, triangles, transforms) }
+        Mesh { key: Some(MeshKey { id, version, topology: 0 }), ..mesh(points, triangles, transforms) }
     }
 
     #[test]
@@ -4564,7 +4547,7 @@ mod tests {
             }).collect();
             let one = [IDENTITY];
             let meshes: Vec<Mesh> = made.iter().map(|(points, triangles, close, keys, how, color)| {
-                let base = Mesh { base_color: *color, key: cached.then(|| MeshKey { id: new_id(), version: 1 }),
+                let base = Mesh { base_color: *color, key: cached.then(|| MeshKey { id: new_id(), version: 1, topology: 0 }),
                                   ..mesh(points, triangles, &one) };
                 match how {
                     1 => Mesh { points_close: Some(close), ..base },
@@ -4635,7 +4618,7 @@ mod tests {
                 .map(|((p, t), ((_, _, _, color), opacity))| Mesh {
                     base_color: *color,
                     opacity: opacity.unwrap_or(1.0),
-                    key: cached.then(|| MeshKey { id: new_id(), version: 1 }),
+                    key: cached.then(|| MeshKey { id: new_id(), version: 1, topology: 0 }),
                     ..mesh(p, t, &one)
                 })
                 .collect();

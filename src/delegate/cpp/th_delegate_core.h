@@ -78,6 +78,10 @@ struct ThMeshView {
     float specular;
     float roughness;
     float metallic;
+    // Changes whenever anything but the points changes (triangles, colours,
+    // uvs: a rebuild). A new `version` at the same nonzero `topology` is a
+    // points-only update; 0 says nothing (every new version a rebuild).
+    uint64_t topology;
 };
 
 // A basis curves or points prim (src/curves.rs): drawn as camera-facing
@@ -237,7 +241,7 @@ ThDome const* th_dome_create(float const* pixels, uint32_t width, uint32_t heigh
 
 // The layout src/ffi.rs asserts (64-bit targets).
 static_assert(sizeof(ThTextureTile) == 16 && offsetof(ThTextureTile, texture) == 8, "ThTextureTile layout");
-static_assert(sizeof(ThMeshView) == 168 && offsetof(ThMeshView, metallic) == 164, "ThMeshView layout");
+static_assert(sizeof(ThMeshView) == 176 && offsetof(ThMeshView, topology) == 168, "ThMeshView layout");
 static_assert(sizeof(ThCurvesView) == 128 && offsetof(ThCurvesView, no_shadow) == 124, "ThCurvesView layout");
 static_assert(sizeof(ThLight) == 240 && offsetof(ThLight, dome) == 232, "ThLight layout");
 static_assert(sizeof(ThFrame) == 888 && offsetof(ThFrame, rec709_to_scene) == 848, "ThFrame layout");

@@ -847,6 +847,15 @@ def render_disabled(
     }
 
 
+def comp_disabled(context: str, check: bool) -> dict[str, str]:
+    """``{key: why}`` for the Comp settings the submit would ignore: those
+    a ticked Check comp turns off (``settings.comp_check_disabled``). None
+    on an asset's tab, which has no Comp."""
+    if context == 'assets':
+        return {}
+    return resolve.comp_check_disabled(check)
+
+
 def submit_refusal(rows, render_mode: str | None, channels) -> tuple[str, str] | None:
     """``(title, text)`` of why Submit cannot go ahead with the ticked
     ``rows`` (:class:`ResolvedRow`), the Range checkboxes' ``render_mode``

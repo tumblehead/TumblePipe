@@ -305,7 +305,7 @@ proptest! {
             points_close: std::ptr::null(),
             transform_keys: std::ptr::null(),
             transform_key_count: 0,
-            transparency: 0.0, cull: 0, no_shadow: 0, highlight: 0, specular: 0.0, roughness: 0.0, metallic: 0.0,
+            transparency: 0.0, cull: 0, no_shadow: 0, highlight: 0, specular: 0.0, roughness: 0.0, metallic: 0.0, topology: 0,
         };
         let draw = |v: ThMeshView| {
             let mut color = vec![0.0f32; 24 * 16 * 4];
@@ -1028,6 +1028,7 @@ fn the_abi_carries_motion_and_the_lens() {
             specular: 0.0,
             roughness: 0.0,
             metallic: 0.0,
+            topology: 0,
         };
         let mut color = vec![0.0f32; 32 * 24 * 4];
         // SAFETY: views of live values and buffers sized for the frame.

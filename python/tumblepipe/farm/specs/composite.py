@@ -151,7 +151,10 @@ def valid_recomp(block) -> bool:
     block = {
         'pool_name': 'string', 'priority': 'int', 'batch_size': 'int',
         'copy_to_edit': 'bool', 'channel_name': 'string',
-        'step_size': 'int',         # optional, default 1
+        'step_size': 'int',         # optional, default 1; a stepped comp
+                                    # publishes (TP #134, comps as renders)
+        'check_comp': 'bool',       # optional, default False: Farm Submit's
+                                    # Check comp, never published
         'preview_frames': 'bool',   # optional, default False: first/middle/last first
         'preview_frame_list': ['int'],  # optional: the preview's frames instead
                                     # of first/middle/last (farm.specs.preview_frames)
@@ -165,7 +168,9 @@ def valid_recomp(block) -> bool:
     The optional keys arrived after the block first shipped (v1.98.0), so
     a block without them (a job queued by that version) still validates
     and means what it did: every frame of the range it follows, no preview
-    frames. A missing first or last frame follows that range's.
+    frames. A missing first or last frame follows that range's. A block
+    without ``check_comp`` is not ticked one: on any step it publishes,
+    unless it reads a check render.
     """
     if not isinstance(block, dict): return False
     if not check_str(block, 'pool_name'): return False
@@ -178,6 +183,7 @@ def valid_recomp(block) -> bool:
         if not check_int(block, 'step_size'): return False
         if block['step_size'] <= 0: return False
     if 'preview_frames' in block and not check_bool(block, 'preview_frames'): return False
+    if 'check_comp' in block and not check_bool(block, 'check_comp'): return False
     if 'preview_frame_list' in block:
         # Its range is the comp's, known once the block meets the range it
         # follows (pipelines.composite.recomp_preview_frames): here, the shape.
