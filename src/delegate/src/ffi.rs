@@ -11,7 +11,7 @@ use crate::lights::{LightShape, SceneLight, SceneLights, Shaping};
 use crate::math::{Mat4, Vec3};
 use crate::raster::{self, Frame, Mesh, MeshKey};
 use crate::texture::Texture;
-use crate::{ffi_guard, TH_CANCELLED, TH_ERR_ARGS, TH_OK};
+use crate::{ffi_guard, TH_CANCELLED, TH_ERR_ARGS, TH_OK, TH_UNSUPPORTED};
 use std::ffi::c_char;
 use std::slice;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -97,6 +97,15 @@ pub struct ThMeshView {
     /// what the points decide (normals, positions on the card). 0, a zeroed
     /// view, says nothing: every new version is then a rebuild.
     pub topology: u64,
+    /// With motion blur and `points_close`, optional: the points at the
+    /// `point_key_count - 2` keys strictly between the shutter's opening
+    /// and closing, evenly spread with them, key-major, `point_count` xyz
+    /// triples each; the points then run straight from key to key
+    /// ([`crate::blur::PointKeys`]). `point_key_count` 0 or 2 (a zeroed
+    /// view): none, straight from `points` to `points_close`; 3 or 4: that
+    /// many keys in all.
+    pub points_between: *const f32,
+    pub point_key_count: u32,
 }
 
 /// A view's highlight: its material's ([`ThMeshView::highlight`]), else the
@@ -161,6 +170,10 @@ pub struct ThCurvesView {
     pub transform_key_count: u32,
     /// Nonzero: it casts no shadows, as [`ThMeshView::no_shadow`].
     pub no_shadow: u32,
+    /// With motion blur and `points_close`, optional: as
+    /// [`ThMeshView::points_between`] and [`ThMeshView::point_key_count`].
+    pub points_between: *const f32,
+    pub point_key_count: u32,
 }
 
 /// What a render delegate keeps between frames: its meshes' cusp and
@@ -248,6 +261,19 @@ pub struct ThFrame {
     /// ([`Frame::bounces`], Karma's diffuse limit): 1 to
     /// [`raster::MAX_BOUNCES`], 0 as 1 and more as the most (TP #128).
     pub bounces: u32,
+    // Depth of field's method and aperture (TP #135, `crate::bokeh`).
+    /// Nonzero: depth of field by the bokeh kernel over the finished
+    /// picture, its lens `focal_length`, `f_stop` and `focus_distance`, with
+    /// no blur layers of its own; 0: by accumulation over `blur_samples`
+    /// layers, its lens points over the aperture below (TP #140).
+    pub dof_kernel: u32,
+    /// The aperture ([`crate::bokeh::Aperture`], the camera's Karma Physical
+    /// Lens), for either method: sides (0 round), rotation (degrees),
+    /// anisotropy, and the cat eye (the kernel's alone).
+    pub aperture_blades: u32,
+    pub aperture_rotation: f32,
+    pub aperture_anisotropy: f32,
+    pub aperture_cat_eye: f32,
 }
 
 impl ThFrame {
@@ -279,6 +305,11 @@ impl ThFrame {
             shadows: 0,
             rec709_to_scene: crate::lights::REC709,
             bounces: 1,
+            dof_kernel: 0,
+            aperture_blades: 0,
+            aperture_rotation: 0.0,
+            aperture_anisotropy: 0.0,
+            aperture_cat_eye: 0.0,
         }
     }
 }
@@ -331,6 +362,9 @@ pub struct ThLight {
     /// A dome light's texture ([`th_dome_create`]); null: none, the dome
     /// lights evenly.
     pub dome: *const Dome,
+    /// `th:shadowPoints`: the points a rect or disk light asks to cast its
+    /// shadow from, 4, 9 or 16; 0 (or any other number) the default.
+    pub shadow_points: u32,
 }
 
 // The layout the header asserts too (64-bit targets only): a field added,
@@ -339,10 +373,10 @@ pub struct ThLight {
 const _: () = {
     use std::mem::{offset_of, size_of};
     assert!(size_of::<ThTextureTile>() == 16 && offset_of!(ThTextureTile, texture) == 8);
-    assert!(size_of::<ThMeshView>() == 176 && offset_of!(ThMeshView, topology) == 168);
-    assert!(size_of::<ThCurvesView>() == 128 && offset_of!(ThCurvesView, no_shadow) == 124);
-    assert!(size_of::<ThLight>() == 240 && offset_of!(ThLight, dome) == 232);
-    assert!(size_of::<ThFrame>() == 888 && offset_of!(ThFrame, bounces) == 884);
+    assert!(size_of::<ThMeshView>() == 192 && offset_of!(ThMeshView, point_key_count) == 184);
+    assert!(size_of::<ThCurvesView>() == 144 && offset_of!(ThCurvesView, point_key_count) == 136);
+    assert!(size_of::<ThLight>() == 248 && offset_of!(ThLight, shadow_points) == 240);
+    assert!(size_of::<ThFrame>() == 912 && offset_of!(ThFrame, aperture_cat_eye) == 904);
 };
 
 /// The frame's scene lights (`crate::lights::SceneLights`): none (so the
@@ -384,6 +418,7 @@ pub(crate) unsafe fn scene_lights(f: &ThFrame) -> SceneLights {
             ))
             .map(|s| SceneLight {
                 shadow: l.no_shadow == 0,
+                shadow_points: l.shadow_points,
                 diffuse: if l.diffuse.is_finite() { l.diffuse.max(0.0) } else { 0.0 },
                 specular: if l.specular.is_finite() { l.specular.max(0.0) } else { 0.0 },
                 shaping: Shaping::new(
@@ -491,8 +526,18 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
 /// The blur a frame asks for: none at 0 or 1 blur samples; motion blur when
 /// `motion` is set; depth of field when the lens is not a pinhole.
 fn blur_of(f: &ThFrame) -> Blur {
+    let lens = Lens::of_camera(f.focal_length, f.f_stop, f.focus_distance);
+    let bokeh = bokeh_of(f, lens);
+    let lens = if bokeh.is_some() { None } else { lens };
+    // The accumulated lens is sampled over the camera's aperture (TP #140);
+    // the cat eye is the kernel's alone.
+    let aperture = if lens.is_some() {
+        crate::bokeh::Aperture::new(f.aperture_blades, f.aperture_rotation, f.aperture_anisotropy, 0.0)
+    } else {
+        crate::bokeh::Aperture::ROUND
+    };
     if f.blur_samples <= 1 {
-        return Blur::OFF;
+        return Blur { bokeh, ..Blur::OFF };
     }
     let keys = (f.camera_keys as usize).min(blur::MAX_KEYS);
     let mut cameras = [crate::math::IDENTITY; blur::MAX_KEYS];
@@ -504,8 +549,17 @@ fn blur_of(f: &ThFrame) -> Blur {
         motion: f.motion != 0,
         cameras,
         camera_keys: if keys >= 2 { keys } else { 0 },
-        lens: Lens::of_camera(f.focal_length, f.f_stop, f.focus_distance),
+        lens,
+        aperture,
+        bokeh,
     }
+}
+
+/// The kernel's depth of field a frame asks for (`ThFrame::dof_kernel`):
+/// the camera's lens, unless a pinhole, with its aperture.
+fn bokeh_of(f: &ThFrame, lens: Option<Lens>) -> Option<crate::bokeh::Bokeh> {
+    let aperture = crate::bokeh::Aperture::new(f.aperture_blades, f.aperture_rotation, f.aperture_anisotropy, f.aperture_cat_eye);
+    lens.filter(|_| f.dof_kernel != 0).map(|lens| crate::bokeh::Bokeh { lens, aperture })
 }
 
 /// A new, empty cache for one render delegate ([`ThCache`]).
@@ -559,6 +613,18 @@ unsafe fn view_mut<'a, T>(ptr: *mut T, count: usize) -> &'a mut [T] {
     } else {
         // SAFETY: non-null and non-empty, so the caller's contract holds.
         unsafe { slice::from_raw_parts_mut(ptr, count) }
+    }
+}
+
+/// How many points a view's `points_between` holds for its
+/// `point_key_count` and `point_count`: none for 2 keys or fewer, or more
+/// than `blur::MAX_KEYS`.
+fn between_count(point_key_count: u32, point_count: u32) -> usize {
+    let keys = point_key_count as usize;
+    if (3..=blur::MAX_KEYS).contains(&keys) {
+        (keys - 2) * point_count as usize
+    } else {
+        0
     }
 }
 
@@ -671,24 +737,230 @@ pub unsafe extern "C" fn th_render_scene(
     cache: *const ThCache,
 ) -> i32 {
     // SAFETY: th_render_scene's contract is render_into's.
-    unsafe { render_into(frame, meshes, mesh_count, curves, curves_count, color, depth, ids, cancel, cache) }
+    unsafe { render_into(frame, meshes, mesh_count, curves, curves_count, color, depth, ids, cancel, cache, std::ptr::null(), false) }
+}
+
+/// Opaque: memory another Vulkan device exported (Houdini's viewer, TP
+/// #133), imported on the core's GPU (src/gpu/interop.rs).
+pub struct ThShared {
+    #[cfg(all(feature = "gpu", windows))]
+    inner: crate::gpu::interop::Shared,
+}
+
+/// The core's GPU's Vulkan device UUID into `out` (16 bytes): TH_OK, or
+/// TH_UNSUPPORTED when it does not draw through Vulkan (no GPU, a core
+/// built without it, another backend), TH_ERR_ARGS for a null `out`.
+///
+/// # Safety
+/// `out` null or valid for 16 writes.
+#[no_mangle]
+pub unsafe extern "C" fn th_device_uuid(out: *mut u8) -> i32 {
+    ffi_guard(|| {
+        if out.is_null() {
+            return TH_ERR_ARGS;
+        }
+        #[cfg(all(feature = "gpu", windows))]
+        if let Ok(uuid) = crate::gpu::interop::device_uuid() {
+            // SAFETY: valid for 16 writes (the contract).
+            unsafe { view_mut(out, 16) }.copy_from_slice(&uuid);
+            return TH_OK;
+        }
+        TH_UNSUPPORTED
+    })
+}
+
+/// Import the memory another device on the same GPU exported as the
+/// opaque Win32 `handle` (`allocation_size` bytes; `dedicated` nonzero when
+/// allocated for one resource), a buffer of `size` bytes at `offset` in it,
+/// into `*out`. `uuid` (16 bytes) is the exporting device's. TH_OK,
+/// TH_ERR_ARGS, or TH_UNSUPPORTED (no Vulkan GPU, another GPU, the import
+/// refused: said on stderr).
+///
+/// # Safety
+/// `handle` a live opaque Win32 memory handle of `allocation_size` bytes,
+/// valid until the import is freed; `uuid` valid for 16 reads; `out` valid
+/// for a write.
+#[no_mangle]
+pub unsafe extern "C" fn th_shared_import(
+    handle: *mut std::ffi::c_void,
+    allocation_size: u64,
+    offset: u64,
+    size: u64,
+    dedicated: u32,
+    uuid: *const u8,
+    out: *mut *mut ThShared,
+) -> i32 {
+    ffi_guard(|| {
+        if handle.is_null() || uuid.is_null() || out.is_null() {
+            return TH_ERR_ARGS;
+        }
+        // SAFETY: valid for a write (the contract).
+        unsafe { *out = std::ptr::null_mut() };
+        #[cfg(all(feature = "gpu", windows))]
+        {
+            let mut id = [0u8; 16];
+            // SAFETY: valid for 16 reads (the contract).
+            id.copy_from_slice(unsafe { view(uuid, 16) });
+            // SAFETY: the handle's contract is import's.
+            match unsafe { crate::gpu::interop::import(handle, allocation_size, offset, size, dedicated != 0, &id) } {
+                Ok(inner) => {
+                    // SAFETY: as above.
+                    unsafe { *out = Box::into_raw(Box::new(ThShared { inner })) };
+                    return TH_OK;
+                }
+                Err(e) => eprintln!("hdThPlayblast: the viewer's memory could not be shared: {e}"),
+            }
+        }
+        #[cfg(not(all(feature = "gpu", windows)))]
+        let _ = (allocation_size, offset, size, dedicated);
+        TH_UNSUPPORTED
+    })
+}
+
+/// Free an import (null is ignored). The exporter's memory stays its own.
+///
+/// # Safety
+/// `shared` null or from th_shared_import, not used after; no frame may
+/// still be drawing into it.
+#[no_mangle]
+pub unsafe extern "C" fn th_shared_free(shared: *mut ThShared) {
+    if !shared.is_null() {
+        // SAFETY: from Box::into_raw in th_shared_import (the contract).
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(unsafe { Box::from_raw(shared) })));
+    }
+}
+
+/// th_render_scene into `shared` instead of CPU buffers: the finished
+/// colour and depth (window depth, whatever `linear_depth` says) copied on
+/// the GPU as src/gpu/interop.rs Layout lays them out (th_shared_layout),
+/// finished when this returns. `ids` nonzero: the picking ids too, and the
+/// view each drawn mesh came from (Layout::map). TH_UNSUPPORTED for a frame the GPU path does not draw this way
+/// (a blurred one, a GPU error: said once), which the caller then draws
+/// with th_render_scene.
+///
+/// # Safety
+/// As th_render_scene's, `shared` from th_shared_import and large enough
+/// for the frame.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn th_render_scene_shared(
+    frame: *const ThFrame,
+    meshes: *const ThMeshView,
+    mesh_count: u32,
+    curves: *const ThCurvesView,
+    curves_count: u32,
+    shared: *const ThShared,
+    ids: u32,
+    cancel: *const AtomicU32,
+    cache: *const ThCache,
+) -> i32 {
+    if shared.is_null() {
+        return TH_ERR_ARGS;
+    }
+    let null = std::ptr::null_mut();
+    // SAFETY: th_render_scene_shared's contract is render_into's.
+    unsafe { render_into(frame, meshes, mesh_count, curves, curves_count, null, null, null.cast(), cancel, cache, shared, ids != 0) }
+}
+
+/// Where th_render_scene_shared puts a `width x height` frame, in bytes
+/// (src/gpu/interop.rs Layout), into `out` (12 u64): colour offset and
+/// bytes, depth offset and bytes, ids offset, row and bytes, flags offset
+/// and bytes, map offset and bytes, then the bytes the whole frame needs.
+/// TH_ERR_ARGS for a null `out`, TH_UNSUPPORTED without the shared path.
+///
+/// # Safety
+/// `out` null or valid for 12 writes.
+#[no_mangle]
+pub unsafe extern "C" fn th_shared_layout(width: u32, height: u32, out: *mut u64) -> i32 {
+    ffi_guard(|| {
+        if out.is_null() {
+            return TH_ERR_ARGS;
+        }
+        #[cfg(all(feature = "gpu", windows))]
+        {
+            let l = crate::gpu::interop::Layout::of(width, height);
+            let values = [
+                l.color_offset,
+                l.color_bytes,
+                l.depth_offset,
+                l.depth_bytes,
+                l.ids_offset,
+                l.ids_row,
+                l.ids_bytes,
+                l.flags_offset,
+                l.flags_bytes,
+                l.map_offset,
+                l.map_bytes,
+                l.bytes(),
+            ];
+            // SAFETY: valid for 12 writes (the contract).
+            unsafe { view_mut(out, 12) }.copy_from_slice(&values);
+            TH_OK
+        }
+        #[cfg(not(all(feature = "gpu", windows)))]
+        {
+            let _ = (width, height);
+            TH_UNSUPPORTED
+        }
+    })
+}
+
+/// The GPU path into `shared` (th_render_scene_shared).
+#[cfg_attr(not(all(feature = "gpu", windows)), allow(unused_variables))]
+fn render_shared(frame: &Frame, meshes: &[Mesh], cache: Option<&ThCache>, shared: &ThShared, map: Option<&[u32]>) -> i32 {
+    #[cfg(all(feature = "gpu", windows))]
+    {
+        use std::sync::atomic::AtomicBool;
+        static REPORTED: AtomicBool = AtomicBool::new(false);
+        match crate::gpu::interop::render(frame, meshes, cache.map(|c| &c.gpu), &shared.inner, map) {
+            Ok(t) => {
+                if std::env::var_os("TH_PLAYBLAST_TIMING").is_some() {
+                    let s = &t.stats;
+                    eprintln!(
+                        "hdThPlayblast: GPU upload {} ms ({} meshes, {} moved in place, {:.0} MB; {} kept on the card, {:.0} MB there), \
+                         raster {} ms at {} samples a pixel, post pass {} ms, read back {} ms (shared copy)",
+                        s.upload.as_millis(),
+                        s.uploaded_meshes,
+                        s.updated_meshes,
+                        s.uploaded_bytes as f64 / (1 << 20) as f64,
+                        s.cached_meshes,
+                        s.resident_bytes as f64 / (1 << 20) as f64,
+                        s.raster.as_millis(),
+                        crate::composite::sample_offsets(frame.samples).len(),
+                        s.post.as_millis(),
+                        t.copy.as_millis()
+                    );
+                }
+                return TH_OK;
+            }
+            Err(e) => {
+                if !REPORTED.swap(true, Ordering::Relaxed) {
+                    eprintln!("hdThPlayblast: a shared frame fell back to a readback: {e}");
+                }
+            }
+        }
+    }
+    TH_UNSUPPORTED
 }
 
 /// One instance of a curves view, made for a frame: the geometry, its
-/// closing (with motion blur), and the view and instance it came from.
+/// closing and the keys between (with motion blur, key-major), and the
+/// view and instance it came from.
 struct MadeStrokes {
     view: usize,
     instance: usize,
     base_color: Vec3,
     made: crate::curves::Made,
     close: Option<Vec<Vec3>>,
+    between: Vec<Vec3>,
 }
 
 /// The geometry of `views` through `frame` ([`crate::curves::expand`]),
 /// one per instance, in world space. With motion blur, each instance's
-/// geometry at the shutter's opening (its points through its first
-/// transform key) and closing (its closing points through its last), cut
-/// alike so the two line up.
+/// geometry at keys evenly spread over the shutter, as many as its point
+/// keys or its transform keys have, whichever are more (the fewer moved to
+/// those times: [`blur::PointKeys::at`], [`blur::keyed_transform`]): its
+/// points there through its transform there, cut alike so they line up.
 ///
 /// # Safety
 /// Every pointer in `views` null or valid for the counts it is given with.
@@ -734,16 +1006,44 @@ unsafe fn make_strokes(frame: &Frame, views: &[ThCurvesView]) -> Vec<MadeStrokes
         };
         // SAFETY: as above.
         let close_points = if moving { given(unsafe { view(v.points_close.cast::<Vec3>(), n) }) } else { None };
+        let point_keys = close_points.map(|close| blur::PointKeys {
+            open: points,
+            // SAFETY: as above.
+            between: unsafe { view(v.points_between.cast::<Vec3>(), between_count(v.point_key_count, v.point_count)) },
+            close,
+        });
+        // The keys the geometry is made at: none when it holds still.
+        let made_keys = match (point_keys.map(|p| p.count()), keys.len() / tc.max(1)) {
+            (None, 0) => 0,
+            (p, t) => p.unwrap_or(0).max(t).max(2),
+        };
         for (i, transform) in transforms.iter().enumerate() {
-            let (open_m, close_m) = if keys.is_empty() { (transform, transform) } else { (&keys[i], &keys[(kc - 1) * tc + i]) };
-            let (made, plan) = expand(&strokes, points, open_m, &camera, None);
+            let at = |k: usize| {
+                let s = if k + 1 == made_keys { 1.0 } else { k as f32 / (made_keys - 1) as f32 };
+                let m = if keys.is_empty() { *transform } else { blur::keyed_transform(keys, tc, i, s) };
+                let p = point_keys.map(|p| if p.count() == made_keys { p.key(k).to_vec() } else { p.points_at(s) });
+                (m, p)
+            };
+            let (open_m, open_p) = if made_keys == 0 { (*transform, None) } else { at(0) };
+            let (made, plan) = expand(&strokes, open_p.as_deref().unwrap_or(points), &open_m, &camera, None);
             if made.triangles.is_empty() {
                 continue;
             }
-            let close = (close_points.is_some() || !keys.is_empty())
-                .then(|| expand(&strokes, close_points.unwrap_or(points), close_m, &camera, Some(&plan)).0.points)
-                .filter(|c| c.len() == made.points.len());
-            out.push(MadeStrokes { view: j, instance: i, base_color: v.base_color, made, close });
+            let mut later = (1..made_keys).map(|k| {
+                let (m, p) = at(k);
+                expand(&strokes, p.as_deref().unwrap_or(points), &m, &camera, Some(&plan)).0.points
+            });
+            let mut close = None;
+            let mut between = Vec::new();
+            if made_keys >= 2 {
+                let keyed: Vec<Vec<Vec3>> = later.by_ref().collect();
+                if keyed.iter().all(|c| c.len() == made.points.len()) {
+                    let (last, middle) = keyed.split_last().expect("two keys or more");
+                    between = middle.concat();
+                    close = Some(last.clone());
+                }
+            }
+            out.push(MadeStrokes { view: j, instance: i, base_color: v.base_color, made, close, between });
         }
     }
     out
@@ -770,13 +1070,19 @@ unsafe fn render_into(
     ids: *mut i32,
     cancel: *const AtomicU32,
     cache: *const ThCache,
+    shared: *const ThShared,
+    shared_ids: bool,
 ) -> i32 {
     ffi_guard(|| {
         // SAFETY: `cancel` null or valid for the whole call (the contract).
         let _scope = unsafe { crate::cancel::Scope::new(cancel) };
         // SAFETY: as above.
         let cancelled = || unsafe { cancel.as_ref() }.is_some_and(|c| c.load(Ordering::Relaxed) != 0);
-        if frame.is_null() || color.is_null() || (meshes.is_null() && mesh_count > 0) || (curves.is_null() && curves_count > 0) {
+        if frame.is_null()
+            || (color.is_null() && shared.is_null())
+            || (meshes.is_null() && mesh_count > 0)
+            || (curves.is_null() && curves_count > 0)
+        {
             return TH_ERR_ARGS;
         }
         // SAFETY: non-null, and valid by the contract.
@@ -884,6 +1190,8 @@ unsafe fn render_into(
                 key: (v.key != 0).then_some(MeshKey { id: v.key, version: v.version, topology: v.topology }),
                 // SAFETY: as above.
                 points_close: given(unsafe { view(v.points_close.cast::<Vec3>(), v.point_count as usize) }),
+                // SAFETY: as above.
+                points_between: unsafe { view(v.points_between.cast::<Vec3>(), between_count(v.point_key_count, v.point_count)) },
                 transform_keys: if v.transform_key_count < 2 {
                     &[]
                 } else {
@@ -897,9 +1205,19 @@ unsafe fn render_into(
             });
         }
         for s in &strokes {
-            let made = crate::curves::mesh(&s.made, s.close.as_deref(), s.base_color);
+            let made = crate::curves::mesh(&s.made, s.close.as_deref(), &s.between, s.base_color);
             list.push(Mesh { casts_shadows: curve_views[s.view].no_shadow == 0, ..made });
             smooth.push(None);
+        }
+        // SAFETY: `shared` null or a live th_shared_import one (the contract).
+        if let Some(shared) = unsafe { shared.as_ref() } {
+            // The view each drawn mesh came from (as for `ids` below; a
+            // stroke has no flags of its own).
+            let map: Option<Vec<u32>> =
+                shared_ids.then(|| kept.iter().map(|&k| k as u32).chain(strokes.iter().map(|_| u32::MAX)).collect());
+            // SAFETY: as for `kept` above.
+            let status = render_shared(&render_frame, &list, unsafe { cache.as_ref() }, shared, map.as_deref());
+            return if status == TH_OK && cancelled() { TH_CANCELLED } else { status };
         }
         // SAFETY: as for `kept` above.
         let image = render(&render_frame, &list, &smooth, unsafe { cache.as_ref() }, !ids.is_null(), f.gpu != 0);
@@ -998,6 +1316,274 @@ pub(crate) fn mesh_normals(points: &[Vec3], triangles: &[[u32; 3]], polygonal: b
     }
     let smooth = topology.smooth(points, triangles);
     triangles.iter().flat_map(|t| t.map(|i| smooth.get(i as usize).copied().unwrap_or([0.0, 0.0, 1.0]))).collect()
+}
+
+/// The draft a viewer shows of `frame` while the camera moves (the C++
+/// shim's ThRenderThread draws it before the frame itself, when a frame
+/// costs more than a viewer redraw): one sample a pixel, and no blur layers,
+/// motion, camera keys or bokeh, the costs that grow with the samples and
+/// layers. With `look`, it keeps the frame's look: its occlusion, bounces
+/// and shadows, so a tumbling camera sees the lighting the frame settles on
+/// (at 1525x1059 on an RTX 3070 the Cornell box's draft took 23 ms with
+/// them, 16 without, and the drop to flat lighting on every move was the
+/// whole complaint). Without, flat as the drafts were: for a scene whose
+/// look alone costs more than a redraw.
+pub fn draft_of(frame: &ThFrame, look: bool) -> ThFrame {
+    ThFrame {
+        samples: 1,
+        blur_samples: 0,
+        motion: 0,
+        camera_keys: 0,
+        dof_kernel: 0,
+        ao: if look { frame.ao } else { 0 },
+        shadows: if look { frame.shadows } else { 0 },
+        ..*frame
+    }
+}
+
+/// [`draft_of`] for the shim: `frame`'s draft into `out` (which may be
+/// `frame`), keeping its look when `look` is nonzero. TH_OK, TH_ERR_ARGS for
+/// a null pointer, TH_ERR_PANIC.
+///
+/// # Safety
+/// `frame` must point at a readable ThFrame and `out` at a writable one.
+#[no_mangle]
+pub unsafe extern "C" fn th_draft_frame(frame: *const ThFrame, look: u32, out: *mut ThFrame) -> i32 {
+    ffi_guard(|| {
+        if frame.is_null() || out.is_null() {
+            return TH_ERR_ARGS;
+        }
+        // SAFETY: readable (the contract), read before `out`, which may alias it, is written.
+        let draft = draft_of(unsafe { &*frame }, look != 0);
+        // SAFETY: writable (the contract).
+        unsafe { out.write(draft) };
+        TH_OK
+    })
+}
+
+/// A viewport render thread's scheduling ([`crate::schedule::Schedule`]):
+/// the shim's ThRenderThread keeps one, called under its own lock.
+pub type ThSchedule = crate::schedule::Schedule;
+
+/// A new schedule (nothing requested); null on failure.
+#[no_mangle]
+pub extern "C" fn th_schedule_create() -> *mut ThSchedule {
+    let mut out: *mut ThSchedule = std::ptr::null_mut();
+    ffi_guard(|| {
+        out = Box::into_raw(Box::default());
+        TH_OK
+    });
+    out
+}
+
+/// # Safety
+/// `schedule` must be null or come from [`th_schedule_create`], freed once.
+#[no_mangle]
+pub unsafe extern "C" fn th_schedule_free(schedule: *mut ThSchedule) {
+    if !schedule.is_null() {
+        ffi_guard(|| {
+            // SAFETY: from th_schedule_create's Box, freed once (the contract).
+            drop(unsafe { Box::from_raw(schedule) });
+            TH_OK
+        });
+    }
+}
+
+/// Runs `body` on `*schedule`, or gives 0 for a null one or a panic.
+///
+/// # Safety
+/// `schedule` must be null or a live schedule no one else is using.
+unsafe fn with_schedule(schedule: *mut ThSchedule, body: impl FnOnce(&mut ThSchedule) -> u32) -> u32 {
+    let mut out = 0;
+    ffi_guard(|| {
+        // SAFETY: null or live and ours alone (the contract).
+        if let Some(s) = unsafe { schedule.as_mut() } {
+            out = body(s);
+        }
+        TH_OK
+    });
+    out
+}
+
+/// [`crate::schedule::Schedule::plan`]: 1 with `frame`'s draft written to
+/// `*draft` when the request should start with one, else 0 (and for a null
+/// pointer).
+///
+/// # Safety
+/// `schedule` null or live and not in use elsewhere; `frame` null or a
+/// readable ThFrame; `draft` null or a writable one.
+#[no_mangle]
+pub unsafe extern "C" fn th_schedule_plan(schedule: *mut ThSchedule, frame: *const ThFrame, draft: *mut ThFrame) -> u32 {
+    if frame.is_null() || draft.is_null() {
+        return 0;
+    }
+    // SAFETY: the contract.
+    unsafe {
+        with_schedule(schedule, |s| match s.plan(&*frame) {
+            Some(d) => {
+                draft.write(d);
+                1
+            }
+            None => 0,
+        })
+    }
+}
+
+/// [`crate::schedule::Schedule::request`]: 1 when the frame drawing should
+/// be cancelled.
+///
+/// # Safety
+/// `schedule` null or live and not in use elsewhere.
+#[no_mangle]
+pub unsafe extern "C" fn th_schedule_request(schedule: *mut ThSchedule, frames: u32, request: u64, cancel: u32) -> u32 {
+    // SAFETY: the contract.
+    unsafe { with_schedule(schedule, |s| s.request(frames, request, cancel != 0) as u32) }
+}
+
+/// [`crate::schedule::Schedule::stop`]: 1 when a frame is drawing (to
+/// cancel and wait for).
+///
+/// # Safety
+/// `schedule` null or live and not in use elsewhere.
+#[no_mangle]
+pub unsafe extern "C" fn th_schedule_stop(schedule: *mut ThSchedule) -> u32 {
+    // SAFETY: the contract.
+    unsafe { with_schedule(schedule, |s| s.stop() as u32) }
+}
+
+/// [`crate::schedule::Schedule::next`]: 1 with the frame to draw now (its
+/// index in its request, whether it is the request's last, the request),
+/// 0 when none is.
+///
+/// # Safety
+/// `schedule` null or live and not in use elsewhere; `index`, `last` and
+/// `request` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn th_schedule_next(schedule: *mut ThSchedule, index: *mut u32, last: *mut u32, request: *mut u64) -> u32 {
+    if index.is_null() || last.is_null() || request.is_null() {
+        return 0;
+    }
+    // SAFETY: the contract.
+    unsafe {
+        with_schedule(schedule, |s| match s.start() {
+            Some(started) => {
+                index.write(started.index);
+                last.write(started.last as u32);
+                request.write(started.request);
+                1
+            }
+            None => 0,
+        })
+    }
+}
+
+/// [`crate::schedule::Schedule::done`]: the frame drawing ended with
+/// `status` (TH_OK in `ms`, `kept_look` nonzero for a draft with its
+/// frame's occlusion or shadows; TH_CANCELLED; any other a failure). 1 when
+/// its image is to be published.
+///
+/// # Safety
+/// `schedule` null or live and not in use elsewhere.
+#[no_mangle]
+pub unsafe extern "C" fn th_schedule_done(schedule: *mut ThSchedule, status: i32, ms: f64, kept_look: u32) -> u32 {
+    use crate::schedule::Outcome;
+    let outcome = match status {
+        TH_OK => Outcome::Drawn { ms, kept_look: kept_look != 0 },
+        TH_CANCELLED => Outcome::Cancelled,
+        _ => Outcome::Failed,
+    };
+    // SAFETY: the contract.
+    unsafe { with_schedule(schedule, |s| s.done(outcome) as u32) }
+}
+
+/// [`crate::schedule::shown`] for an image of request `image_request`
+/// (`image_last` nonzero: its finished frame), `image_width` x
+/// `image_height`, taken while the buffers are `width` x `height` and the
+/// newest request is `request`: bit 1 publish it, bit 2 the pass converged.
+#[no_mangle]
+pub extern "C" fn th_schedule_shown(
+    image_request: u64,
+    image_last: u32,
+    image_width: u32,
+    image_height: u32,
+    width: u32,
+    height: u32,
+    request: u64,
+) -> u32 {
+    let image = crate::schedule::Started { index: 0, last: image_last != 0, request: image_request };
+    let (publish, converged) = crate::schedule::shown(image, (image_width, image_height), (width, height), request);
+    publish as u32 | (converged as u32) << 1
+}
+
+/// The draft valve ([`crate::schedule::LookValve`]) of `schedule`: `event`
+/// 1, a draft that kept the look took `ms`; 2, a finished frame came
+/// through; any other, nothing. 1 when the next draft keeps the look (after
+/// the event), else 0 (and for a null schedule). The viewport hook's drafts
+/// use this alone.
+///
+/// # Safety
+/// `schedule` null or live and not in use elsewhere.
+#[no_mangle]
+pub unsafe extern "C" fn th_schedule_look(schedule: *mut ThSchedule, event: u32, ms: f64) -> u32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_schedule(schedule, |s| {
+            match event {
+                1 => s.valve_mut().drafted(ms),
+                2 => s.valve_mut().settled(),
+                _ => {}
+            }
+            s.valve().keeps_look() as u32
+        })
+    }
+}
+
+/// A transform `t` of the way between two of its samples, moved rigidly
+/// ([`blur::between`]): the shim resamples its transform and camera
+/// samples with it so they reach the core turned, not shrunk. `a`, `b` and
+/// `out` are 16 doubles each (`out` may be `a` or `b`). TH_OK, TH_ERR_ARGS
+/// for a null pointer, TH_ERR_PANIC.
+///
+/// # Safety
+/// `a` and `b` must each point at 16 readable doubles and `out` at 16
+/// writable ones.
+#[no_mangle]
+pub unsafe extern "C" fn th_transform_between(a: *const f64, b: *const f64, t: f64, out: *mut f64) -> i32 {
+    ffi_guard(|| {
+        if a.is_null() || b.is_null() || out.is_null() {
+            return TH_ERR_ARGS;
+        }
+        // SAFETY: 16 doubles each at `a` and `b` (the contract), read
+        // before `out` is written, which may alias either.
+        let (a, b) = unsafe { (*a.cast::<Mat4>(), *b.cast::<Mat4>()) };
+        let m = blur::between(&a, &b, t);
+        // SAFETY: 16 writable doubles at `out` (the contract).
+        unsafe { out.cast::<Mat4>().write_unaligned(m) };
+        TH_OK
+    })
+}
+
+/// The keys (2 to 4) a transform sampled at `count` frame-relative `times`
+/// needs over the shutter `open..close` ([`blur::key_count`]), into `keys`.
+/// TH_OK, TH_ERR_ARGS for a null pointer (`times` may be null when `count`
+/// is 0), TH_ERR_PANIC.
+///
+/// # Safety
+/// `times` must point at `count` readable floats and `keys` at a writable
+/// u32.
+#[no_mangle]
+pub unsafe extern "C" fn th_transform_key_count(times: *const f32, count: u32, open: f32, close: f32, keys: *mut u32) -> i32 {
+    ffi_guard(|| {
+        if keys.is_null() || (times.is_null() && count > 0) {
+            return TH_ERR_ARGS;
+        }
+        // SAFETY: `count` floats at `times` (the contract); none when null.
+        let times = if count == 0 { &[][..] } else { unsafe { slice::from_raw_parts(times, count as usize) } };
+        let n = blur::key_count(times, open, close) as u32;
+        // SAFETY: a writable u32 at `keys` (the contract).
+        unsafe { keys.write_unaligned(n) };
+        TH_OK
+    })
 }
 
 /// Triangulate a polygon mesh ([`crate::triangulate`]): Hydra's fan for a
@@ -1146,7 +1732,7 @@ mod tests {
             .filter(|s| s.starts_with("th_"))
             .map(|s| s.split('(').next().unwrap())
             .collect();
-        assert_eq!(declared.len(), 8, "{declared:?}");
+        assert_eq!(declared.len(), 25, "{declared:?}");
         assert_eq!(declared, exported);
     }
 
@@ -1164,16 +1750,17 @@ mod tests {
             ("TH_ERR_ARGS", crate::TH_ERR_ARGS),
             ("TH_ERR_PANIC", crate::TH_ERR_PANIC),
             ("TH_CANCELLED", TH_CANCELLED),
+            ("TH_UNSUPPORTED", TH_UNSUPPORTED),
         ];
         for (name, value) in codes {
             assert_eq!(number_after(header, &format!("constexpr int32_t {name} = ")), value as usize, "{name}");
         }
         let layouts = [
             ("ThTextureTile", "texture", size_of::<ThTextureTile>(), offset_of!(ThTextureTile, texture)),
-            ("ThMeshView", "topology", size_of::<ThMeshView>(), offset_of!(ThMeshView, topology)),
-            ("ThCurvesView", "no_shadow", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, no_shadow)),
-            ("ThLight", "dome", size_of::<ThLight>(), offset_of!(ThLight, dome)),
-            ("ThFrame", "bounces", size_of::<ThFrame>(), offset_of!(ThFrame, bounces)),
+            ("ThMeshView", "point_key_count", size_of::<ThMeshView>(), offset_of!(ThMeshView, point_key_count)),
+            ("ThCurvesView", "point_key_count", size_of::<ThCurvesView>(), offset_of!(ThCurvesView, point_key_count)),
+            ("ThLight", "shadow_points", size_of::<ThLight>(), offset_of!(ThLight, shadow_points)),
+            ("ThFrame", "aperture_cat_eye", size_of::<ThFrame>(), offset_of!(ThFrame, aperture_cat_eye)),
         ];
         assert_eq!(header.matches("static_assert(sizeof(Th").count(), layouts.len(), "one layout assert per struct");
         for (name, last, size, offset) in layouts {
@@ -1207,6 +1794,297 @@ mod tests {
             } else {
                 proptest::prop_assert_eq!(read, if bounces == 0 { 1 } else { raster::MAX_BOUNCES });
             }
+        }
+        /// TP #135: with `dof_kernel` 0 a frame blurs as it did before the
+        /// kernel (its lens accumulated over its aperture, TP #140, no kernel);
+        /// with it, the lens goes to the kernel and draws no layers.
+        #[test]
+        fn the_kernel_word_picks_the_depth_of_field(
+            blur_samples in 0u32..40, motion: bool, f_stop in 0.0f32..8.0, focus in 0.0f32..20.0,
+            blades in 0u32..20, rotation in -400.0f32..400.0, kernel: bool,
+        ) {
+            let f = ThFrame {
+                blur_samples, motion: motion as u32, focal_length: 0.05, f_stop, focus_distance: focus,
+                dof_kernel: kernel as u32, aperture_blades: blades, aperture_rotation: rotation,
+                ..crate::fixtures::abi_frame(8, 8, 1)
+            };
+            let b = blur_of(&f);
+            let lens = Lens::of_camera(0.05, f_stop, focus);
+            if kernel {
+                proptest::prop_assert_eq!(b.lens, None);
+                proptest::prop_assert_eq!(b.bokeh.map(|k| k.lens), lens);
+            } else {
+                proptest::prop_assert_eq!(b.bokeh, None);
+                // TP #140: the accumulated lens takes the aperture (not its
+                // cat eye).
+                let aperture = if lens.is_some() {
+                    crate::bokeh::Aperture::new(blades, rotation, 0.0, 0.0)
+                } else {
+                    crate::bokeh::Aperture::ROUND
+                };
+                let before = if blur_samples <= 1 { Blur::OFF } else {
+                    Blur { samples: blur_samples as usize, motion, lens, aperture, ..Blur::OFF }
+                };
+                proptest::prop_assert_eq!(b, before);
+            }
+        }
+    }
+
+    /// With the kernel off, a round aperture (whatever its rotation or cat
+    /// eye) leaves a rendered frame bit for bit as the frame without the new
+    /// fields set at all; a polygon changes it.
+    #[test]
+    fn the_kernel_off_leaves_the_frame_bit_for_bit() {
+        let points = [[-1.0f32, -1.0, 0.0], [1.0, -1.0, -3.0], [1.0, 1.0, -6.0], [-1.0, 1.0, 0.0]];
+        let triangles = [[0u32, 1, 2], [0, 2, 3]];
+        let transforms = [crate::math::IDENTITY];
+        let views = [crate::fixtures::mesh_view(&points, &triangles, &transforms)];
+        let draw = |f: &ThFrame| {
+            let mut color = vec![0.0f32; 4 * 48 * 32];
+            // SAFETY: the views and buffers outlive the call, sized as it reads them.
+            let code = unsafe {
+                th_render_scene(
+                    f,
+                    views.as_ptr(),
+                    1,
+                    std::ptr::null(),
+                    0,
+                    color.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            };
+            assert_eq!(code, TH_OK);
+            color
+        };
+        let base =
+            ThFrame { blur_samples: 8, focal_length: 0.05, f_stop: 0.5, focus_distance: 5.0, ..crate::fixtures::abi_frame(48, 32, 4) };
+        // The cat eye is the kernel's alone; a round aperture's rotation
+        // turns nothing.
+        let round = ThFrame { aperture_rotation: 30.0, aperture_cat_eye: 1.0, ..base };
+        assert_eq!(draw(&base), draw(&round));
+        // TP #140: the accumulated lens is sampled over a polygon aperture.
+        let shaped = ThFrame { aperture_blades: 6, aperture_rotation: 30.0, aperture_anisotropy: 0.3, ..base };
+        assert_ne!(draw(&base), draw(&shaped));
+        // And the kernel does change it.
+        assert_ne!(draw(&base), draw(&ThFrame { dof_kernel: 1, ..base }));
+    }
+
+    /// Every field of `f`, to compare frames by.
+    fn fields(f: &ThFrame) -> String {
+        format!(
+            "{:?}",
+            (
+                (f.width, f.height, f.world_to_clip, f.view_to_world, f.samples, f.shading, f.ao, f.blur_samples),
+                (f.motion, f.camera_keys, f.cameras.to_vec(), f.focal_length, f.f_stop, f.focus_distance, f.alpha, f.gpu),
+                (f.linear_depth, f.lights, f.light_count, f.lighting, f.opaque, f.shadows, f.rec709_to_scene, f.bounces),
+                (f.dof_kernel, f.aperture_blades, f.aperture_rotation, f.aperture_anisotropy, f.aperture_cat_eye),
+            )
+        )
+    }
+
+    proptest::proptest! {
+        /// A draft drops exactly what costs per sample or layer (samples,
+        /// blur layers, motion, camera keys, bokeh) and, without its look,
+        /// the occlusion and shadows; everything else is the frame's. A
+        /// draft's draft is itself, and the shim's entry point says the same.
+        #[test]
+        fn a_draft_drops_only_the_costs_of_samples_and_layers(
+            samples in 0u32..65, ao in 0u32..4, shadows in 0u32..2, bounces in 0u32..10,
+            blur_samples in 0u32..40, motion in 0u32..2, camera_keys in 0u32..5, dof_kernel in 0u32..2,
+            f_stop in 0.0f32..8.0, shading in 0u32..4, alpha in 0u32..2, look: bool,
+        ) {
+            let f = ThFrame {
+                samples, ao, shadows, bounces, blur_samples, motion, camera_keys, dof_kernel, f_stop, shading, alpha,
+                focal_length: 0.05, focus_distance: 3.0, gpu: 1, linear_depth: 1,
+                ..crate::fixtures::abi_frame(16, 8, 1)
+            };
+            let d = draft_of(&f, look);
+            proptest::prop_assert_eq!((d.samples, d.blur_samples, d.motion, d.camera_keys, d.dof_kernel), (1, 0, 0, 0, 0));
+            let (kept_ao, kept_shadows) = if look { (ao, shadows) } else { (0, 0) };
+            proptest::prop_assert_eq!((d.ao, d.shadows), (kept_ao, kept_shadows));
+            let rest = |x: &ThFrame| ThFrame { samples: 1, blur_samples: 0, motion: 0, camera_keys: 0, dof_kernel: 0, ao: 0, shadows: 0, ..*x };
+            proptest::prop_assert_eq!(fields(&rest(&d)), fields(&rest(&f)));
+            proptest::prop_assert_eq!(fields(&draft_of(&d, look)), fields(&d));
+            let mut out = crate::fixtures::abi_frame(1, 1, 1);
+            // SAFETY: both live frames.
+            proptest::prop_assert_eq!(unsafe { th_draft_frame(&f, look as u32, &mut out) }, TH_OK);
+            proptest::prop_assert_eq!(fields(&out), fields(&d));
+        }
+    }
+
+    #[test]
+    fn the_draft_entry_point_rejects_null() {
+        let f = crate::fixtures::abi_frame(4, 4, 8);
+        let mut out = crate::fixtures::abi_frame(4, 4, 8);
+        // SAFETY: null pointers are what is being rejected; the rest are live.
+        unsafe {
+            assert_eq!(th_draft_frame(std::ptr::null(), 1, &mut out), TH_ERR_ARGS);
+            assert_eq!(th_draft_frame(&f, 1, std::ptr::null_mut()), TH_ERR_ARGS);
+            // In place.
+            let at: *mut ThFrame = &mut out;
+            assert_eq!(th_draft_frame(at, 0, at), TH_OK);
+        }
+        assert_eq!(out.samples, 1);
+    }
+
+    /// A Cornell box (floor, ceiling, back, red and green walls, two
+    /// blocks) under one rect light at `light` (x, z) of `size` (width,
+    /// height) just under the ceiling, seen from 4.4 units out turned
+    /// `angle` about the box's axis: a `w` x `h` frame (`frame` of one of
+    /// 8 samples with probe-gather occlusion and shadows, on the GPU where
+    /// it is built), its colour as 8-bit sRGB over grey.
+    fn cornell(frame: &dyn Fn(ThFrame) -> ThFrame, angle: f64, light: (f64, f64), size: (f32, f32), w: u32, h: u32) -> Vec<[u8; 3]> {
+        let quad = |p: [[f32; 3]; 4]| (p.to_vec(), vec![[0u32, 1, 2], [0, 2, 3]]);
+        let block = |x: f32, z: f32, s: f32, t: f32, height: f32| {
+            let (c, si) = (t.cos() * s, t.sin() * s);
+            let mut points = Vec::new();
+            for k in 0..8 {
+                let (a, b, y) = ((k & 1) as f32 - 0.5, ((k >> 1) & 1) as f32 - 0.5, ((k >> 2) & 1) as f32 * height);
+                points.push([x + a * c - b * si, y, z + a * si + b * c]);
+            }
+            let faces = [[0u32, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+            (points, faces.iter().flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]]).collect::<Vec<_>>())
+        };
+        let white = [0.73f32, 0.73, 0.73];
+        type Part = ((Vec<[f32; 3]>, Vec<[u32; 3]>), [f32; 3]);
+        let parts: Vec<Part> = vec![
+            (quad([[-1.0, 0.0, -1.0], [-1.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.0, -1.0]]), white),
+            (quad([[-1.0, 2.0, -1.0], [1.0, 2.0, -1.0], [1.0, 2.0, 1.0], [-1.0, 2.0, 1.0]]), white),
+            (quad([[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [1.0, 2.0, -1.0], [-1.0, 2.0, -1.0]]), white),
+            (quad([[-1.0, 0.0, -1.0], [-1.0, 2.0, -1.0], [-1.0, 2.0, 1.0], [-1.0, 0.0, 1.0]]), [0.63, 0.065, 0.05]),
+            (quad([[1.0, 0.0, -1.0], [1.0, 0.0, 1.0], [1.0, 2.0, 1.0], [1.0, 2.0, -1.0]]), [0.14, 0.45, 0.091]),
+            (block(0.33, 0.3, 0.6, 0.31, 0.6), white),
+            (block(-0.35, -0.3, 0.6, -0.29, 1.2), white),
+        ];
+        let transforms = [crate::math::IDENTITY];
+        let views: Vec<ThMeshView> = parts
+            .iter()
+            .map(|((p, t), c)| ThMeshView {
+                base_color: *c,
+                polygonal: 1,
+                highlight: 1,
+                specular: 0.04,
+                roughness: 0.6,
+                ..crate::fixtures::mesh_view(p, t, &transforms)
+            })
+            .collect();
+        let lamp = ThLight {
+            transform: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, light.0, 1.995, light.1, 1.0],
+            kind: 2,
+            normalize: 0,
+            point: 0,
+            color: [1.0, 0.85, 0.65],
+            intensity: 12.0,
+            temperature: 0.0,
+            angle: 0.0,
+            radius: 0.0,
+            width: size.0,
+            height: size.1,
+            length: 0.0,
+            no_shadow: 0,
+            diffuse: 1.0,
+            specular: 1.0,
+            cone_angle: 90.0,
+            cone_softness: 0.0,
+            focus: 0.0,
+            focus_tint: [0.0; 3],
+            ies_file: std::ptr::null(),
+            ies_angle_scale: 0.0,
+            ies_normalize: 0,
+            dome: std::ptr::null(),
+            shadow_points: 0,
+        };
+        // The camera: 35 mm over a 24 mm aperture, fitted to the height.
+        let eye = [4.4 * angle.sin(), 1.0, 4.4 * angle.cos()];
+        let back = [angle.sin(), 0.0, angle.cos()];
+        let right = [angle.cos(), 0.0, -angle.sin()];
+        let up = [0.0, 1.0, 0.0];
+        #[rustfmt::skip]
+        let view_to_world = [
+            right[0], right[1], right[2], 0.0, up[0], up[1], up[2], 0.0, back[0], back[1], back[2], 0.0, eye[0], eye[1], eye[2], 1.0,
+        ];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        #[rustfmt::skip]
+        let world_to_view = [
+            right[0], up[0], back[0], 0.0, right[1], up[1], back[1], 0.0, right[2], up[2], back[2], 0.0,
+            -dot(right, eye), -dot(up, eye), -dot(back, eye), 1.0,
+        ];
+        let (n, f) = (0.1f64, 100.0f64);
+        let fy = 35.0 / 12.0;
+        #[rustfmt::skip]
+        let proj = [
+            fy * h as f64 / w as f64, 0.0, 0.0, 0.0, 0.0, fy, 0.0, 0.0, 0.0, 0.0, -(f + n) / (f - n), -1.0,
+            0.0, 0.0, -2.0 * f * n / (f - n), 0.0,
+        ];
+        let lights = [lamp];
+        let base = ThFrame {
+            samples: 8,
+            ao: 2,
+            shadows: 1,
+            alpha: 1,
+            gpu: cfg!(feature = "gpu") as u32,
+            lights: lights.as_ptr(),
+            light_count: 1,
+            ..ThFrame::new(w, h, crate::math::mul(&world_to_view, &proj), view_to_world)
+        };
+        let fr = frame(base);
+        let mut color = vec![0.0f32; 4 * (w * h) as usize];
+        // SAFETY: the views, light and buffers outlive the call, sized as it reads them.
+        let code = unsafe {
+            th_render_scene(
+                &fr,
+                views.as_ptr(),
+                views.len() as u32,
+                std::ptr::null(),
+                0,
+                color.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(code, TH_OK);
+        let srgb = |v: f32| {
+            let v = v.clamp(0.0, 1.0);
+            let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            (s * 255.0 + 0.5) as u8
+        };
+        color.as_chunks::<4>().0.iter().map(|p| std::array::from_fn(|c| srgb(p[c] + (1.0 - p[3]) * 0.18))).collect()
+    }
+
+    /// The mean of each pixel's largest channel difference, in 8-bit steps.
+    fn mean_steps(a: &[[u8; 3]], b: &[[u8; 3]]) -> f64 {
+        let sum: u64 = a.iter().zip(b).map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0) as u64).sum();
+        sum as f64 / a.len() as f64
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 4, ..Default::default() })]
+        /// What a viewer shows while the camera moves looks like the frame it
+        /// settles on: a draft keeping its look comes out, for a camera that
+        /// did not move, within a fraction of a step of the finished frame
+        /// on average (its edges unsmoothed, its occlusion and shadows a
+        /// sample's), where the flat draft (no occlusion, bounce or shadows:
+        /// a black ceiling, unshadowed boxes) is many steps off.
+        #[test]
+        fn a_draft_with_its_look_looks_like_the_frame(
+            angle in -0.6f64..0.6, x in -0.4f64..0.4, z in -0.4f64..0.4, width in 0.2f32..0.8, height in 0.2f32..0.8,
+        ) {
+            let (w, h) = (240, 166);
+            let at = |f: &dyn Fn(ThFrame) -> ThFrame| cornell(f, angle, (x, z), (width, height), w, h);
+            let finished = at(&|f| f);
+            let look = mean_steps(&at(&|f| draft_of(&f, true)), &finished);
+            let flat = mean_steps(&at(&|f| draft_of(&f, false)), &finished);
+            eprintln!("draft {look:.2} steps off the frame, flat draft {flat:.2}");
+            proptest::prop_assert!(look < 1.5, "the draft is {:.2} steps off the frame on average", look);
+            // The CPU path's screen-space occlusion bounces nothing, so its
+            // flat draft is nearer its frame than the GPU's.
+            let apart = if cfg!(feature = "gpu") { 4.0 } else { 1.5 };
+            proptest::prop_assert!(flat > apart * look, "the flat draft is {:.2} steps off, the draft {:.2}", flat, look);
         }
     }
 

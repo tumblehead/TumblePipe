@@ -717,9 +717,10 @@ fn mean_scale(m: &Mat4) -> f32 {
 static WORLD: [Mat4; 1] = [math::IDENTITY];
 
 /// `made` as a mesh to draw: world space, its own normals and colours
-/// (else `base_color`), moving to `close` over the shutter when given.
+/// (else `base_color`), moving to `close` over the shutter when given,
+/// through the keys `between` (key-major, [`Mesh::points_between`]).
 /// Made anew each frame, it has no key: nothing of it is kept on the card.
-pub fn mesh<'a>(made: &'a Made, close: Option<&'a [Vec3]>, base_color: Vec3) -> Mesh<'a> {
+pub fn mesh<'a>(made: &'a Made, close: Option<&'a [Vec3]>, between: &'a [Vec3], base_color: Vec3) -> Mesh<'a> {
     Mesh {
         points: &made.points,
         triangles: &made.triangles,
@@ -731,6 +732,7 @@ pub fn mesh<'a>(made: &'a Made, close: Option<&'a [Vec3]>, base_color: Vec3) -> 
         transforms: &WORLD,
         key: None,
         points_close: close,
+        points_between: if close.is_some() { between } else { &[] },
         transform_keys: &[],
         // Ribbons and dots are drawn opaque: a curve's displayOpacity is
         // not read (see-through surfaces are meshes' for now).

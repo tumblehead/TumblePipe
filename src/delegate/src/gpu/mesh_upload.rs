@@ -21,7 +21,7 @@
 //!
 //! [`MeshKey::topology`]: crate::raster::MeshKey::topology
 
-use super::{bytes, Signature, Vertex, CHUNK_TRIANGLES};
+use super::{bytes, KeyedCorner, Signature, Vertex, CHUNK_TRIANGLES};
 use crate::math::Vec3;
 use crate::pool;
 use crate::raster::Mesh;
@@ -343,12 +343,22 @@ pub(super) fn closing(chunk: &Chunk, close: &[Vec3]) -> Vec<Vec3> {
     chunk.shape.point_of.iter().map(|&p| close.get(p as usize).copied().unwrap_or([0.0; 3])).collect()
 }
 
+/// The later point keys (1 to 3, the last repeated) of `chunk`'s vertices,
+/// for a mesh whose points have keys between the opening and closing: its
+/// third vertex stream (`vs_keyed`).
+pub(super) fn keyed(chunk: &Chunk, keys: &crate::blur::PointKeys) -> Vec<KeyedCorner> {
+    let last = keys.count() - 1;
+    let later: [&[Vec3]; 3] = std::array::from_fn(|k| keys.key((k + 1).min(last)));
+    chunk.shape.point_of.iter().map(|&p| KeyedCorner { later: later.map(|key| key.get(p as usize).copied().unwrap_or([0.0; 3])) }).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::{render_with_stats, Cache};
+    use super::super::{render_ids_with_stats, render_with_stats, Cache};
     use super::*;
     use crate::math::{Mat4, IDENTITY};
     use crate::raster::{self, Frame, Image, MeshKey};
+    use crate::texture::Texture;
     use proptest::prelude::*;
 
     fn frame(w: usize, h: usize) -> Frame {
@@ -382,6 +392,7 @@ mod tests {
             transforms,
             key: None,
             points_close: None,
+            points_between: &[],
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
@@ -525,59 +536,427 @@ mod tests {
             let (b, _) = render_with_stats(&f, std::slice::from_ref(&corners), None).expect("GPU");
             prop_assert!(same_picture(&a, &b), "indexed and per-corner pictures differ");
         }
+    }
 
-        /// A points-only update (a new version at the same topology) draws
-        /// what drawing the mesh from scratch draws, whether its vertices
-        /// were written over in place or (a cusp normal now shared
-        /// differently) built again; and a new topology afterwards, even
-        /// written into the same arrays at the same length, is built again,
-        /// never drawn through the old indices.
-        #[test]
-        fn points_only_updates_and_new_topologies_draw_as_from_scratch(
-            (mut points, mut triangles, _normals, colors) in any_mesh(),
-            cusp: bool,
-            steps in prop::collection::vec((any::<bool>(), -0.5f32..0.5, any::<u64>()), 1..5),
-        ) {
-            let one = [IDENTITY];
-            let cache = Cache::default();
-            let f = frame(48, 40);
-            let (mut version, mut topology) = (1u64, 1u64);
-            let n = points.len() as u64;
-            let mut corner_colors = colors.corners(&triangles);
-            for (step, (retopologise, by, seed)) in std::iter::once((false, 0.0, 0)).chain(steps).enumerate() {
-                if retopologise {
-                    // New triangles over the old, in place.
-                    for (k, t) in triangles.iter_mut().enumerate() {
-                        let r = seed.wrapping_add(k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                        *t = [(r % n) as u32, ((r >> 20) % n) as u32, ((r >> 40) % n) as u32];
-                    }
-                    if let Some(c) = &mut corner_colors {
-                        c.iter_mut().for_each(|c| c.rotate_left(1));
-                    }
-                    topology += 1;
+    // Sequences of edits on several meshes at once, as the Hydra delegate
+    // and the scene hook make them (the contract on [`Signature`]).
+
+    /// A small random source for an edit's new values (proptest draws the
+    /// seed): splitmix64.
+    fn noise(seed: u64) -> impl FnMut() -> u64 {
+        let mut s = seed;
+        move || {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    /// In [0, 1).
+    fn unit(r: u64) -> f32 {
+        (r >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Triangles over `n` points, a few indexing past them.
+    fn triangles_of(r: &mut impl FnMut() -> u64, n: usize, count: usize) -> Vec<[u32; 3]> {
+        let n = n as u64;
+        (0..count)
+            .map(|_| {
+                let a = r();
+                let past = if a.is_multiple_of(16) { 3 } else { 0 };
+                [(a % (n + past)) as u32, ((a >> 20) % n) as u32, ((a >> 40) % n) as u32]
+            })
+            .collect()
+    }
+
+    /// One value per corner of `triangles`, from a palette of three made by
+    /// `make` (so that corners often share their values): per point (the
+    /// corners of a point alike) or per corner.
+    fn corner_values<T: Copy>(r: &mut impl FnMut() -> u64, triangles: &[[u32; 3]], make: impl Fn(u64) -> T) -> Vec<T> {
+        let palette = [make(r()), make(r()), make(r())];
+        let per_point = r().is_multiple_of(2);
+        triangles.iter().flatten().map(|&p| palette[if per_point { p as usize % 3 } else { (r() % 3) as usize }]).collect()
+    }
+
+    fn colour(r: u64) -> Vec3 {
+        [unit(r), unit(r << 8), unit(r << 16)]
+    }
+
+    fn uv(r: u64) -> [f32; 2] {
+        [unit(r), unit(r << 12)]
+    }
+
+    /// `v` stretched or cut to `len`, into a new array.
+    fn resized<T: Copy>(v: &[T], len: usize) -> Vec<T> {
+        (0..len).map(|c| v[c % v.len()]).collect()
+    }
+
+    #[derive(Clone, Debug)]
+    enum Normals {
+        /// Cusp normals per corner, worked out from the points each frame
+        /// (the scene hook's): shared or not as the points fall.
+        Cusp,
+        /// Authored (per point or per corner), or none (the smooth normals
+        /// the GPU path makes).
+        Given(Values),
+    }
+
+    /// A mesh as its caller holds it between frames: the arrays the core
+    /// knows it by, and its key.
+    struct Held {
+        id: u64,
+        version: u64,
+        topology: u64,
+        points: Vec<Vec3>,
+        triangles: Vec<[u32; 3]>,
+        /// One per corner, drawn when `show_colors`.
+        colors: Vec<Vec3>,
+        /// One per corner, drawn (textured) when `show_uvs`.
+        uvs: Vec<[f32; 2]>,
+        show_colors: bool,
+        show_uvs: bool,
+        normals: Normals,
+        base: Vec3,
+        /// Motion blur: the closing points' offset, and a key between.
+        motion: Option<(Vec3, bool)>,
+        /// Drawn a second time (another transform) under the same key.
+        twice: bool,
+    }
+
+    /// What a caller does between two frames. `at` picks a mesh (modulo
+    /// how many there are). Each keeps the contract on [`Signature`].
+    #[derive(Clone, Debug)]
+    enum Edit {
+        /// The points moved, in place or into a new array; a new version.
+        Points { at: usize, by: f32, fresh: bool },
+        /// Points added or taken away (at the end, in place or into a new
+        /// array), the triangles kept, so that some indexing past the points
+        /// now draw, or some drawn now index past them; a new version at the
+        /// same topology (the count alone builds the mesh again).
+        Resize { at: usize, grow: i8, fresh: bool },
+        /// New triangles (`grow` more or fewer): in place with a new
+        /// topology, or into new arrays (the old still held, so the address
+        /// is new) at the same topology.
+        Triangles { at: usize, grow: i8, seed: u64, fresh: bool },
+        /// New corner colours, now drawn: in place with a new topology, or
+        /// a new array with a new topology unless `keep`.
+        Colors { at: usize, seed: u64, fresh: bool, keep: bool },
+        /// New corner uvs, now drawn: as the colours.
+        Uvs { at: usize, seed: u64, fresh: bool, keep: bool },
+        /// Its material switched (Hydra syncs the material, not the mesh):
+        /// colours or uvs drawn or not, maybe a new base colour; no new
+        /// version.
+        Material { at: usize, colors: bool, uvs: bool, base: Option<Vec3> },
+        /// Its normals now cusp, authored or none; a new version at the same
+        /// topology (Hydra's rebuild keeps the topology when only the
+        /// normals changed).
+        Normals { at: usize, seed: u64, kind: u8 },
+        /// Motion blur on (closing points, maybe a key between) or off, with
+        /// or without a new version.
+        Motion { at: usize, keys: u8, by: f32, bump: bool },
+        /// Drawn twice under its key, or once again.
+        Twice { at: usize },
+        /// Removed, and a new mesh added in its arrays (cleared and filled
+        /// again: the allocator handing the freed addresses back): a new id
+        /// (Hydra's) or the same one (a stage path drawn again), with a new
+        /// version and topology from one counter.
+        Replace { at: usize, seed: u64, same_id: bool, same_size: bool },
+        /// Nothing: the frame drawn again.
+        Hold,
+    }
+
+    fn edit() -> impl Strategy<Value = Edit> {
+        let at = 0usize..3;
+        prop_oneof![
+            5 => (at.clone(), -0.6f32..0.6, any::<bool>()).prop_map(|(at, by, fresh)| Edit::Points { at, by, fresh }),
+            1 => (at.clone(), -3i8..=3, any::<bool>()).prop_map(|(at, grow, fresh)| Edit::Resize { at, grow, fresh }),
+            2 => (at.clone(), -2i8..=2, any::<u64>(), any::<bool>()).prop_map(|(at, grow, seed, fresh)| Edit::Triangles { at, grow, seed, fresh }),
+            2 => (at.clone(), any::<u64>(), any::<bool>(), any::<bool>()).prop_map(|(at, seed, fresh, keep)| Edit::Colors { at, seed, fresh, keep }),
+            2 => (at.clone(), any::<u64>(), any::<bool>(), any::<bool>()).prop_map(|(at, seed, fresh, keep)| Edit::Uvs { at, seed, fresh, keep }),
+            2 => (at.clone(), any::<bool>(), any::<bool>(), prop::option::of([0.0f32..1.0, 0.0f32..1.0, 0.0f32..1.0]))
+                .prop_map(|(at, colors, uvs, base)| Edit::Material { at, colors, uvs, base }),
+            2 => (at.clone(), any::<u64>(), 0u8..4).prop_map(|(at, seed, kind)| Edit::Normals { at, seed, kind }),
+            1 => (at.clone(), 0u8..3, -0.4f32..0.4, any::<bool>()).prop_map(|(at, keys, by, bump)| Edit::Motion { at, keys, by, bump }),
+            1 => at.clone().prop_map(|at| Edit::Twice { at }),
+            2 => (at, any::<u64>(), any::<bool>(), any::<bool>())
+                .prop_map(|(at, seed, same_id, same_size)| Edit::Replace { at, seed, same_id, same_size }),
+            1 => Just(Edit::Hold),
+        ]
+    }
+
+    /// Ids and versions as the scene hook hands them out: one counter.
+    struct Counter(u64);
+
+    impl Counter {
+        fn next(&mut self) -> u64 {
+            self.0 += 1;
+            self.0
+        }
+    }
+
+    /// Apply `edit` to `held`.
+    fn apply(held: &mut [Held], edit: &Edit, count: &mut Counter) {
+        let len = held.len();
+        let pick = |at: usize| at % len;
+        match *edit {
+            Edit::Resize { at, grow, fresh } => {
+                let h = &mut held[pick(at)];
+                let n = (h.points.len() as i64 + grow as i64).clamp(4, 16) as usize;
+                let more = |i: usize| [0.3 * i as f32 - 1.5, 1.0 - 0.17 * i as f32, 0.05 * i as f32];
+                if fresh {
+                    let points: Vec<Vec3> = (0..n).map(|i| h.points.get(i).copied().unwrap_or_else(|| more(i))).collect();
+                    h.points = points;
                 } else {
-                    for p in points.iter_mut() {
-                        p[1] += by * p[0];
-                        p[2] -= by * p[0] * p[1];
+                    h.points.truncate(n);
+                    while h.points.len() < n {
+                        let i = h.points.len();
+                        h.points.push(more(i));
                     }
                 }
-                version += step as u64;
-                // Cusp normals per corner (shared or not as the points
-                // fall), or the smooth point normals the GPU path makes.
-                let normals = cusp.then(|| raster::cusp_normals(&points, &triangles, raster::CUSP_DEGREES));
-                let drawn = Mesh {
-                    corner_normals: normals.as_deref(),
-                    corner_colors: corner_colors.as_deref(),
-                    key: Some(MeshKey { id: 1, version, topology }),
-                    ..mesh(&points, &triangles, &one)
+                h.version = count.next();
+            }
+            Edit::Points { at, by, fresh } => {
+                let h = &mut held[pick(at)];
+                let moved = |p: Vec3| [p[0], p[1] + by * p[0], p[2] - by * p[0] * p[1]];
+                if fresh {
+                    let points: Vec<Vec3> = h.points.iter().map(|&p| moved(p)).collect();
+                    h.points = points;
+                } else {
+                    h.points.iter_mut().for_each(|p| *p = moved(*p));
+                }
+                h.version = count.next();
+            }
+            Edit::Triangles { at, grow, seed, fresh } => {
+                let h = &mut held[pick(at)];
+                let mut r = noise(seed);
+                let triangles = (h.triangles.len() as i64 + grow as i64).clamp(1, 40) as usize;
+                let new = triangles_of(&mut r, h.points.len(), triangles);
+                if fresh {
+                    h.triangles = new;
+                    if h.colors.len() != triangles * 3 {
+                        h.colors = resized(&h.colors, triangles * 3);
+                        h.uvs = resized(&h.uvs, triangles * 3);
+                    }
+                } else {
+                    h.triangles.clear();
+                    h.triangles.extend_from_slice(&new);
+                    let (c, u) = (h.colors[0], h.uvs[0]);
+                    h.colors.resize(triangles * 3, c);
+                    h.uvs.resize(triangles * 3, u);
+                    h.topology = count.next();
+                }
+                h.version = count.next();
+            }
+            Edit::Colors { at, seed, fresh, keep } => {
+                let h = &mut held[pick(at)];
+                let new = corner_values(&mut noise(seed), &h.triangles, colour);
+                if fresh {
+                    h.colors = new;
+                } else {
+                    h.colors.copy_from_slice(&new);
+                }
+                if !(fresh && keep) {
+                    h.topology = count.next();
+                }
+                h.version = count.next();
+                h.show_colors = true;
+            }
+            Edit::Uvs { at, seed, fresh, keep } => {
+                let h = &mut held[pick(at)];
+                let new = corner_values(&mut noise(seed), &h.triangles, uv);
+                if fresh {
+                    h.uvs = new;
+                } else {
+                    h.uvs.copy_from_slice(&new);
+                }
+                if !(fresh && keep) {
+                    h.topology = count.next();
+                }
+                h.version = count.next();
+                h.show_uvs = true;
+            }
+            Edit::Material { at, colors, uvs, base } => {
+                let h = &mut held[pick(at)];
+                h.show_colors = colors;
+                h.show_uvs = uvs;
+                if let Some(b) = base {
+                    h.base = b;
+                }
+            }
+            Edit::Normals { at, seed, kind } => {
+                let h = &mut held[pick(at)];
+                let mut r = noise(seed);
+                let mut normal = |_: ()| {
+                    let v = [unit(r()) - 0.5, unit(r()) - 0.5, unit(r()) + 0.1];
+                    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                    v.map(|c| c / l)
                 };
-                let (cached, stats) = render_with_stats(&f, std::slice::from_ref(&drawn), Some(&cache)).expect("GPU");
-                let (fresh, _) = render_with_stats(&f, std::slice::from_ref(&Mesh { key: None, ..drawn }), None).expect("GPU");
-                prop_assert!(same_picture(&cached, &fresh), "step {}: the cached mesh draws differently", step);
-                if retopologise {
-                    prop_assert_eq!((stats.updated_meshes, stats.cached_meshes), (0, 0), "a new topology is built again");
-                } else if step > 0 && !cusp {
-                    prop_assert_eq!(stats.updated_meshes, 1, "points only: written over in place");
+                h.normals = match kind {
+                    0 => Normals::Cusp,
+                    1 => Normals::Given(Values::None),
+                    2 => Normals::Given(Values::PerPoint((0..h.points.len()).map(|_| normal(())).collect())),
+                    _ => Normals::Given(Values::PerCorner((0..7).map(|_| normal(())).collect())),
+                };
+                h.version = count.next();
+            }
+            Edit::Motion { at, keys, by, bump } => {
+                let h = &mut held[pick(at)];
+                h.motion = (keys > 0).then_some(([by, 0.5 * by, -by], keys > 1));
+                if bump {
+                    h.version = count.next();
+                }
+            }
+            Edit::Twice { at } => {
+                let h = &mut held[pick(at)];
+                h.twice = !h.twice;
+            }
+            Edit::Replace { at, seed, same_id, same_size } => {
+                let h = &mut held[pick(at)];
+                let mut r = noise(seed);
+                let n = if same_size { h.points.len() } else { 4 + (r() % 10) as usize };
+                let triangles = if same_size { h.triangles.len() } else { 1 + (r() % 30) as usize };
+                h.points.clear();
+                h.points.extend((0..n).map(|_| [3.0 * unit(r()) - 1.5, 3.0 * unit(r()) - 1.5, 2.0 * unit(r()) - 1.0]));
+                let new = triangles_of(&mut r, n, triangles);
+                h.triangles.clear();
+                h.triangles.extend_from_slice(&new);
+                let colors = corner_values(&mut r, &new, colour);
+                h.colors.clear();
+                h.colors.extend_from_slice(&colors);
+                let uvs = corner_values(&mut r, &new, uv);
+                h.uvs.clear();
+                h.uvs.extend_from_slice(&uvs);
+                if !same_id {
+                    h.id = count.next();
+                }
+                h.version = count.next();
+                h.topology = count.next();
+                h.show_colors = r().is_multiple_of(2);
+                h.show_uvs = r().is_multiple_of(2);
+                h.normals = if r().is_multiple_of(2) { Normals::Cusp } else { Normals::Given(Values::None) };
+                h.motion = None;
+                h.twice = false;
+            }
+            Edit::Hold => {}
+        }
+    }
+
+    /// What a frame draws of a held mesh beyond its arrays: its corner
+    /// normals and its motion.
+    struct Extra {
+        normals: Option<Vec<Vec3>>,
+        close: Vec<Vec3>,
+        between: Vec<Vec3>,
+    }
+
+    fn extra(h: &Held) -> Extra {
+        let normals = match &h.normals {
+            Normals::Cusp => Some(raster::cusp_normals(&h.points, &h.triangles, raster::CUSP_DEGREES)),
+            Normals::Given(v) => v.corners(&h.triangles),
+        };
+        let shift = |d: Vec3| h.points.iter().map(move |p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+        let (close, between) = match h.motion {
+            Some((d, keyed)) => (shift(d).collect(), if keyed { shift([d[1], -d[0], 0.5 * d[2]]).collect() } else { Vec::new() }),
+            None => (Vec::new(), Vec::new()),
+        };
+        Extra { normals, close, between }
+    }
+
+    /// The meshes a frame draws of `held`: keyed (the cache's), or not
+    /// (from scratch).
+    fn drawn<'a>(held: &'a [Held], extras: &'a [Extra], texture: &'a Texture, places: &'a [[Mat4; 1]; 2], keyed: bool) -> Vec<Mesh<'a>> {
+        let mut out = Vec::new();
+        for (h, e) in held.iter().zip(extras) {
+            for place in &places[..if h.twice { 2 } else { 1 }] {
+                out.push(Mesh {
+                    corner_normals: e.normals.as_deref(),
+                    corner_colors: h.show_colors.then_some(h.colors.as_slice()),
+                    corner_uvs: h.show_uvs.then_some(h.uvs.as_slice()),
+                    base_color: h.base,
+                    tiles: vec![(1001, texture)],
+                    key: keyed.then_some(MeshKey { id: h.id, version: h.version, topology: h.topology }),
+                    points_close: (!e.close.is_empty()).then_some(e.close.as_slice()),
+                    points_between: &e.between,
+                    ..mesh(&h.points, &h.triangles, place)
+                });
+            }
+        }
+        out
+    }
+
+    fn hold(
+        count: &mut Counter,
+        (points, triangles, normals, colors): (Vec<Vec3>, Vec<[u32; 3]>, Values, Values),
+        seed: u64,
+        cusp: bool,
+    ) -> Held {
+        let mut r = noise(seed);
+        let corner_colors = colors.corners(&triangles);
+        let show_colors = corner_colors.is_some();
+        Held {
+            id: count.next(),
+            version: count.next(),
+            topology: count.next(),
+            colors: corner_colors.unwrap_or_else(|| corner_values(&mut r, &triangles, colour)),
+            uvs: corner_values(&mut r, &triangles, uv),
+            show_colors,
+            show_uvs: r().is_multiple_of(3),
+            normals: if cusp { Normals::Cusp } else { Normals::Given(normals) },
+            base: colour(r()),
+            motion: None,
+            twice: false,
+            points,
+            triangles,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Across any sequence of edits on several meshes at once (points
+        /// moved in place or into new arrays, new triangles, colours, uvs,
+        /// materials, normals, motion, a mesh drawn twice, meshes replaced
+        /// in the arrays the allocator handed back), every frame the GPU
+        /// draws from its cache is the frame drawn from scratch: the
+        /// picture, the depth and the ids, bit for bit. A points-only move
+        /// is written over in place (unless cusp normals may share their
+        /// vertices differently now), and new triangles in place are built
+        /// again, never drawn through the old indices.
+        #[test]
+        fn edit_sequences_draw_as_from_scratch(
+            meshes in prop::collection::vec((any_mesh(), any::<u64>(), any::<bool>()), 1..=3),
+            edits in prop::collection::vec(edit(), 1..12),
+        ) {
+            let checker: Vec<[f32; 4]> =
+                (0..64).map(|i| if (i % 8 / 2 + i / 16) % 2 == 0 { [0.9, 0.2, 0.1, 1.0] } else { [0.1, 0.3, 0.9, 1.0] }).collect();
+            let texture = Texture::from_linear(&checker, 8, 8);
+            let mut shifted = IDENTITY;
+            shifted[12] = 0.7;
+            shifted[13] = -0.4;
+            let places = [[IDENTITY], [shifted]];
+            let mut count = Counter(0);
+            let mut held: Vec<Held> = meshes.into_iter().map(|(m, seed, cusp)| hold(&mut count, m, seed, cusp)).collect();
+            let cache = Cache::default();
+            let f = Frame { blur: crate::blur::Blur { samples: 2, motion: true, ..crate::blur::Blur::OFF }, ..frame(48, 40) };
+            for (step, edit) in std::iter::once(Edit::Hold).chain(edits).enumerate() {
+                apply(&mut held, &edit, &mut count);
+                let extras: Vec<Extra> = held.iter().map(extra).collect();
+                let cached_meshes = drawn(&held, &extras, &texture, &places, true);
+                let fresh_meshes = drawn(&held, &extras, &texture, &places, false);
+                let (cached, stats) = render_ids_with_stats(&f, &cached_meshes, Some(&cache), true).expect("GPU");
+                let (fresh, _) = render_ids_with_stats(&f, &fresh_meshes, None, true).expect("GPU");
+                prop_assert!(same_picture(&cached, &fresh), "step {} ({:?}): the cached meshes draw differently", step, edit);
+                prop_assert!(cached.ids == fresh.ids, "step {} ({:?}): the cached meshes' ids differ", step, edit);
+                match edit {
+                    Edit::Points { at, .. } if !matches!(held[at % held.len()].normals, Normals::Cusp) => {
+                        prop_assert_eq!(stats.updated_meshes, 1, "step {}: points only, written over in place", step);
+                    }
+                    Edit::Triangles { fresh: false, .. } => {
+                        prop_assert_eq!(stats.updated_meshes, 0, "step {}: new triangles are built again", step);
+                    }
+                    _ => {}
                 }
             }
         }

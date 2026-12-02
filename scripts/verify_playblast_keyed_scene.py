@@ -16,9 +16,11 @@ TumbleRig's example noodle and figure stand in for published rigs, each
 one's render shape given a pipeline path, ``/CHAR/hero/geo/body``, its
 ``Main`` control keyed x: 0 -> 2 over frames 1..24. The noodle's render
 shape is ``Base``, as a published rig's is, and runs through the HDA as
-shipped. The figure's is ``Primitives`` (renaming it to ``Base`` unbinds it
-from the rig: it stays put), so its playblast's own invoke is set to
-Shapes ``Primitives``; the scene check under test is the same. Each goes Scene Add Character -> Scene Animate (keyed) ->
+shipped; so is the figure's from figure 1.5 (TumbleRig 1.26). An older
+figure's is ``Primitives`` (renaming it to ``Base`` unbinds it from the
+rig: it stays put), so its playblast's own invoke is set to Shapes
+``Primitives``; the scene check under test is the same. The shape is read
+off the example as installed (``render_shape``). Each goes Scene Add Character -> Scene Animate (keyed) ->
 th::playblast, and the checks read what the playblast would draw, without
 a TumbleView render:
 
@@ -52,8 +54,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import verify_animate_keyed_scene as animate  # noqa: E402  (install, keys, example types)
 
-# TumbleRig example -> its render shape.
-RIGS = {'noodle': 'Base', 'figure': 'Primitives'}
+# The TumbleRig examples standing in for published rigs.
+RIGS = ('noodle', 'figure')
 BODY = animate.BODY
 FAILED = []
 
@@ -131,9 +133,13 @@ def centre_x(live, path, frame):
     return (min(xs) + max(xs)) / 2
 
 
-def run_rig(label, shape):
+def run_rig(label):
     if animate.example_type(label) is None:
         print(f'SKIP  TumbleRig has no {label} example: nothing to stand in')
+        return
+    shape = animate.render_shape(label)
+    check(f'{label}: its render shape is one of {animate.RENDER_SHAPES}', shape is not None)
+    if shape is None:
         return
     scene_animate, playblast = build(label, shape)
     scene = scene_animate.geometry()
@@ -174,8 +180,8 @@ def main():
     hou.playbar.setFrameRange(1, 24)
     hou.playbar.setPlaybackRange(1, 24)
     hou.setFrame(1)
-    for label, shape in RIGS.items():
-        run_rig(label, shape)
+    for label in RIGS:
+        run_rig(label)
 
 
 if __name__ == '__main__':

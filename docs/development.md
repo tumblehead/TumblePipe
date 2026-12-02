@@ -192,6 +192,17 @@ No hook runs the tests: a pre-push hook used to, and it was removed because
 it ran on every push, branch deletions included, and blocked pushes whenever
 the shell lacked the test environment.
 
+Neither a push nor a release runs the whole project's checks when only a
+corner of it changed. Three modes:
+
+| when | command | runs |
+| --- | --- | --- |
+| before a push | `preflight.py --changed` | what the change touches, about 30 s |
+| before a release tag | `preflight.py --release` | the same against the previous `v*` tag, plus the slow stages it names |
+| now and then, by hand | `preflight.py --full` (or no arguments) | every stage over the whole project |
+
+(Each is `uv run --no-project python .ci/preflight.py ...`.)
+
 **Before a push, run only what your change touches:**
 
 ```bash
@@ -202,45 +213,70 @@ It compares your work tree with `origin/master` (`--changed <base>` for another
 base, `--dry-run` for the plan alone), prints which areas, Rust crates and test
 modules it selected and why, and runs just those: ruff on the changed files,
 fmt, clippy and test of the crates the change is in (the delegate tested only
-in release with its `gpu` feature, a superset of its slow debug run; its native build and husk smoke renders take minutes and run
-before a release tag, `--only delegate`), and the minigun modules that reach
-the change, with a budget of 4 + 2 seconds a module. The aim is about 30
-seconds and the maximum is ten minutes. A foundation (the `util` or `config`
-layer, a `tests/_*.py` helper, `hpm.toml`, the project template) or a path that
-maps to no test and no crate runs the full suite and says so. The whole output
-goes to a log file whose path is printed; read it instead of tailing. How the
-mapping works, and why it is derived from the tests' imports rather than
-listed, is in `tests/README.md` ("Before a push: only the changed area").
+in release with its `gpu` feature, a superset of its slow debug run), and the
+minigun modules within two imports of the change (the near tier), with a
+budget of 4 + 2 seconds a module for the first 20, then the full suite's own
+0.7 s a module. The aim is about 30 seconds and the maximum is ten minutes.
+The plan also lists what it leaves to the release gate: the far tier of
+tests, and the slow stages (the delegate's native build and husk smokes, the
+`harness`, `qt` and `hython` harnesses) the change reaches. A foundation (the
+`util` or `config` layer, a `tests/_*.py` helper, the project template) runs
+the full suite and says so. A path that maps to nothing (no test or stage
+imports or names it, no crate) is a WARNING naming the rule to add in
+`.ci/changed_area.py`, not a full suite: nothing reads it, so the full suite
+would not exercise it either. The whole output goes to a log file whose path
+is printed; read it instead of tailing. How the mapping works, and why it is
+derived from the tests' imports rather than listed, is in `tests/README.md`
+("Before a push: only the changed area").
 
-**The full suite is for release tags.** The rest of this section is about the
-full run, and the stages `--changed` leaves out. The preflight below runs
-them all (its `tests` stage is the minigun property suite, `rust` the Rust
-crates' own tests, `hdas` the binary-HDA check, `qt` the Qt widget harnesses
-offscreen, and `hython` the Houdini-side harnesses under hython) before a
-release tag. `--only` runs single stages when a push needs one that
-`--changed` leaves out. Work that touches a window or dialog (anything under `asset_browser/`,
-`config_editor/`, `farm/manager/` or `pipe/houdini/ui/`) needs at least
-`preflight.py --only qt`, about 25 seconds. Work that touches an HDA
-(`otls/`) or anything Houdini-side (`pipe/houdini/`, the templates, an HDA's
-Python) needs `preflight.py --only hython` too, about 75 seconds with a
-Houdini licence. `--only` takes several stages: `--only lint qt hython`
-(`--changed` prints "not run here" when a change wants `qt` or `hython`).
+**Before a release tag, run the release gate:**
+
+```bash
+uv run --no-project python .ci/preflight.py --release
+```
+
+It is `--changed <previous v* tag>` (the newest `v*` tag reachable from
+HEAD, not counting one on HEAD itself; `--release <tag>` names another) that
+also runs what a push leaves out, for the paths it selects: the far tier of
+tests (modules that reach the change only through three or more imports, a
+quarter second each, 10 to 60 s in their own minigun run), the `delegate`
+stage when `src/delegate/`, `glsl/` or anything `.ci/build_delegate.py` and
+`.ci/smoke_delegate.py` reach changed, and the `harness`, `qt` and `hython`
+harnesses the change reaches (its own change, a file within two imports of
+it, or for `hython` an HDA whose node type the harness creates), plus the
+whole tree's lint and the `reports` gate. `hpm.toml` selects nothing when only
+its `[package].version` or comments changed; a changed section selects the
+files that name the manifest and that section's key. Read the plan first:
+`--release --dry-run`.
+
+**The full suite is an occasional manual run, not a gate.** The rest of this
+section is about the full run, and the single stages. `preflight.py --full`
+(or no arguments) runs them all (its `tests` stage is the minigun property
+suite, `rust` the Rust crates' own tests, `hdas` the binary-HDA check, `qt`
+the Qt widget harnesses offscreen, and `hython` the Houdini-side harnesses
+under hython). `--only` runs single stages: `--only lint qt hython`; a
+window you changed that no `qt` harness imports needs `--only qt` by hand
+(about 25 seconds), and Houdini-side work no `hython` harness reaches
+`--only hython` (about 75 seconds with a Houdini licence; the plan notes an
+HDA no harness creates).
 
 The minigun suite runs no crate's `cargo test`, so a green suite says
 nothing about the wizard, the resolver, the delegate or the player. Work
 that touches `src/`, or anything a crate reads (such as the packaged
-templates the wizard fingerprints), needs `preflight.py --only rust` too.
+templates the wizard fingerprints), selects the crate in `--changed` and
+`--release`; `preflight.py --only rust` runs every crate.
 
 ## Preflight
 
 The release *tag* pipeline only builds and publishes (`.woodpecker/`) — it
 does not lint and does not test. It starts only for version tags
 (`ref: "refs/tags/v*"` in every workflow's `when:`), so another tag, such as
-an `archive/<branch>` tag kept when a branch is deleted, starts nothing. So one command runs everything, and it is
-what to run before tagging (before a push, `--changed` above is the fast run):
+an `archive/<branch>` tag kept when a branch is deleted, starts nothing. So
+the checks are yours to run before tagging, and the release gate is
+`preflight.py --release` above. The full run, now and then:
 
 ```bash
-uv run --no-project python .ci/preflight.py
+uv run --no-project python .ci/preflight.py --full
 ```
 
 Stages: `lint` (ruff E9,F), `hdas`, `hdapy`, `hdapaths`, `reports`, `tests`,
@@ -285,8 +321,9 @@ What that run needs from a worker, each found missing on one (CI #407-#410):
 through it with husk: culling (left-handed, mirrored and subdivided meshes
 included), the transparency switch, subdivision, lights, motion, curves and points, on the CPU and,
 on Windows, the GPU. The C++ shim compiles only against a real Houdini and
-no `cargo test` reaches it, so work that touches `src/delegate/` needs
-`preflight.py --only delegate` too. Majors come from `$HPM_HOUDINI_MAJORS`,
+no `cargo test` reaches it, so `--release` runs it for work that touches
+`src/delegate/`, `glsl/` or the build and smoke scripts (`--only delegate`
+runs it by hand). Majors come from `$HPM_HOUDINI_MAJORS`,
 else 22; on a machine with no Houdini (husk) installed the stage prints
 SKIPPED and passes, and with `--ci` (the workers) it fails instead. It takes
 a few minutes.
@@ -2947,8 +2984,21 @@ behind a C++ Hydra shim, plus an opt-in wgpu path, the `gpu` cargo feature
 and CMake's `TH_DELEGATE_GPU`, on by default on Windows only, which draws
 and runs the post pass on the card (`gpu.wgsl`, `post.wgsl`) and keeps
 unchanged meshes there between frames; `blur.rs` draws motion blur and
-depth of field as several layers averaged together, on either path (on
-the GPU the average is made on the card, `sum.wgsl`);
+accumulated depth of field as several layers averaged together, on either path (on
+the GPU the average is made on the card, `sum.wgsl`); `bokeh.rs` is the
+default depth of field, a gather kernel over the finished linear picture
+(TP #135), which the GPU runs as four compute passes (radii and tiles;
+the half and quarter resolution levels' texels; their gathers, for radii
+over 8 and 16 pixels; the full-resolution composite), `bokeh.wgsl` and
+`gpu/bokeh.rs`, before read-back. `TH_PLAYBLAST_TIMING=1` prints each
+pass's time. Its tests hold the kernel's properties (in focus unchanged,
+radius growing with `|1 - focus / distance|`, a flat field's level kept,
+a point blurred to the aperture's shape on the full-resolution gather,
+`blur_exact`, near and far layers, the levels held to `blur_exact`: a
+point's energy and size, a large bokeh's edge within about 3.5 pixels,
+a field of highlights' fill, a sharp subject showing through a blurred
+foreground's edge), and `gpu/bokeh.rs`'s hold the card to the CPU's
+picture;
 `cargo test --features gpu` holds it to the CPU path's picture on the
 machine's GPU, which the build workers do not run;
 `.ci/smoke_delegate.py` renders a test stage through a finished build with
@@ -2983,6 +3033,79 @@ HPM_HOUDINI_MAJORS=22 hpm build --platform windows-x86_64
 from TumbleTrove Desktop (≥ 0.38, which sets the variable from the Houdini
 versions it discovers) do the same thing. Release CI always builds the
 full matrix — see `.woodpecker/build-*.yml`.
+
+### hdThPlayblast: motion blur transforms
+
+`blur.rs` draws a blurred frame as layers, each at its own moment of the
+shutter. A mesh's transform and the camera reach the core as 2 to 4 keys
+evenly spread over the shutter (`delegate.cpp` `_TransformKeys`,
+`ThCamera::Keys`); a layer's transform is `blur::between` of the two keys
+around its moment, and both rasterisers and the GPU path take it from
+`blur::transform_at`.
+
+The samples are taken where Karma takes them: `SampleTransform(id, open,
+close)` over the render camera's shutter (held to a frame either side).
+Houdini's scene delegate answers with samples at `open` and `close`,
+evaluated by USD there, and every authored sample strictly between (a
+zero-length interval gives the frame's sample alone). Karma 22.0.508
+draws that path, straight between samples (an orbiting cube under
+-0.25..0.25 over samples at whole frames bends at the frame's sample);
+`karma:object:xformsamples` 1, 2 or 5 changed nothing. The shutter the
+prims sample over is `ThRenderParam::interval`: cameras sync before the
+rprims, and the render settings' camera (husk hands its `camera` relationship over
+as a setting) or the last frame's camera sets it; a frame through
+another camera or shutter samples the prims again before it draws
+(`ThRenderPass::_FollowShutter`; husk's `--camera` with no render
+settings takes this path). Each camera samples over its own shutter.
+`blur::key_count` picks the keys: the fewest of 2 to 4 that put a key on
+every sample inside the shutter (a centred shutter's frame sample takes
+the middle of three), else one more per sample inside, resampled.
+
+Deforming points are sampled the same way (`SamplePrimvar(id, points,
+open, close)`, or the skinning computation over that interval) and reach
+the core as 2 to 4 point keys picked by the same rule (`_PointMotion::KeyCount`,
+`th_transform_key_count`): `points` at the opening, `points_close` at
+the closing and `points_between` (`point_key_count` - 2 sets, key-major)
+between; the shim fills them in `_PointKeys::Fill` (`ThMesh::_Motion`,
+`ThStrokes::View`) and drops the keys between when they all lie on the
+straight line, so evenly moving points carry two keys. Both rasterisers
+move a point with `blur::PointKeys::at`: two keys as always
+(`open + (close - open) * s`), more straight along the key segment the
+layer's moment falls in, exactly the key on a key's moment. On the GPU a
+two-key mesh keeps `vs_moving` and its 12-byte closing corners; a keyed
+one is drawn by `vs_keyed`, which reads its later keys (36 bytes a
+corner, `KeyedCorner`, uploaded each frame like the closing corners)
+and its key count from `MeshParams::keys`. Shadow maps draw casters at
+the shutter's opening, keyed or not. Curves and points prims are made in
+world space at every key (as many as their point or transform keys,
+whichever are more) and drawn as meshes with keys (`ffi::make_strokes`).
+`.ci/smoke_delegate.py` `_check_baked_orbit` checks a cube orbiting by
+baked points against the path through its frame sample.
+
+`between` moves a transform rigidly, as Karma does (checked on Karma
+22.0.508 with a propeller, a tumbling cube and an orbiting cube turning
+170 degrees over the shutter): each key is split into a stretch, a turn
+and a translation (a polar decomposition `L = S R`, row-vector layout),
+the turn is slerped the shorter way round, the translation and the
+stretch (scale, shear) blended per element. A mirroring key's reflection
+goes into the stretch (`-S` with `-R`), so two mirrored keys turn as two
+plain ones; a key with an axis scaled to nothing keeps a turn (its lost
+axes completed at right angles), so nothing comes out NaN. The keys come
+back exactly at 0 and 1. The shim resamples its transform samples at the
+keys' moments with the same function (`th_transform_between`), not
+`HdTimeSampleArray::Resample`, which blends matrices per element and
+flattens a half turn.
+
+Like Karma's, an object's origin runs along a line between keys, so an
+object orbiting a point (a child of a turning parent) trails chords of
+its orbit between the samples (`.ci/smoke_delegate.py` `_check_orbit`
+checks its ends); and a camera turning while it slides is not exactly the world
+moving the other way (the world's keys' translations would have to turn
+too), which `props::a_moving_camera_sees_the_world_move_the_other_way`
+keeps small with `MAX_KEYS` keys on the camera's path. The rigidity,
+exact keys, continuity (half turns, mirrored and flattened keys) and the
+old per-element blend failing the rigidity check are in `blur.rs`'s
+tests.
 
 ### hdThPlayblast: transparent background
 
@@ -3403,7 +3526,8 @@ structs by `gpu_data_is_laid_out_as_post_wgsl_reads_it`).
   a light whose `shadow:enable` is on (`ThLight::no_shadow`). The headlight
   rig casts none, nor any light under `th:lighting` = `headlight`.
 - **Switch:** `th:shadows` / `TH_PLAYBLAST_SHADOWS` (`_SettingOr`, on by
-  default; `ThFrame::shadows`). The viewer's drafts draw without shadows.
+  default; `ThFrame::shadows`). The viewer's drafts keep the shadows unless
+  a look-keeping draft took over 40 ms (`th_draft_frame`, `schedule.rs`).
   Artists set it as **Shadows** in the farm dialog's playblast (the look's
   `shadows`, `playblast.shadows`) and on the LOP and SOP th::playblast (parm
   `shadows`); the worker's `look_env` and `tumbleview.husk_env` pass it.
@@ -3427,16 +3551,26 @@ interval split, which azeroth found loses thin occluders.
   hemisphere about its normal (none within `AO_BIAS` of the tangent plane),
   turned per probe by the shadows' blue noise, 8, 12 and 16 steps out to
   `RC_RADII` 0.15, 0.6 and 6 scene units (at most `RC_MAX_SCREEN`, 1.5
-  times the frame's height, faded in past a pixel as the tiers are). A step
-  hits where the depth holds a surface in front of it (less than the reach
-  behind) whose point lies above the probe's tangent plane: a convex
-  surface's own never does, however steeply one pixel's depth stands for
-  the place the step landed on. The steps grow apart with the square of
-  the distance (the last a sixth of the reach and more), so where one
-  lands behind the depth, on nothing drawn or off the screen, the gap since
-  the last step in front is halved `RC_REFINE` (5) times towards what the
-  ray crossed (`rc_refine`), and the surface there is the hit if it
-  occludes, else the step's own as before. Without it the step past a
+  times the frame's height, faded in past a pixel as the tiers are), from
+  the probe lifted off its surface by a pixel and a half (at most 2% of
+  the reach; 2% of it, through 1.143, brought a 6 unit room's ceiling 0.12
+  nearer the floor). A step hits where the depth holds a surface in front
+  of it (less than the reach behind) whose point lies above the probe's
+  tangent plane: a convex surface's own never does, however steeply one
+  pixel's depth stands for the place the step landed on. The steps grow
+  apart with the square of the distance (the last a sixth of the reach and
+  more). Where one first lands behind the depth, the gap since the last
+  step not behind is halved `RC_REFINE` (5) times towards where it went
+  behind (`rc_refine_in`), and that is the hit: through the surface, or
+  behind an outline from in front of what lies past it (a solid's hidden
+  side); from over nothing drawn only through the surface (`rc_pierces`:
+  within the last refined gap of its plane, and `RC_PIERCE`, 0.5% of its
+  distance). Further steps behind are no new hit: through 1.143 every step
+  behind counted, so a ray past a plate's edge, under it, took the plate's
+  light (two plates facing each other: 1.3 to 1.8 times the closed form,
+  `the_bounce_between_parallel_plates_is_the_form_factor`; within 7% now).
+  Where a step from in front lands on nothing drawn or off the screen, the
+  gap is halved towards what the ray crossed (`rc_refine`). Without that the step past a
   surface near the frame's edge or a model's outline landed off the screen
   or on nothing drawn and counted as open sky: on a Cornell box framed whole
   the ceiling took a third of the light the floor and walls send it. A
@@ -3457,7 +3591,8 @@ interval split, which azeroth found loses thin occluders.
   colour under the ambient and the lamps, shadowed, without the highlight
   (a material surface's diffuse layer: none from a metal; a material
   surface also takes the bounce by its diffuse layer).
-  A ray that hits adds the hit pixel's light, and a probe keeps the mean
+  A ray that hits adds the hit pixel's light (one behind an outline, the
+  light of the hidden side it met: `sent_hidden`, below), and a probe keeps the mean
   over its directions in the `bounce` buffer (the pixels' bounce, then the
   probes', then a plane for the blur). The merge takes the bounce of the
   cascade whose occlusion it keeps, from probes on the pixel's own surface
@@ -3488,15 +3623,16 @@ interval split, which azeroth found loses thin occluders.
   is a weighted mean of what its rays hit, so each bounce adds at most the
   albedo times what the last one did and never takes light away
   (`more_bounces_only_add_light_and_less_each_time`). 1 dispatches nothing
-  new, and draws bit for bit what 1.141 drew (checked through husk on the
-  Cornell box at 512 and 1K). On a Cornell box at 1K (whole / ceiling /
-  short box front): 1 bounce 0.0346 / 0.0235 / 0.0079, 2 0.0384 / 0.0270 /
-  0.0087, 4 0.0403 / 0.0297 / 0.0096, 8 about 0.0406; Karma at diffuse limit
-  1, 2 and 4: 0.0375 / 0.0370 / 0.0080, 0.0425 / 0.0413 / 0.0090, 0.0458 /
-  0.0460 / 0.0103. Each bounce adds about three quarters of what Karma's
-  does (what the depth does not hold sends nothing on, below). At 1920 x
-  1080 with 8 samples on an RTX 3070 the post pass takes 23 ms at 1 bounce,
-  29 at 2, 38 at 4 and 59 at 8: about 5 to 6 ms a bounce.
+  new. On a Cornell box at 1K (whole / ceiling / short box front), since
+  1.144: 1 bounce 0.0346 / 0.0299 / 0.0072, 2 0.0387 / 0.0331 / 0.0080, 4
+  0.0408 / 0.0360 / 0.0091; Karma at diffuse limit 1, 2 and 4 with its
+  glossy reflections taken out (reflect limit 0: TumbleView traces none):
+  0.0352 / 0.0295 / 0.0076, 0.0399 / 0.0331 / 0.0086, 0.0430 / 0.0374 /
+  0.0099 (with them, the ceiling 0.0370, 0.0413, 0.0460: Karma's
+  reflections of the lit floor are a sixth of its ceiling). Through 1.143
+  the ceiling was 0.0235, 0.0270 and 0.0297. At 1920 x 1080 with 8 samples
+  on an RTX 3070 the post pass takes 25 ms at 1 bounce (24 through 1.143),
+  32 at 2, 46 at 4 and 74 at 8: 7 ms a bounce.
 - **The sky's occlusion:** the occlusion scales the ambient, the domes and
   each lamp that casts no shadow (the headlight rig's, one with
   `inputs:shadow:enable` off, any with shadows off), while a lamp whose
@@ -3518,8 +3654,16 @@ interval split, which azeroth found loses thin occluders.
   stepped where the screen-space occlusion and none draw it smooth (a
   Cornell box at 1K: 0.028 off the samples gathered each on their own along
   its outlines, 0.0056 now, against 0.0024 off them). At 1920 x 1080 with 8
-  samples on an RTX 3070 the post pass takes 12 ms with the bounce, against
-  13 ms with screen-space occlusion, on a room with a sun and a dome.
+  samples on an RTX 3070 the post pass took 12 ms with the bounce, against
+  13 ms with screen-space occlusion, on a room with a sun and a dome (1.136).
+  The Cornell box (a rect light) at 1 bounce takes 25 ms, 17 of them
+  without the cascades (the occlusion off): the lights. Its post pass by
+  release, 7 samples each: 7 ms when the bounce came (337eaf35, the rect
+  light then lit as a point), 14 with area lights and their soft shadows
+  (1368065a), 17 with energy-conserving materials (4eed838e), 20 with each
+  sample shading its own surface (cd22679d), 24 with rect and disk shadows
+  reaching their casters' feet (3fcb100a), 25 with the hidden sides lit
+  (1.144).
 - **Against Karma:** on a corner, spheres and stacked boxes under a dome
   the occlusion follows a Karma render with no bounces with correlation
   0.83 over 16-pixel blocks (0.69 with the last cascade at 2.4 units and
@@ -3534,15 +3678,26 @@ interval split, which azeroth found loses thin occluders.
   less its glossy reflections, which TumbleView does not trace): the whole
   frame 0.034 to Karma's 0.0375 (0.021 through 1.138), the back wall and
   the short box's front within 3% (the wall 0.054 before), the ceiling,
-  lit by the bounce alone, 0.0235 to 0.0304 (0.0101 before). The ceiling
-  takes much of its light from the tall box's top, which the camera does
-  not see: lowered into view, the ceiling comes out within 13%.
+  lit by the bounce alone, 0.0235 to 0.0304 (0.0101 before). Since 1.144,
+  at 1K, the bounce alone (TumbleView's 1 bounce less its picture with the
+  occlusion off, Karma's diffuse limit 1 less 0, reflect limit 0): the
+  whole frame 1.00 of Karma's, the ceiling 1.03 (0.86 through 1.143); the
+  tall box lowered into view, its top no longer hidden, 1.10 and 1.09
+  (1.30 and 1.22); the room without the boxes 0.99 and 1.01, before and
+  after. The ceiling takes much of its light from the tall box's top,
+  which the camera does not see.
 - **Not seen:** what the depth does not hold (the floor under a sphere,
   behind its silhouette, a box's top above the camera, and anything off
   screen) and what lies past 6 units: lighter occlusion and a weaker
-  bounce than Karma's there. A surface hidden behind another counts as
-  the one in front (the depth has no thickness): a wall behind a box takes
-  the light of the box's lit top for that of its unseen back.
+  bounce than Karma's there. A ray that went behind an outline met a side
+  the depth does not hold: through 1.143 it took the light of the face in
+  front (the box's dim front for its lit top, its lit top for its dark
+  back, the back wall above it twice Karma's). Since 1.144 that side is
+  lit where the ray went behind, facing back along the ray across the face
+  in front (a box's top met past its front's outline, its back past its
+  top's), in that face's colours and unshadowed (`sent_hidden`; with the
+  shadow maps inside the march the post pass took 42 ms, not 25); at a
+  later bounce plus the bounce the face in front took.
 - **No switch (TP #127, v1.140.0):** with `th:ao` on the shim always sends
   `ThFrame::ao` = 2 (0 none, 1 screen-space, others as 1, so callers from
   before draw as before), `Frame::ao_cascades`, so the GPU always draws the
@@ -3587,6 +3742,10 @@ interval split, which azeroth found loses thin occluders.
   within 5%; the march without `rc_refine` took 83 to 93%),
   `a_shadowed_lamp_takes_its_shadow_not_the_cascades_occlusion` (under a
   distant light casting, no pixel darker than with the occlusion off);
+  `composite.rs` `a_normal_turns_to_the_side_of_its_face_the_camera_sees`
+  (a smooth normal is turned to its own triangle's seen side, not to the
+  camera: one flipped into its box sent the cascades' rays inside it, the
+  seed in `proptest-regressions/gpu.txt`);
   `ffi.rs`
   `the_occlusion_word_is_read_as_the_header_says`; `.ci/smoke_delegate.py`
   `_check_ao_method` through husk (no `th:aoMethod` on the Render tab;
@@ -3868,15 +4027,25 @@ set). That decides `th:interactive`'s default:
   view, projection, settings, render tags, the delegate's edit count and the
   buffers' identity and allocation generation. A changed key gathers a
   `_Job` (views plus owned copies of what they point to) and hands it to the
-  pass's thread (`ThRenderThread::Request`): a draft (one sample, no
-  occlusion or blur) when the last full frame took over `_draftAboveMs`
-  (20 ms), then the full frame. The new request replaces the frames still
-  queued, but the frame being drawn is finished, not cancelled, unless it is
-  a full frame and the new request starts with a draft (or the size
+  pass's thread (`ThRenderThread::Request`): a draft when the last full
+  frame took over 20 ms, then the full frame. A draft (`th_draft_frame`)
+  takes one sample and no blur (motion, camera keys, the bokeh kernel) but
+  keeps the occlusion, bounces and shadows, so tumbling shows the finished
+  look; once a look-keeping draft takes over 40 ms, drafts go flat (no
+  occlusion or shadows) until a full frame is published. A frame of one
+  sample and no blur gets no draft. The new request replaces the frames
+  still queued, but the frame being drawn is finished, not cancelled, unless
+  it is a full frame and the new request starts with a draft (or the size
   changed). Cancelling whatever was drawing starved the viewer: each camera
   move cancelled a draft that was nearly done, and nothing showed until the
   camera stopped. `IsConverged` is false until the newest request's full
-  frame is published. A mesh or material `Sync` and every `Destroy*` call
+  frame is published. These decisions (plan, cancel, next frame, publish,
+  converged, the 40 ms valve) are the core's `Schedule` (`src/schedule.rs`,
+  `th_schedule_*`); `ThRenderThread` keeps only the thread, the lock and the
+  images, and the TP #133 scene hook (`cpp/scene_hook.cpp`,
+  docs/viewport.md) uses the same valve (`th_schedule_look`). Tests:
+  `props_schedule.rs` simulates the thread and the pass around the C
+  functions (liveness, order, valve, size, convergence). A mesh or material `Sync` and every `Destroy*` call
   `_Workers::Edited()` first, which bumps the edit count and stops all
   background frames, so no frame reads a prim while Hydra changes it
   (HdEmbree's rule). A camera or instancer `Sync` only bumps the count
@@ -3934,6 +4103,13 @@ set). That decides `th:interactive`'s default:
   samples passes the depth test, and clips on the stack.
 - **The GPU path** reads colour, depth and ids back in one submission and
   one wait, each copied once out of the mapped buffer.
+- **The GPU mesh cache** knows a mesh by its key's version and topology and
+  by its arrays' addresses (`gpu.rs` `Signature`, whose doc comment is the
+  caller's contract: what a caller must change for the cache to rebuild a
+  mesh or only rewrite its points). `mesh_upload.rs`
+  `edit_sequences_draw_as_from_scratch` checks, over random sequences of
+  edits (points, topology, colours, uvs, normals, motion, freed arrays
+  reused), that every cached frame equals a fresh render to the bit.
 
 `TH_PLAYBLAST_TIMING=1` logs each viewer frame (`viewport draft|frame WxH,
 N samples + AO, M meshes: X ms (core Y)`), each Execute that started or
@@ -3966,10 +4142,15 @@ The Display Options' Render tab lists the delegate's
 albedo or occlusion), Headlight Only (`th:lighting`), Ambient Occlusion
 (`th:ao`), Shadows (`th:shadows`), See-Through Surfaces
 (`th:transparency`), Cull Back Faces (`th:cull`), Samples per Pixel
-(`th:samples`), Motion Blur, Depth of Field, Blur Samples, Transparent
+(`th:samples`), Motion Blur, Depth of Field (`th:dof`, a word: off,
+kernel or accumulate), Bokeh Cat Eye (`th:bokehCatEye`, a float), Blur
+Samples, Transparent
 Background (`th:alpha`) and Draw on the GPU (`th:gpu`). Lighting,
 transparency and culling are toggles there and words everywhere else
-(`headlight`, `off`, `back`); `_ReadSettings` takes either. Each default is
+(`headlight`, `off`, `back`); `_ReadSettings` takes either, and a
+`th:dof` toggle or the older bool `th:depthOfField` as off or the kernel.
+`.ci/smoke_delegate.py` checks the tab's names and kinds, and that the
+kernel blurs a defocused stage alike on the CPU and the GPU. Each default is
 what the session draws with the setting unset: the `TH_PLAYBLAST_*`
 variable when set, else the built-in default, so Revert to Renderer
 Defaults never undoes a machine's own choice (`TH_PLAYBLAST_GPU=0` where a

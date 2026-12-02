@@ -31,6 +31,7 @@ config = {
         'materials': 'bool',       # karma only: scene materials, not clay
         'motion_blur': 'bool',     # viewport only
         'dof': 'bool',             # viewport only
+        'dof_method': 'kernel' | 'accumulate',  # viewport only, optional (kernel)
         'blur_samples': 'int'      # viewport only, BLUR_SAMPLES_RANGE
     },
     'input_path': 'string',        # collapsed staged USD, relative to job data
@@ -108,10 +109,43 @@ PLAYBLAST_TRANSPARENCIES = ('on', 'off')
 BOUNCES_RANGE = (1, 8)
 DEFAULT_BOUNCES = 1
 
+# How the viewport renderer draws depth of field, while 'dof' is on
+# (hdThPlayblast's TH_PLAYBLAST_DOF_METHOD; TP #135):
+#   kernel     -- a post-process blur shaped like the lens aperture, in one
+#                 pass, the same on the GPU and on the CPU (the farm's). It
+#                 ignores 'blur_samples'. The default.
+#   accumulate -- the frame drawn again for points over the lens and
+#                 averaged: exact, slower, and noisy at few 'blur_samples'.
+#                 How every look drew depth of field before there was a
+#                 choice.
+# Optional in a look: a look without it (older looks, settings and jobs)
+# plays as 'kernel'.
+PLAYBLAST_DOF_METHODS = ('kernel', 'accumulate')
+DEFAULT_DOF_METHOD = 'kernel'
+
 # The look keys a valid look may lack, each meaning its DEFAULT_LOOK value:
 # a key added after looks were stored (on entities, in settings and in
 # submitted jobs) without one. Every other key is required.
-OPTIONAL_LOOK_KEYS = frozenset({'bounces'})
+OPTIONAL_LOOK_KEYS = frozenset({'bounces', 'dof_method'})
+
+
+def look_dof_method(look: dict) -> str:
+    """``look``'s depth of field method (``PLAYBLAST_DOF_METHODS``),
+    'kernel' for a look from before it had one."""
+    return look.get('dof_method', DEFAULT_DOF_METHOD)
+
+
+def dof_method_problem(look) -> str | None:
+    """Why ``look``'s depth of field method cannot be used, in a sentence
+    for the artist, or None when it can (one of ``PLAYBLAST_DOF_METHODS``,
+    or none: 'kernel')."""
+    if not isinstance(look, dict):
+        return None
+    method = look_dof_method(look)
+    if method in PLAYBLAST_DOF_METHODS:
+        return None
+    choices = ' or '.join(repr(name) for name in PLAYBLAST_DOF_METHODS)
+    return f"the playblast DOF method must be {choices}, not {method!r}"
 
 # Look keys that no longer mean anything: a look carrying one (with any
 # value) is still valid, as older looks, settings and queued jobs do, and the
@@ -130,7 +164,8 @@ DEFAULT_LOOK = {
     'transparency': 'on', 'ao': True, 'shadows': True,
     'bounces': DEFAULT_BOUNCES,
     'light': 'dome', 'samples': 32, 'materials': False,
-    'motion_blur': False, 'dof': True, 'blur_samples': 16,
+    'motion_blur': False, 'dof': True, 'dof_method': DEFAULT_DOF_METHOD,
+    'blur_samples': 16,
 }
 
 # The viewport renderer's blurs (hdThPlayblast's blur module): motion blur
@@ -174,7 +209,8 @@ def clamp_bounces(value) -> int:
 def valid_look(look) -> bool:
     """A playblast look: its renderer, the viewport's shading, lighting,
     culling, transparency, ambient occlusion and its light bounces
-    (optional: none is 1), shadows and blurs, how Karma lights it, its
+    (optional: none is 1), shadows and blurs (and the depth of field
+    method, optional: none is 'kernel'), how Karma lights it, its
     samples, clay or materials. A retired key (``RETIRED_LOOK_KEYS``) is
     accepted with any value and ignored."""
     if not isinstance(look, dict): return False
@@ -183,6 +219,7 @@ def valid_look(look) -> bool:
     if look.get('lighting') not in PLAYBLAST_LIGHTINGS: return False
     if look.get('cull') not in PLAYBLAST_CULLS: return False
     if look.get('transparency') not in PLAYBLAST_TRANSPARENCIES: return False
+    if dof_method_problem(look) is not None: return False
     if not check_str(look, 'light'): return False
     if look['light'] not in PLAYBLAST_LIGHTS: return False
     if not check_int(look, 'samples'): return False

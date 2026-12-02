@@ -39,9 +39,10 @@ class Look:
     ``transparency`` (PLAYBLAST_TRANSPARENCIES), ambient occlusion
     (``ao``: radiance cascades on the GPU, screen space on the CPU) and
     the cascades' light bounces (``bounces``, GPU only), the
-    scene lights' shadows (``shadows``), motion blur, depth of field, blur
-    samples, a transparent background, and the GPU (None: the delegate's
-    own default, the CPU under husk)."""
+    scene lights' shadows (``shadows``), motion blur, depth of field and
+    how it is drawn (``dof_method``, PLAYBLAST_DOF_METHODS: the bokeh
+    kernel or accumulation), blur samples, a transparent background, and
+    the GPU (None: the delegate's own default, the CPU under husk)."""
     shading: str = 'lit'
     lighting: str = 'scene'
     cull: str = 'off'
@@ -51,6 +52,7 @@ class Look:
     shadows: bool = True
     motion_blur: bool = False
     depth_of_field: bool = False
+    dof_method: str = 'kernel'
     blur_samples: int = 16
     alpha: bool = False
     gpu: bool | None = None
@@ -124,6 +126,7 @@ def husk_env(fps: float, look: Look) -> dict:
         fps, alpha=look.alpha, lighting=look.lighting, cull=look.cull,
         transparency=look.transparency, ao=look.ao, shadows=look.shadows,
         bounces=look.bounces,
+        dof_method=look.dof_method,
     )
     if look.gpu is not None:
         env['TH_PLAYBLAST_GPU'] = '1' if look.gpu else '0'
@@ -131,13 +134,14 @@ def husk_env(fps: float, look: Look) -> dict:
 
 
 #: A th::playblast node's TumbleView parms and the ``Look`` keywords they
-#: become: Lighting, Backface Culling and Transparency (menus, read as
-#: strings), Ambient Occlusion and Shadows (toggles, read as bools) and
-#: Light Bounces (an int, TP #128). Not the hidden Occlusion Method
+#: become: Lighting, Backface Culling, Transparency and DOF Method (menus,
+#: read as strings; only the LOP has DOF Method), Ambient Occlusion and
+#: Shadows (toggles, read as bools) and Light Bounces (an int, TP #128).
+#: Not the hidden Occlusion Method
 #: (``ao_method``), kept for older scenes and not read (TP #127).
 NODE_LOOK_PARMS = (
     ('viewport_lighting', 'lighting'), ('cull', 'cull'),
-    ('transparency', 'transparency'),
+    ('transparency', 'transparency'), ('dof_method', 'dof_method'),
 )
 NODE_LOOK_TOGGLES = (
     ('ambient_occlusion', 'ao'), ('shadows', 'shadows'),
@@ -149,8 +153,8 @@ NODE_LOOK_INTS = (
 
 def node_look_settings(node) -> dict:
     """The ``Look`` keywords of a th::playblast node's (LOP or SOP)
-    TumbleView Lighting, Backface Culling, Transparency, Ambient
-    Occlusion, Light Bounces and Shadows parms (``NODE_LOOK_PARMS``,
+    TumbleView Lighting, Backface Culling, Transparency, DOF Method,
+    Ambient Occlusion, Light Bounces and Shadows parms (``NODE_LOOK_PARMS``,
     ``NODE_LOOK_TOGGLES``, ``NODE_LOOK_INTS``). A parm
     the node's HDA lacks (a scene from before it) keeps the ``Look``'s
     default."""

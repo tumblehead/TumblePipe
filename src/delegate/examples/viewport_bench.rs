@@ -250,6 +250,8 @@ fn main() {
             key: i as u64 + 1,
             version: 1,
             points_close: std::ptr::null(),
+            points_between: std::ptr::null(),
+            point_key_count: 0,
             transform_keys: std::ptr::null(),
             transform_key_count: 0,
             transparency: 0.0,

@@ -484,10 +484,15 @@ fn blur_bounce_down(@builtin(global_invocation_id) id: vec3<u32>) {
 // cascade reaches RC_RADII: a probe every 2, 4, 8
 // pixels looking in 4, 16, 64 directions over the hemisphere about its
 // normal, its occlusion the mean over them of 1 - t / radius at the first
-// hit t. A ray steps out from the probe, farther apart the farther out;
-// where a step lands behind the depth, on nothing drawn or off the screen,
-// the gap since the last step in front is halved RC_REFINE times towards
-// what it crossed (`rc_refine`), and that is the hit if it occludes. The
+// hit t. A ray steps out from the probe, farther apart the farther out.
+// Where a step first lands behind the depth, the gap since the last step
+// not behind is halved RC_REFINE times towards where it went behind
+// (`rc_refine_in`), and that is the hit if it occludes: through the
+// surface, or behind an outline from in front of what lies past it (a
+// solid's hidden side), but from over nothing only through the surface
+// (`rc_pierces`); further steps behind are no new hit. Where a step from
+// in front lands on nothing drawn or off the screen, the gap is halved
+// towards what it crossed (`rc_refine`). The
 // probes sit in `across` (free until the blur), cascade
 // after cascade; `occlude_cascades` merges each cascade's four nearest
 // probes into the pixel, weighted by how well their depth and normal agree.
@@ -521,13 +526,25 @@ fn blur_bounce_down(@builtin(global_invocation_id) id: vec3<u32>) {
 // what the last one did, and never takes light away.
 //
 // Measured against Karma 22's one diffuse bounce (diffuse limit 1, its
-// glossy reflections taken out) on a Cornell box framed whole at 512 px:
-// the whole frame 0.034 to Karma's 0.0375, the back wall and the short
-// box's front within 3%, the ceiling 77% (it takes much of its light from
-// the tall box's top, which the camera does not see; lowered into view,
-// 113%).
-// The bounce had been a third of Karma's on the ceiling: a step past a
-// surface by the screen's edge or the box's outline landing off the
+// glossy reflections taken out with reflect limit 0) on a Cornell box
+// framed whole at 1K, the bounce alone (Karma's diffuse limit 1 less 0,
+// TumbleView's 1 bounce less its picture with the occlusion off): the
+// whole frame 1.00 of Karma's, the ceiling 1.03; the tall box lowered into
+// view (its top no longer hidden) 1.10 and 1.09; the room without the
+// boxes 0.99 and 1.01. Two plates facing each other take the closed form
+// within 7%.
+// The ceiling had been 0.86 of Karma's (and Karma's own reflections of the
+// floor, 15% of its ceiling, had made it look 0.64): every step behind
+// the depth counted as a hit, so a ray that went behind a box's outline
+// took the colour of the face in front, the box's dim front for its bright
+// hidden top, its bright top for its dark hidden back (the back wall above
+// a box twice Karma's), and a ray past a plate's edge took the plate's
+// light (1.3 to 1.8 times the closed form). A hidden side is now lit where
+// the ray went behind the outline (`sent_hidden`, unshadowed), facing the
+// ray across the face it saw; and the lift off the probe's surface, 2% of
+// the reach (0.12 of a 6 unit room), is a pixel and a half at most.
+// Before that the bounce had been a third of Karma's on the ceiling: a step
+// past a surface by the screen's edge or the box's outline landing off the
 // screen or on nothing drawn counted as open sky, the reach was held to
 // 0.7 of the screen, and the occlusion took half the light off the
 // lamp-lit walls on top of their shadows. What lies off screen, or past
@@ -544,6 +561,9 @@ const RC_RADII = array<f32, 3>(0.15, 0.6, 6.0);
 const RC_MAX_SCREEN: f32 = 1.5;
 // How often a ray's last step is halved towards what it crossed.
 const RC_REFINE: u32 = 5u;
+// How far behind a surface's plane, as a share of its distance, a ray
+// that came over nothing drawn may land and still have gone through it.
+const RC_PIERCE: f32 = 0.005;
 
 fn rc_radius(c: u32) -> f32 {
     return RC_RADII[c];
@@ -658,6 +678,35 @@ fn rc_refine(p: vec3<f32>, dir: vec3<f32>, lo_in: f32, hi_in: f32, px: vec2<u32>
     return hi;
 }
 
+// A ray went from in front of the depth or over nothing drawn at `lo` to
+// behind it at `hi`: the gap halved RC_REFINE times towards where it went
+// behind (x the last step not behind, y the first behind).
+fn rc_refine_in(p: vec3<f32>, dir: vec3<f32>, lo_in: f32, hi_in: f32, px: vec2<u32>) -> vec2<f32> {
+    var lo = lo_in;
+    var hi = hi_in;
+    for (var b = 0u; b < RC_REFINE; b = b + 1u) {
+        let mid = 0.5 * (lo + hi);
+        if (rc_land(p + dir * mid, px).state == 4u) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return vec2<f32>(lo, hi);
+}
+
+// Whether a ray that went behind the surface at `l` (at `q`, `gap` along
+// the ray since it was not) went through it: `q` lies within that gap of
+// the surface's plane (and a hair, for the depth's quantising). Behind an
+// outline it lies as far behind as the surface's edge is from what is
+// behind it.
+fn rc_pierces(l: Land, q: vec3<f32>, dir: vec3<f32>, gap: f32) -> bool {
+    let s = unproject(f32(l.at.x) + 0.5 + layer.offset.x, f32(l.at.y) + 0.5 + layer.offset.y, l.d);
+    let m = oct_decode(textureLoad(normal_tex, texel(l.at), i32(layer.index.x), 0).xy);
+    let below = dot(s - q, m);
+    return below <= abs(dot(dir, m)) * gap + RC_PIERCE * l.d;
+}
+
 // Whether the surface a ray landed behind occludes the probe at `p0`
 // facing `n`: within `thickness` of it, and only from above the probe's
 // tangent plane (AO_BIAS, as `occlude`'s taps): a convex surface's own
@@ -713,7 +762,11 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     t1 = normalize(t1);
     let t2 = cross(n, t1);
-    let p = p0 + n * (radius * 0.02);
+    // Lifted off the surface by a pixel and a half (at most 2% of the
+    // reach): 2% of the last cascade's reach is 0.12 of a 6 unit room,
+    // which brought a ceiling that much nearer what it faces.
+    let lift = min(radius * 0.02, 1.5 / ppu);
+    let p = p0 + n * lift;
     // Turned per probe by blue noise and per sample by the layer's share.
     let turn = rc_noise(px) + f32(layer.index.x) / f32(max(g.size.z, 1u));
     let jitter = rc_noise(px + vec2<u32>(17u, 31u));
@@ -730,45 +783,68 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
         let a = 6.2831855 * fract(f32(k) * 0.618034 + turn);
         let r = sqrt(u1);
         let wdir = t1 * (r * cos(a)) + t2 * (r * sin(a)) + n * sqrt(max(1.0 - u1, 0.0));
-        // The last step in front of the depth (or the probe itself), and
-        // whether the last step landed on something drawn.
+        // The last step and where it landed: in front of the depth (or on
+        // the probe itself), over nothing drawn, or behind the depth.
         var last = 0.0;
-        var was_drawn = true;
+        var was = 1u;
         for (var i = 0u; i < steps; i = i + 1u) {
             let f = (f32(i) + jitter) / f32(steps);
-            let t = radius * f * f + radius * 0.02;
+            let t = radius * f * f + lift;
             let l = rc_land(p + wdir * t, px);
             if (l.state == 1u || l.state == 3u) {
                 last = t;
-                was_drawn = true;
+                was = l.state;
                 continue;
             }
-            // Over nothing drawn since the last step: open sky so far.
-            if (l.state == 2u && !was_drawn) {
-                last = t;
-                continue;
-            }
-            // Behind the depth, onto nothing or off the screen since the
-            // last step: what it crossed, if anything, lies between the two.
-            // The far steps are a sixth of the reach apart and more, and
-            // the step past a surface near the screen's edge or its
-            // outline landed off it or on nothing drawn, which counted as
-            // open sky: a Cornell box's ceiling took a third of the light
-            // the floor and walls send it.
             var hit_t = -1.0;
             var hit = l;
-            let tr = rc_refine(p, wdir, last, t, px);
-            let lr = rc_land(p + wdir * tr, px);
-            if (rc_occludes(lr, p0, n, thickness)) {
-                hit_t = tr;
-                hit = lr;
-            } else if (rc_occludes(l, p0, n, thickness)) {
-                hit_t = t;
+            var hidden = false;
+            if (l.state == 4u) {
+                // Behind the depth: a hit only on the way in. Staying behind
+                // is no new hit: every step behind counted, so a ray past a
+                // plate's edge, under it, took its light (two plates, the
+                // far end of one took 1.8 times what the closed form gives).
+                if (was != 4u) {
+                    // Where it went behind, through what was in front or
+                    // over nothing.
+                    let lohi = rc_refine_in(p, wdir, last, t, px);
+                    let lr = rc_land(p + wdir * lohi.y, px);
+                    // From in front: through the surface, or behind an
+                    // outline onto a solid's hidden side (the thickness
+                    // keeps it). From over nothing only through the
+                    // surface: within the last refined gap of its plane.
+                    // Behind an outline against nothing, the ray passed
+                    // beyond a surface's edge.
+                    let through = rc_pierces(lr, p + wdir * lohi.y, wdir, lohi.y - lohi.x);
+                    if (rc_occludes(lr, p0, n, thickness) && (was != 2u || through)) {
+                        hit_t = lohi.y;
+                        hit = lr;
+                        hidden = !through;
+                    }
+                }
+            } else if (was != 2u && was != 4u) {
+                // Onto nothing or off the screen from in front: what it
+                // crossed, if anything, lies between the two. The far steps
+                // are a sixth of the reach apart and more, and the step past
+                // a surface near the screen's edge or its outline landed off
+                // it or on nothing drawn, which counted as open sky: a
+                // Cornell box's ceiling took a third of the light the floor
+                // and walls send it.
+                let tr = rc_refine(p, wdir, last, t, px);
+                let lr = rc_land(p + wdir * tr, px);
+                if (rc_occludes(lr, p0, n, thickness)) {
+                    hit_t = tr;
+                    hit = lr;
+                }
             }
             if (hit_t >= 0.0) {
                 occluded = occluded + 1.0 - hit_t / radius;
                 if (gi) {
-                    gathered = gathered + color[hit.at.y * w + hit.at.x].xyz;
+                    if (hidden) {
+                        gathered = gathered + sent_hidden(hit.at, p + wdir * hit_t, wdir);
+                    } else {
+                        gathered = gathered + color[hit.at.y * w + hit.at.x].xyz;
+                    }
                 }
                 break;
             }
@@ -776,7 +852,7 @@ fn probes(@builtin(global_invocation_id) id: vec3<u32>) {
                 break; // off screen: open sky
             }
             last = t;
-            was_drawn = l.state != 2u;
+            was = l.state;
         }
     }
     across[out] = occluded / f32(dirs);
@@ -1402,8 +1478,11 @@ fn turned(o: vec2<f32>, radius: f32, rot: vec2<f32>) -> vec2<f32> {
 }
 
 // shadow::Lookup::sample: view `vi`'s filtered visibility at `p`; `pcss` the
-// light's softness when the filter is sized from it, else negative.
-fn shadow_sample(vi: u32, p: vec3<f32>, n: vec3<f32>, slope: f32, bias_texels: f32, pcss: f32, local: bool, rot: vec2<f32>) -> f32 {
+// light's softness when the filter is sized from it, else negative; `ninth`
+// a point of a light casting from shadow::RECT_POINTS or HERO_POINTS, filtered with the
+// first shadow::NINTH_TAPS taps (two fixed loops: a loop to a variable
+// count cost more than the taps it saved).
+fn shadow_sample(vi: u32, p: vec3<f32>, n: vec3<f32>, slope: f32, bias_texels: f32, pcss: f32, local: bool, rot: vec2<f32>, ninth: bool) -> f32 {
     let v = sh.views[vi];
     let at = view_clip(v, p);
     if (at.w <= 0.0) {
@@ -1456,10 +1535,12 @@ fn shadow_sample(vi: u32, p: vec3<f32>, n: vec3<f32>, slope: f32, bias_texels: f
     k.bias = (bias_texels + min(tangent, 1.0)) * texel;
 
     var radius = sh.k0.z;
-    // shadow::local_widest: a local light's penumbra is the light's, not
-    // the map's.
+    // shadow::Tuning: a local light's penumbra is the light's, not the
+    // map's.
+    var least = sh.k1.x;
     var widest = sh.k1.y;
     if (local) {
+        least = sh.k1.w;
         widest = sh.k1.z;
     }
     if (pcss >= 0.0) {
@@ -1484,20 +1565,39 @@ fn shadow_sample(vi: u32, p: vec3<f32>, n: vec3<f32>, slope: f32, bias_texels: f
             }
         }
         if (count < 0.5) {
-            radius = sh.k1.x;
+            // A local light's map with no blocker in reach: lit.
+            if (local) {
+                return 1.0;
+            }
+            radius = least;
         } else {
             let blocker = sum / count;
             var width = (k.r - blocker) * pcss;
             if (local) {
                 width = width / max(blocker, 1e-6);
             }
-            radius = clamp(width / (2.0 * texel), sh.k1.x, widest);
+            radius = clamp(width / (2.0 * texel), least, widest);
         }
     }
     let t0 = shadow_tap(k, 0.0, 0.0);
     var lit = 0.0;
     if (t0.x >= t0.y) {
         lit = 1.0;
+    }
+    if (ninth) {
+        for (var i = 0u; i < 16u; i = i + 1u) {
+            let pair = sh.poisson[i / 2u];
+            var o = pair.xy;
+            if (i % 2u == 1u) {
+                o = pair.zw;
+            }
+            let d = turned(o, radius, rot);
+            let t = shadow_tap(k, d.x, d.y);
+            if (t.x >= t.y) {
+                lit = lit + 1.0;
+            }
+        }
+        return lit * (1.0 / 17.0);
     }
     for (var i = 0u; i < 24u; i = i + 1u) {
         let pair = sh.poisson[i / 2u];
@@ -1536,13 +1636,13 @@ fn visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, rot: vec2<f32>) 
         if (c == 0u) {
             pcss = info.z;
         }
-        var vis = shadow_sample(first + c, p, n, slope, sh.bias[c], pcss, false, rot);
+        var vis = shadow_sample(first + c, p, n, slope, sh.bias[c], pcss, false, rot, false);
         if (c + 1u < cascades) {
             let start = b[c + 1u] - sh.k0.w * (b[c + 1u] - b[c]);
             if (depth > start) {
                 let t = smoothstep(start, b[c + 1u], depth);
                 if (t >= 0.001) {
-                    let next = shadow_sample(first + c + 1u, p, n, slope, sh.bias[c + 1u], -1.0, false, rot);
+                    let next = shadow_sample(first + c + 1u, p, n, slope, sh.bias[c + 1u], -1.0, false, rot, false);
                     vis = vis + (next - vis) * t;
                 }
             }
@@ -1557,12 +1657,14 @@ fn visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, rot: vec2<f32>) 
             stride = 6u;
         }
         if (points <= 1u) {
-            return shadow_sample(shadow_face(first, stride, p), p, n, slope, sh.bias[0], info.z, true, rot);
+            return shadow_sample(shadow_face(first, stride, p), p, n, slope, sh.bias[0], info.z, true, rot, false);
         }
         // shadow::Lookup::visibility: each point's visibility, weighted by
         // the light it gives.
         var sum = 0.0;
         var total = 0.0;
+        // shadow::AREA_POINTS
+        let ninth = points > 4u;
         for (var j = 0u; j < points; j = j + 1u) {
             let vi = shadow_face(first + j * stride, stride, p);
             let v = sh.views[vi];
@@ -1582,7 +1684,7 @@ fn visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, rot: vec2<f32>) 
                 continue;
             }
             let sj = 1.0 / clamp(dot(n, lj), sh.k0.y, 1.0);
-            sum = sum + w * shadow_sample(vi, p, n, sj, sh.bias[0], info.z, true, rot);
+            sum = sum + w * shadow_sample(vi, p, n, sj, sh.bias[0], info.z, true, rot, ninth);
             total = total + w;
         }
         if (total > 0.0) {
@@ -1775,7 +1877,8 @@ fn radiance_bounced(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = id.y * g.size.x + id.x;
-    color[at] = vec4<f32>(sent_on(id, true), 0.0);
+    // w 1: a later bounce's (`sent_hidden` adds the bounce taken too).
+    color[at] = vec4<f32>(sent_on(id, true), 1.0);
 }
 
 // The colour a surface takes its bounce by (`accumulate`'s, a later
@@ -1818,6 +1921,66 @@ fn sent_on(id: vec3<u32>, bounced: bool) -> vec3<f32> {
         sent = sent + bounce_colour(a.xyz, nd.z, n, v) * bounce[at].xyz;
     }
     return sent;
+}
+
+// The light a hidden side of what pixel `at` shows sends on to a ray along
+// `dir` that went behind its outline at `q`: `sent_on`'s, in the pixel's
+// colours, lit at `q` facing back along the ray across the face the pixel
+// shows (the ray's direction less its part along that face's normal: a
+// box's top met past the front's outline, its back past the top's). The
+// face in front's own light, as before, put a box's bright top on its
+// dark back and its dim front on its bright top. Unshadowed: with the
+// shadow maps (PCSS) inside the march, the post pass took 42 ms, not 24
+// (1080p, 8 samples, the Cornell box); without them 25. Lit once a probe
+// (where and facing as its hidden rays were on average) it cost nothing,
+// but the mean facing lost an eighth of the ceiling's bounce.
+fn sent_hidden(at: vec2<u32>, q: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let l = i32(layer.index.x);
+    let a = textureLoad(albedo_tex, texel(at), l, 0);
+    let nd = textureLoad(normal_tex, texel(at), l, 0);
+    let seen = oct_decode(nd.xy);
+    var m = -dir - seen * dot(-dir, seen);
+    if (dot(m, m) < 1e-4) {
+        m = -dir;
+    }
+    m = normalize(m);
+    var base = a.xyz;
+    if (g.mode.z == 1u) {
+        base = g.clay.xyz;
+    }
+    let v = towards_eye(q);
+    var sent: vec3<f32>;
+    if (g.mode.z == 0u && unpack_material(nd.z).is) {
+        sent = diffuse_colour(base, nd.z, m, v) * unshadowed_light(m, q);
+    } else {
+        sent = base * unshadowed_light(m, q);
+    }
+    // A later bounce: plus the bounce the face in front took (`sent_on`'s),
+    // the nearest the depth holds to the side's own. Without it more
+    // bounces brought nothing round an outline: a grey ball's more bounces
+    // gave the floor 0.014 all told, under the 0.05 the metal test asks.
+    let i = at.y * g.size.x + at.x;
+    if (color[i].w > 0.5) {
+        sent = sent + bounce_colour(a.xyz, nd.z, m, v) * bounce[i].xyz;
+    }
+    return sent;
+}
+
+// `diffuse_light` without the lamps' shadows.
+fn unshadowed_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    var k = g.ground.xyz + (g.sky.xyz - g.ground.xyz) * (0.5 + 0.5 * n.y);
+    if (u32(domes[0].x) > 0u) {
+        k = k + dome_light(n);
+    }
+    let count = u32(g.sky.w);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let t = toward(i, p, n);
+        if (t.c <= 0.0) {
+            continue;
+        }
+        k = k + t.e * (t.c * g.lamps[i].extra.x);
+    }
+    return k;
 }
 
 // The cascades' bounce (xyz) and occlusion (w) for a later sample at `p`

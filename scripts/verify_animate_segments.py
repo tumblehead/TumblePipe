@@ -51,10 +51,15 @@ import hou
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import verify_animate_keyed_scene as keyed  # noqa: E402  (render_shape)
 
 FAILED = []
 FIRST, LAST = 1, 10
-SHAPE = 'Primitives'
+# The figure's render shape, read off it as installed in main()
+# (keyed.render_shape: Primitives up to figure 1.3, Base from 1.5).
+SHAPE = None
 CHARACTERS = ('hero', 'pal')
 OFFSETS = {0: 0.0, 1: 10.0, 2: 20.0}
 HERO_FRAMES = (3, 4, 5, 8)
@@ -414,6 +419,12 @@ def main():
     install()
     if example_type('figure') is None:
         print('SKIP  TumbleRig is not installed: no TumbleRig rig to stand in')
+        return
+    global SHAPE
+    SHAPE = keyed.render_shape('figure')
+    check(f'the figure has a render shape, one of {keyed.RENDER_SHAPES}', SHAPE is not None,
+          example_type('figure'))
+    if SHAPE is None:
         return
     hou.playbar.setFrameRange(FIRST, LAST)
     hou.playbar.setPlaybackRange(FIRST, LAST)

@@ -1,0 +1,4 @@
+#name TumbleView composite: a frame the core rendered into Houdini's memory (TP #133)
+#version BASE
+tumbleview/VK/th_composite.vert
+tumbleview/VK/th_composite.frag

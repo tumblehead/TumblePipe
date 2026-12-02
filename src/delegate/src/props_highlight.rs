@@ -335,6 +335,7 @@ fn sun() -> ThLight {
         ies_angle_scale: 0.0,
         ies_normalize: 0,
         dome: std::ptr::null(),
+        shadow_points: 0,
     }
 }
 
@@ -453,6 +454,7 @@ proptest! {
             transforms: &one,
             key: None,
             points_close: None,
+            points_between: &[],
             transform_keys: &[],
             opacity,
             cull: raster::Cull::Nothing,

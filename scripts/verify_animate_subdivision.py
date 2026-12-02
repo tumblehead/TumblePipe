@@ -94,9 +94,9 @@ def main():
     hou.setFrame(1)
     source = asset_stage(stage)
     animate = stage.createNode('th::animate::2.0', 'animate_subdiv')
-    rig_kind = next((k for k in keyed.RIGS if keyed.example_type(k)), None)
+    rig_kind = next((k for k in keyed.RIGS if keyed.render_shape(k)), None)
     if rig_kind is not None:
-        shape = keyed.RIGS[rig_kind]
+        shape = keyed.render_shape(rig_kind)
         obj = hou.node('/obj').createNode('geo', f'rig_{rig_kind}')
         pathed = obj.createNode('python', 'pathed')
         pathed.setInput(0, obj.createNode(keyed.example_type(rig_kind)))

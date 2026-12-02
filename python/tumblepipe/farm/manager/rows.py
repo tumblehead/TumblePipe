@@ -680,6 +680,10 @@ BOUNCES_TIP = (
     'limit. GPU only: a worker rendering TumbleView on the CPU (the default) '
     'draws no cascades, so this changes nothing there.'
 )
+
+#: How the DOF method row names a look's depth of field method
+#: (``specs.playblast.PLAYBLAST_DOF_METHODS``).
+DOF_METHOD_NAMES = {'kernel': 'bokeh kernel', 'accumulate': 'accumulation'}
 _HYTHON = {'publish', 'export', 'stage', 'collapse', 'build'}
 _PYTHON = {'notify', 'sync', 'slapcomp'}
 
@@ -730,6 +734,12 @@ def renderer_details(kind: str, context: dict | None) -> list[Detail]:
             if isinstance(look.get('shadows'), bool):
                 result.append(
                     Detail('Shadows', 'on' if look['shadows'] else 'off'))
+            if look.get('dof_method') and look.get('dof') is not False:
+                # How the depth of field is drawn (TP #135); a job from
+                # before it has none and shows none.
+                result.append(Detail(
+                    'DOF method',
+                    DOF_METHOD_NAMES.get(look['dof_method'], str(look['dof_method']))))
         else:
             result = [
                 Detail('Renderer', 'Karma preview (husk)'),

@@ -867,6 +867,7 @@ dependencies = [
 name = "th_delegate_core"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "pollster",
  "proptest",
  "wgpu",

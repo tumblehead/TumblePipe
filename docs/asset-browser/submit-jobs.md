@@ -498,13 +498,14 @@ worker could take from the same pools.
 | **Light bounces**: how many times the radiance cascades' light bounces, 1 to 8, as Karma's diffuse limit. GPU only (a worker with `TH_PLAYBLAST_GPU=1`); disabled while Occlusion is off. An entity without it bounces once | `playblast.bounces` | 1 |
 | **Shadows**: the scene's lights cast shadows (the camera lights cast none) | `playblast.shadows` | on |
 | **Blur**: Motion blur, Depth of field, blur samples | `playblast.motion_blur` / `playblast.dof` / `playblast.blur_samples` | off, on, 16 |
+| **DOF method**: `Bokeh kernel` (a post-process blur shaped like the lens aperture, one pass, matches the farm; it ignores the blur samples) / `Accumulation` (draws the frame again for points over the lens: exact, slower, noisy at few samples; it uses the blur samples). Enabled while Depth of field is not off; an entity without the property plays the bokeh kernel | `playblast.dof_method` (`kernel` / `accumulate`) | `kernel` |
 | **Light** | `playblast.light` | `dome` |
 | **Samples** | `playblast.samples` | 32 |
 | **Materials**: Scene materials / Clay | `playblast.materials` | Clay |
 | **Pool** | `farm.default_pool` | `general` |
 | **Priority** | `farm.priority` | 50 |
 
-Shading, Lighting, Culling, Transparency, Occlusion, Light bounces, Shadows and Blur apply to TumbleView, Light, Samples and
+Shading, Lighting, Culling, Transparency, Occlusion, Light bounces, Shadows, Blur and DOF method apply to TumbleView, Light, Samples and
 Materials to Karma, and only the chosen **Renderer**'s rows show. While
 Renderer is left `⟨per entity⟩` (the shots disagree), both sets show, each
 label naming its renderer (`Shading (viewport)`, `Materials (Karma)`), under
@@ -567,6 +568,12 @@ follow the camera when the shot has none); `clay` is the same lights on plain gr
 shutter) and depth of field (from its f-stop and focus distance; an f-stop
 of 0 stays sharp), averaged over the blur samples (2–64). Motion blur is off
 by default and depth of field on; off, the frames are exactly as without them. Karma ignores it.
+**DOF method** picks how that depth of field is drawn: the bokeh kernel
+(the default) blurs the finished frame once, by a kernel shaped like the
+lens aperture, and looks the same on the farm as in the session; accumulation
+draws the frame again for points over the lens and averages them, which is
+exact but slower and noisy at few blur samples. The kernel ignores the blur
+samples (motion blur still uses them).
 See [Compositing → Motion blur and depth of field](../compositing.md#motion-blur-and-depth-of-field).
 
 **Light** picks the Karma look: `dome` switches the scene's lights off and lights

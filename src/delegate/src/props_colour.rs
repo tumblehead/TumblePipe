@@ -50,6 +50,7 @@ fn sun(color: [f32; 3], intensity: f32, temperature: f32) -> ThLight {
         ies_angle_scale: 0.0,
         ies_normalize: 0,
         dome: std::ptr::null(),
+        shadow_points: 0,
     }
 }
 

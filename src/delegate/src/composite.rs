@@ -285,7 +285,8 @@ pub struct Samples {
     /// Linear surface colour (texture or display colour); w its highlight
     /// ([`Highlight::pack`]).
     pub albedo: Vec<[f32; 4]>,
-    /// Camera-space unit normal turned towards the camera, and in w the
+    /// Camera-space unit normal turned to the side of its surface the
+    /// camera sees ([`View::facing`]), and in w the
     /// distance in front of the camera along its axis.
     pub normal: Vec<[f32; 4]>,
     /// Normalised device depth in [0, 1], 1 = nothing drawn.
@@ -401,13 +402,36 @@ impl View {
         }
     }
 
-    /// A world normal and position as the render buffer keeps them: the
-    /// normal in camera space turned towards the camera, and the distance.
-    pub fn buffer_normal(&self, normal: Vec3, world: Vec3) -> [f32; 4] {
-        let mut n = math::normalize(normal);
-        if math::dot(n, self.eye_way(world)) < 0.0 {
-            n = math::scale(n, -1.0);
+    /// A unit world normal turned to the side of its triangle (`face`, its
+    /// plane's normal either way round) that the camera sees, not towards
+    /// the camera itself: a smoothed normal on a face seen at a grazing
+    /// angle leans away from the camera, and turned round it pointed into
+    /// the solid (a box's top seen a degree above it sent the probe gather
+    /// into the box, where it took a lamp behind the box as the light of
+    /// its hidden sides). A degenerate `face`: the camera's side.
+    pub fn facing(&self, normal: Vec3, face: Vec3, world: Vec3) -> Vec3 {
+        let to_eye = self.eye_way(world);
+        let along = math::dot(face, to_eye);
+        let face = if math::dot(face, face) <= 0.0 || along.is_nan() {
+            to_eye
+        } else if along < 0.0 {
+            math::scale(face, -1.0)
+        } else {
+            face
+        };
+        let n = math::normalize(normal);
+        if math::dot(n, face) < 0.0 {
+            math::scale(n, -1.0)
+        } else {
+            n
         }
+    }
+
+    /// A world normal and position as the render buffer keeps them: the
+    /// normal in camera space turned to the side of its triangle (`face`)
+    /// the camera sees ([`View::facing`]), and the distance.
+    pub fn buffer_normal(&self, normal: Vec3, face: Vec3, world: Vec3) -> [f32; 4] {
+        let n = self.facing(normal, face, world);
         let [r, u, b] = self.axes;
         let v = math::normalize([math::dot(n, r), math::dot(n, u), math::dot(n, b)]);
         [v[0], v[1], v[2], math::dot(math::sub(self.eye, world), b)]
@@ -493,7 +517,7 @@ fn pixels_per_unit(proj: &Mat4, height: usize, distance: f32) -> f32 {
 /// threads a few at a time as each thread frees up: a thread the OS sets
 /// aside, or a band of costly rows beside a band of empty sky, then holds no
 /// one else up.
-fn par_rows<T: Send>(out: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub(crate) fn par_rows<T: Send>(out: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     if width == 0 || out.is_empty() {
         return;
     }
@@ -1040,6 +1064,39 @@ mod tests {
     }
 
     proptest! {
+        /// A normal is turned to the side of its triangle the camera sees,
+        /// never to the camera itself: one on that side stays as it is even
+        /// where it leans away from the camera (a smoothed normal on a face
+        /// seen at a grazing angle), one on the other is turned round (the
+        /// back of a sheet), whichever way the triangle is wound and the
+        /// camera sees, and a degenerate triangle falls back to the
+        /// camera's side.
+        #[test]
+        fn a_normal_turns_to_the_side_of_its_face_the_camera_sees(
+            eye in [-5.0f32..5.0, -5.0f32..5.0, -5.0f32..5.0],
+            world in [-5.0f32..5.0, -5.0f32..5.0, -5.0f32..5.0],
+            face in [-1.0f32..1.0, -1.0f32..1.0, -1.0f32..1.0],
+            normal in [-1.0f32..1.0, -1.0f32..1.0, -1.0f32..1.0],
+            ortho: bool,
+        ) {
+            let view = View { eye, axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], ortho };
+            let to_eye = view.eye_way(world);
+            let unit = math::normalize(normal);
+            prop_assume!(math::dot(unit, unit) > 0.5 && math::dot(to_eye, to_eye) > 1e-4);
+            // The face the camera sees, turned towards it.
+            let seen = if math::dot(face, to_eye) < 0.0 { math::scale(face, -1.0) } else { face };
+            prop_assume!(math::dot(face, face) > 1e-4 && math::dot(math::normalize(seen), math::normalize(to_eye)) > 1e-3);
+            prop_assume!(math::dot(unit, math::normalize(seen)).abs() > 1e-3);
+            let turned = view.facing(normal, face, world);
+            let want = if math::dot(unit, seen) > 0.0 { unit } else { math::scale(unit, -1.0) };
+            prop_assert!((0..3).all(|c| (turned[c] - want[c]).abs() < 1e-6), "{:?} turned to {:?}, want {:?}", normal, turned, want);
+            // Wound the other way round, the same.
+            prop_assert_eq!(view.facing(normal, math::scale(face, -1.0), world), turned);
+            // No triangle: the camera's side.
+            let lone = view.facing(normal, [0.0; 3], world);
+            prop_assert!(math::dot(lone, to_eye) >= 0.0, "{:?} with no face turned to {:?}, away from the camera", normal, lone);
+        }
+
         /// Ambient occlusion rebuilds each sample's camera-space position
         /// from its distance: projecting it again lands on the sample's
         /// place on screen, for any lens, off-centre or orthographic.

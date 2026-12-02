@@ -19,7 +19,7 @@ struct Globals {
     // xy: this pass's shift of the picture, in clip units per unit w, so
     // that its sample of every pixel lands on the pixel centre. z: a blurred
     // layer's moment of the shutter (0 opening, 1 closing), which moving
-    // points (vs_moving) are drawn at.
+    // points (vs_moving, vs_keyed) are drawn at.
     jitter: vec4<f32>,
     // What fs_glass lights a see-through surface with, as post.wgsl's light
     // does an opaque one (lights::Lighting, gpu.rs Lights): the sky ambient
@@ -75,6 +75,9 @@ struct MeshParams {
     mode: vec4<i32>,
     // Layer of UDIM tile 1001 + i at [i / 4][i % 4], -1 for none.
     layers: array<vec4<i32>, 25>,
+    // x: its point keys over the shutter (blur::PointKeys::count), when
+    // more than two (vs_keyed).
+    keys: vec4<u32>,
 };
 @group(1) @binding(0) var<uniform> m: MeshParams;
 @group(1) @binding(1) var tex: texture_2d_array<f32>;
@@ -109,6 +112,13 @@ struct VsOut {
     // The draw's instance: in the first layer, where fs_ids reads it, the
     // instance's index among the mesh's transforms.
     @location(4) @interpolate(flat) instance: u32,
+    // The clip w: a perspective camera's distance in front of it, from the
+    // object-to-clip rows composed camera-relative in f64 (fs).
+    @location(5) w: f32,
+    // Its clip x, y and z before the pass's shift and wgpu's depth range:
+    // affine in the world, so its screen derivatives give the triangle's
+    // plane (`facing_normal`), from the camera-relative rows as `w` is.
+    @location(6) hclip: vec3<f32>,
 };
 
 @vertex
@@ -124,9 +134,33 @@ fn vs_moving(v: VsIn, @location(15) closing: vec3<f32>, @builtin(instance_index)
     return vertex(v, v.pos + (closing - v.pos) * s, instance);
 }
 
+// A moving mesh's corner whose points have keys between the shutter's
+// opening (pos) and closing, m.keys.x in all, evenly spread (k1, k2, k3 the
+// later ones, the last repeated): straight along the key segment the
+// layer's moment falls in, and on a key (to a millionth of a segment) that
+// key, as blur::PointKeys::at moves it.
+@vertex
+fn vs_keyed(v: VsIn, @location(15) k1: vec3<f32>, @location(16) k2: vec3<f32>, @location(17) k3: vec3<f32>,
+            @builtin(instance_index) instance: u32) -> VsOut {
+    let n = clamp(m.keys.x, 2u, 4u);
+    let along = clamp(g.jitter.z, 0.0, 1.0) * f32(n - 1u);
+    let nearest = round(along);
+    var keys = array<vec3<f32>, 4>(v.pos, k1, k2, k3);
+    var pos: vec3<f32>;
+    if (abs(along - nearest) <= 1e-6) {
+        pos = keys[u32(nearest)];
+    } else {
+        let k = min(u32(floor(along)), n - 2u);
+        let t = along - f32(k);
+        pos = keys[k] + (keys[k + 1u] - keys[k]) * t;
+    }
+    return vertex(v, pos, instance);
+}
+
 fn vertex(v: VsIn, pos: vec3<f32>, instance: u32) -> VsOut {
     let w = pos.x * v.m0 + pos.y * v.m1 + pos.z * v.m2 + v.m3;
     var c = pos.x * v.c0 + pos.y * v.c1 + pos.z * v.c2 + v.c3;
+    let hclip = c.xyz;
     c = vec4<f32>(c.x + g.jitter.x * c.w, c.y + g.jitter.y * c.w, c.z, c.w);
     // GL clip z in [-w, w] to wgpu's [0, w]: the same depth the CPU path
     // stores (z / w * 0.5 + 0.5), and the same near plane.
@@ -138,6 +172,8 @@ fn vertex(v: VsIn, pos: vec3<f32>, instance: u32) -> VsOut {
     out.color = v.color;
     out.uv = v.uv;
     out.instance = instance;
+    out.w = c.w;
+    out.hclip = hclip;
     return out;
 }
 
@@ -196,18 +232,49 @@ fn to_eye_of(world: vec3<f32>) -> vec3<f32> {
     return g.eye.xyz - world;
 }
 
-// composite::View::buffer_normal: the normal in camera space turned towards
-// the camera, and the distance in front of it.
-@fragment
-fn fs(in: VsOut) -> Buffer {
+// composite::View::facing: the world normal turned to the side of its
+// triangle the camera sees, not towards the camera itself. A smoothed
+// normal on a face seen at a grazing angle leans away from the camera, and
+// turned round it pointed into the solid: a box's top seen a degree above
+// it, its normal leaning to the back corners, sent the probes marching into
+// the box, where they took a lamp behind it, unshadowed, as the light of
+// its hidden sides. The triangle's normal from the screen derivatives of
+// its clip position (into the world through world_to_clip's rows, as a
+// normal goes), which a quad takes on the triangle's plane however little
+// of it shows; where that fails, the camera's side as before.
+fn facing_normal(in: VsOut) -> vec3<f32> {
+    let to_eye = to_eye_of(in.world);
+    let k = cross(dpdx(in.hclip), dpdy(in.hclip));
+    var face = vec3<f32>(dot(g.clip0.xyz, k), dot(g.clip1.xyz, k), dot(g.clip2.xyz, k));
+    if (!(dot(face, face) > 0.0)) {
+        face = to_eye;
+    } else if (dot(face, to_eye) < 0.0) {
+        face = -face;
+    }
     var n = safe_normalize(in.normal);
-    if (dot(n, to_eye_of(in.world)) < 0.0) {
+    if (dot(n, face) < 0.0) {
         n = -n;
     }
-    let v = safe_normalize(vec3<f32>(dot(n, g.right.xyz), dot(n, g.up.xyz), dot(n, g.back.xyz)));
+    return n;
+}
+
+// composite::View::buffer_normal: the normal in camera space turned to the
+// side the camera sees, and the distance in front of it.
+@fragment
+fn fs(in: VsOut) -> Buffer {
+    let n = facing_normal(in);
+    let v =safe_normalize(vec3<f32>(dot(n, g.right.xyz), dot(n, g.up.xyz), dot(n, g.back.xyz)));
     var out: Buffer;
     out.albedo = vec4<f32>(albedo(in), in.clip.z);
-    out.normal = vec4<f32>(oct_encode(v), f32(m.mode.w), dot(g.eye.xyz - in.world, g.back.xyz));
+    // The distance from the clip w, as raster.rs takes it (1 / sum), not
+    // from the f32 world position, which far from the origin is millimetres
+    // off (1 cm at 6.8 m, 45 km out); the post pass unprojects it. An
+    // orthographic camera's clip w is 1: its distance stays the old way.
+    var d = in.w;
+    if (g.eye.w == 0.0) {
+        d = dot(g.eye.xyz - in.world, g.back.xyz);
+    }
+    out.normal = vec4<f32>(oct_encode(v), f32(m.mode.w), d);
     return out;
 }
 
@@ -740,11 +807,8 @@ struct Glass {
 @fragment
 fn fs_glass(in: VsOut) -> Glass {
     let to_eye = to_eye_of(in.world);
-    var n = safe_normalize(in.normal);
-    if (dot(n, to_eye) < 0.0) {
-        n = -n;
-    }
-    let nc = safe_normalize(vec3<f32>(dot(n, g.right.xyz), dot(n, g.up.xyz), dot(n, g.back.xyz)));
+    let n = facing_normal(in);
+    let nc =safe_normalize(vec3<f32>(dot(n, g.right.xyz), dot(n, g.up.xyz), dot(n, g.back.xyz)));
     let v = safe_normalize(vec3<f32>(dot(to_eye, g.right.xyz), dot(to_eye, g.up.xyz), dot(to_eye, g.back.xyz)));
     // composite::View::camera_point: where the lamps light it from.
     let rel = in.world - g.eye.xyz;

@@ -175,6 +175,54 @@ set_target_properties(hdThPlayblast PROPERTIES
     OUTPUT_NAME "hdThPlayblast"
 )
 
+# -----------------------------------------------------------------------------
+# thTumbleViewHook (TP #133): the same Rust core as a DM render hook that
+# replaces the beauty pass of Houdini's native viewport, OBJ/SOP and LOP
+# (cpp/scene_hook.cpp), drawing into Houdini's own Vulkan memory. Loaded from
+# HOUDINI_DSO_PATH and off until TH_TUMBLEVIEW_VIEWPORT is set. The option
+# stays OFF for a plain configure: .ci/build_delegate.py turns it on where
+# the archive ships the hook (Windows, whose Win32 memory handles the
+# zero-copy path needs; elsewhere every frame would be read back).
+# -----------------------------------------------------------------------------
+
+option(TH_BUILD_SCENE_HOOK "Build the thTumbleViewHook viewport render hook (TP #133)" OFF)
+if(TH_BUILD_SCENE_HOOK)
+    add_library(thTumbleViewHook MODULE cpp/scene_hook.cpp)
+    target_link_libraries(thTumbleViewHook PRIVATE Houdini th_delegate_core)
+    if(WIN32)
+        target_link_libraries(thTumbleViewHook PRIVATE ws2_32 userenv ntdll bcrypt advapi32
+            opengl32 d3dcompiler user32 gdi32 ole32)
+    elseif(APPLE)
+        target_link_libraries(thTumbleViewHook PRIVATE "-framework CoreFoundation")
+    else()
+        target_link_libraries(thTumbleViewHook PRIVATE pthread dl)
+    endif()
+    # The LOP viewer's meshes come from the display LOP's USD stage: the pxr
+    # import libs on Windows (as hdThPlayblast's), lookup at load elsewhere.
+    if(APPLE)
+        target_link_options(thTumbleViewHook PRIVATE -undefined dynamic_lookup)
+    elseif(WIN32)
+        foreach(_usdlib arch tf gf vt sdf usd usdGeom python)
+            find_library(HFS_PXR_HOOK_${_usdlib}
+                NAMES libpxr_${_usdlib} pxr_${_usdlib}
+                HINTS "${HFS}/custom/houdini/dsolib"
+                NO_DEFAULT_PATH)
+            if(NOT HFS_PXR_HOOK_${_usdlib})
+                message(FATAL_ERROR "Could not find libpxr_${_usdlib} under ${HFS}/custom/houdini/dsolib.")
+            endif()
+            target_link_libraries(thTumbleViewHook PRIVATE "${HFS_PXR_HOOK_${_usdlib}}")
+        endforeach()
+        find_library(HFS_PYTHON_HOOK NAMES python313 HINTS "${HFS}/python313/libs" NO_DEFAULT_PATH)
+        if(HFS_PYTHON_HOOK)
+            target_link_libraries(thTumbleViewHook PRIVATE "${HFS_PYTHON_HOOK}")
+        endif()
+    endif()
+    set_target_properties(thTumbleViewHook PROPERTIES PREFIX "" OUTPUT_NAME "thTumbleViewHook")
+    install(TARGETS thTumbleViewHook
+        LIBRARY DESTINATION thTumbleViewHook/dso
+        RUNTIME DESTINATION thTumbleViewHook/dso)
+endif()
+
 if(NOT WIN32)
     if(APPLE)
         set(_tt_rpath "@loader_path")

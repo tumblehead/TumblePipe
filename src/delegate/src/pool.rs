@@ -134,9 +134,13 @@ pub(crate) fn each_thread(f: &(dyn Fn() + Sync)) {
 
 /// Fill `out` in blocks of `block` values on every thread: `f(first, values)`
 /// gets each block once, with the index of its first value. A short `out`
-/// (one block) is filled on this thread alone.
+/// (one block) is filled on this thread alone; an empty one has no blocks,
+/// so `f` is never called (a mesh with no triangles has nothing to fill).
 pub(crate) fn fill_blocks<T: Send>(out: &mut [T], block: usize, f: &(dyn Fn(usize, &mut [T]) + Sync)) {
     let block = block.max(1);
+    if out.is_empty() {
+        return;
+    }
     if out.len() <= block {
         f(0, out);
         return;
@@ -162,6 +166,25 @@ mod tests {
                 ran.fetch_add(1, Ordering::SeqCst);
             });
             assert_eq!(ran.load(Ordering::SeqCst), lock(&pool().state).workers + 1);
+        }
+    }
+
+    #[test]
+    fn an_empty_fill_calls_nothing_and_every_block_comes_once() {
+        let calls = AtomicUsize::new(0);
+        fill_blocks::<u32>(&mut [], 4, &|_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "an empty fill has no blocks");
+        for (len, block) in [(1, 4), (4, 4), (5, 4), (1000, 7), (3, 0)] {
+            let mut out = vec![0usize; len];
+            fill_blocks(&mut out, block, &|first, values| {
+                assert!(!values.is_empty(), "a block is never empty");
+                for (k, v) in values.iter_mut().enumerate() {
+                    *v += first + k + 1;
+                }
+            });
+            assert!(out.iter().enumerate().all(|(i, v)| *v == i + 1), "each value filled once: {len} by {block}");
         }
     }
 

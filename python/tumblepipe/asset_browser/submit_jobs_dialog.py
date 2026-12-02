@@ -109,6 +109,7 @@ from tumblepipe.util import value_ladder_qt
 from tumblepipe.farm.specs.playblast import (
     BOUNCES_RANGE,
     PLAYBLAST_CULLS,
+    PLAYBLAST_DOF_METHODS,
     PLAYBLAST_LIGHTINGS,
     PLAYBLAST_RENDERERS,
     PLAYBLAST_SHADINGS,
@@ -514,6 +515,9 @@ _ARROW_WIDTH = 20
 # What the Renderer combo shows for each playblast renderer; looks and jobs
 # keep the name (``viewport``, ``karma``).
 RENDERER_LABELS = {'viewport': 'TumbleView', 'karma': 'Karma'}
+# What the DOF method combo shows for each depth of field method
+# (``specs.playblast.PLAYBLAST_DOF_METHODS``); looks keep the name.
+DOF_METHOD_LABELS = {'kernel': 'Bokeh kernel', 'accumulate': 'Accumulation'}
 
 
 def _combo_index(box: QComboBox, value: str) -> int:
@@ -2385,13 +2389,31 @@ class _ContextPane(QWidget):
         self._pb_blur_samples = self._spin('pb_blur_samples', 2, 64)
         self._pb_blur_samples.setToolTip(
             "TumbleView only. Images averaged per frame for the blurs: more is "
-            "smoother and slower."
+            "smoother and slower. The bokeh kernel depth of field ignores "
+            "them; motion blur and accumulation use them."
         )
         blur_row = self._row(
             self._pb_motion_blur, self._pb_dof, self._pb_blur_samples,
             revert=('pb_motion_blur', 'pb_dof', 'pb_blur_samples'),
         )
         form.addRow("Blur:", blur_row)
+        self._pb_dof_method = self._combo(
+            'pb_dof_method', PLAYBLAST_DOF_METHODS, DOF_METHOD_LABELS)
+        self._pb_dof_method.setToolTip(
+            "TumbleView only, with Depth of field on. How the depth of field "
+            "is drawn.\n"
+            "Bokeh kernel: a post-process blur shaped like the lens aperture, "
+            "one pass, matches the farm. It ignores the blur samples.\n"
+            "Accumulation: draws the frame again for points over the lens "
+            "(exact, slower, noisy at few samples). It uses the blur samples."
+        )
+        dof_method_row = self._row(
+            self._pb_dof_method, revert=('pb_dof_method',))
+        form.addRow("DOF method:", dof_method_row)
+        # Only Depth of field on (or per entity, where it may be) reads it.
+        self._pb_dof.stateChanged.connect(
+            lambda *_a: self._enable_dof_method())
+        self._enable_dof_method()
         self._pb_light = self._combo('pb_light', PLAYBLAST_LIGHTS)
         self._pb_light.setToolTip(
             "Karma only.\n"
@@ -2427,6 +2449,7 @@ class _ContextPane(QWidget):
                     (bounces_row, "Light bounces"),
                     (shadows_row, "Shadows"),
                     (blur_row, "Blur"),
+                    (dof_method_row, "DOF method"),
                 )),
                 ('karma', (
                     (light_row, "Light"), (samples_row, "Samples"),
@@ -2454,6 +2477,13 @@ class _ContextPane(QWidget):
         entity's own), some may draw them."""
         self._pb_bounces.setEnabled(
             self._pb_ao.checkState() != Qt.CheckState.Unchecked)
+
+    def _enable_dof_method(self) -> None:
+        """DOF method is enabled unless Depth of field is unchecked: off,
+        no depth of field is drawn to choose a method for; partially
+        checked (each entity's own), some may draw it."""
+        self._pb_dof_method.setEnabled(
+            self._pb_dof.checkState() != Qt.CheckState.Unchecked)
 
     def _match_render_frames(self) -> None:
         """Match Render: the Playblast's frames set to the Render section's

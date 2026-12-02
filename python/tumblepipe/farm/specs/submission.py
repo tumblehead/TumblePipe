@@ -30,7 +30,8 @@ each section's fields. The rules:
 - a render with no channel;
 - playblast frames that make no movie (:func:`playblast_problems`): ending
   before they start, starting at frame 0 or before with the pre-roll, a
-  Step below 1.
+  Step below 1; and a look whose DOF method is not one TumbleView has
+  (``specs.playblast.PLAYBLAST_DOF_METHODS``).
 
 What a comp follows (:func:`comp_follows`) is part of the same rule: the
 frames the render beside it makes, else what the renders on disk cover
@@ -47,6 +48,7 @@ from __future__ import annotations
 from typing import Any, Collection, Sequence
 
 from tumblepipe.farm.specs import frame_ranges
+from tumblepipe.farm.specs import playblast as playblast_spec
 from tumblepipe.farm.specs import repair
 
 Range = tuple[int, int]
@@ -187,7 +189,9 @@ def playblast_problems(settings: dict) -> list[str]:
     """Why the playblast's frames make no movie: they end before they
     start, start at frame 0 or before once the pre-roll is on (as a shot's
     range may not, ``config.timeline.FrameRange``), a negative roll, or a
-    Step below 1. None when the playblast is off or sends no frames."""
+    Step below 1; or why its look's DOF method cannot be used
+    (``specs.playblast.dof_method_problem``). None when the playblast is
+    off or sends no frames."""
     if not settings.get('playblast'):
         return []
     found = []
@@ -198,6 +202,9 @@ def playblast_problems(settings: dict) -> list[str]:
         roll = _int(settings.get(key))
         if roll is not None and roll < 0:
             found.append(f"the playblast {what} cannot be negative ({roll})")
+    method = playblast_spec.dof_method_problem(settings.get('pb_look'))
+    if method is not None:
+        found.append(method)
     first, last = _int(settings.get('pb_first_frame')), _int(settings.get('pb_last_frame'))
     if first is None or last is None:
         return found

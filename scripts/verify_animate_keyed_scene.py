@@ -57,8 +57,14 @@ import hou
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python'))
 
-# TumbleRig example -> its render shape (the rest is helpers and controls).
-RIGS = {'figure': 'Primitives', 'noodle': 'Base'}
+# The TumbleRig examples standing in for published rigs.
+RIGS = ('figure', 'noodle')
+# The names a TumbleRig example has given its render shape (the rest is
+# helpers and controls), read off the example as installed: the figure's
+# was Primitives.shp up to figure 1.3 and is Base.shp from figure 1.5
+# (TumbleRig 1.26); a hard-coded Primitives found no body there and every
+# figure check read None (2026-12-02).
+RENDER_SHAPES = ('Base', 'Primitives')
 BODY = '/CHAR/hero/geo/body'
 FAILED = []
 
@@ -84,6 +90,21 @@ def example_type(kind):
     prefix = f'th::apex_rigExample_{kind}'
     names = sorted(n for n in hou.sopNodeTypeCategory().nodeTypes() if n.startswith(prefix))
     return names[-1] if names else None
+
+
+def render_shape(kind):
+    """The render shape's name (Shapes pattern) of TumbleRig's *kind*
+    example as installed; None without the example or a known shape."""
+    type_name = example_type(kind)
+    if type_name is None:
+        return None
+    obj = hou.node('/obj').createNode('geo', f'render_shape_{kind}')
+    try:
+        geo = obj.createNode(type_name).geometry()
+        names = {p.attribValue('name') for p in geo.prims()} if geo is not None else set()
+    finally:
+        obj.destroy()
+    return next((shape for shape in RENDER_SHAPES if f'{shape}.shp' in names), None)
 
 
 def path_shapes(shape):
@@ -166,11 +187,15 @@ def centre_x(animate, frame):
     return (min(xs) + max(xs)) / 2
 
 
-def run_rig(stage, label, shape):
+def run_rig(stage, label):
     from tumblepipe.pipe.houdini.lops import animate_invoke
     type_name = example_type(label)
     if type_name is None:
         print(f'SKIP  TumbleRig has no {label} example: nothing to stand in')
+        return
+    shape = render_shape(label)
+    check(f'{label}: its render shape is one of {RENDER_SHAPES}', shape is not None, type_name)
+    if shape is None:
         return
     obj = hou.node('/obj').createNode('geo', f'rig_{label}')
     pathed = obj.createNode('python', 'pathed')
@@ -208,8 +233,8 @@ def main():
     hou.playbar.setPlaybackRange(1, 24)
     hou.setFrame(1)
     stage = hou.node('/stage')
-    for label, shape in RIGS.items():
-        run_rig(stage, label, shape)
+    for label in RIGS:
+        run_rig(stage, label)
 
 
 if __name__ == '__main__':

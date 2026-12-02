@@ -16,7 +16,7 @@ use crate::TH_OK;
 use proptest::prelude::*;
 
 /// Rows `axes` (right, up, back) and `at`: a rigid transform to world.
-fn rigid(axes: [Vec3; 3], at: Vec3) -> Mat4 {
+pub(crate) fn rigid(axes: [Vec3; 3], at: Vec3) -> Mat4 {
     let mut m = math::IDENTITY;
     for (r, a) in axes.iter().chain(std::iter::once(&at)).enumerate() {
         for c in 0..3 {
@@ -27,7 +27,7 @@ fn rigid(axes: [Vec3; 3], at: Vec3) -> Mat4 {
 }
 
 /// The inverse of [`rigid`].
-fn rigid_inverse(m: &Mat4) -> Mat4 {
+pub(crate) fn rigid_inverse(m: &Mat4) -> Mat4 {
     let mut out = math::IDENTITY;
     for r in 0..3 {
         for c in 0..3 {
@@ -41,7 +41,7 @@ fn rigid_inverse(m: &Mat4) -> Mat4 {
 }
 
 /// A camera at `eye` looking at `target` (world Y up): view to world.
-fn look_at(eye: Vec3, target: Vec3) -> Mat4 {
+pub(crate) fn look_at(eye: Vec3, target: Vec3) -> Mat4 {
     let b = math::normalize(math::sub(eye, target));
     let up = if b[1].abs() < 0.99 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, -1.0] };
     let r = math::normalize(math::cross(up, b));
@@ -60,7 +60,7 @@ fn ortho(view_to_world: Mat4, half: f64, near: f64, far: f64) -> (Mat4, Mat4) {
 
 /// (world to clip, view to world): perspective, `tan` the half-angle's
 /// tangent, square pixels for `aspect` (width over height).
-fn perspective(view_to_world: Mat4, tan: f64, aspect: f64) -> (Mat4, Mat4) {
+pub(crate) fn perspective(view_to_world: Mat4, tan: f64, aspect: f64) -> (Mat4, Mat4) {
     let (n, f) = (0.1f64, 400.0f64);
     let mut p = [0.0f64; 16];
     p[0] = 1.0 / (tan * aspect);
@@ -113,7 +113,7 @@ fn placed(r: f32, at: Vec3) -> Mat4 {
 /// facets' depth part ways most (what the slope bias is for).
 const NEAR_TERMINATOR: f32 = 0.12;
 
-fn mesh<'a>(points: &'a [Vec3], triangles: &'a [[u32; 3]], transforms: &'a [Mat4]) -> Mesh<'a> {
+pub(crate) fn mesh<'a>(points: &'a [Vec3], triangles: &'a [[u32; 3]], transforms: &'a [Mat4]) -> Mesh<'a> {
     Mesh {
         points,
         triangles,
@@ -125,6 +125,7 @@ fn mesh<'a>(points: &'a [Vec3], triangles: &'a [[u32; 3]], transforms: &'a [Mat4
         transforms,
         key: None,
         points_close: None,
+        points_between: &[],
         transform_keys: &[],
         opacity: 1.0,
         cull: raster::Cull::Nothing,
@@ -148,7 +149,7 @@ fn distant(along: Vec3, angle: f32) -> SceneLight {
     SceneLight::placed(LightShape::Distant, [3.0; 3], true, false, angle, [0.0; 4], &rigid([r, math::cross(b, r), b], [0.0; 3]))
 }
 
-fn frame((world_to_clip, view_to_world): (Mat4, Mat4), size: (usize, usize), lights: &[SceneLight], shadows: bool) -> Frame {
+pub(crate) fn frame((world_to_clip, view_to_world): (Mat4, Mat4), size: (usize, usize), lights: &[SceneLight], shadows: bool) -> Frame {
     Frame {
         width: size.0,
         height: size.1,
@@ -583,7 +584,7 @@ proptest! {
 
     /// The points a light casts from: one at its centre for a light
     /// without a size (or when only one is asked for), else
-    /// `AREA_POINTS` centred on it, on its face (a rect's within its half
+    /// `AREA_POINTS` (a rect or disk `RECT_POINTS` and `HERO_POINTS` too) centred on it, on its face (a rect's within its half
     /// sizes, a disk's within its radius, a cylinder's along its length, a
     /// sphere's within its radius), apart from one another.
     #[test]
@@ -607,23 +608,30 @@ proptest! {
             LightShape::Sphere => !point && l.radius > 0.0,
             _ => l.length > 0.0,
         };
-        let pts = shadow::casting_points(&l, shadow::AREA_POINTS);
-        prop_assert_eq!(pts.len(), shadow::AREA_POINTS);
-        let mean: [f64; 3] = std::array::from_fn(|k| pts.iter().map(|p| p[k]).sum::<f64>() / pts.len() as f64);
-        prop_assert!(d(mean, l.position) < 1e-4, "centred on {:?}: {:?}", l.position, mean);
-        let reach = match shape {
-            LightShape::Rect => 0.5 * (l.width.hypot(l.height)),
-            LightShape::Cylinder => 0.5 * l.length,
-            _ => l.radius,
-        } as f64;
-        for p in &pts {
-            prop_assert!(d(*p, l.position) <= reach + 1e-4, "{p:?} past {reach} of {:?}", l.position);
-        }
-        if sized && reach > 1e-3 {
-            for (i, p) in pts.iter().enumerate() {
-                for q in &pts[i + 1..] {
-                    let apart = ((0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>()).sqrt();
-                    prop_assert!(apart > 1e-6, "{p:?} and {q:?} coincide");
+        let counts: &[usize] = if matches!(shape, LightShape::Rect | LightShape::Disk) {
+            &[shadow::AREA_POINTS, shadow::RECT_POINTS, shadow::HERO_POINTS]
+        } else {
+            &[shadow::AREA_POINTS]
+        };
+        for &n in counts {
+            let pts = shadow::casting_points(&l, n);
+            prop_assert_eq!(pts.len(), n);
+            let mean: [f64; 3] = std::array::from_fn(|k| pts.iter().map(|p| p[k]).sum::<f64>() / pts.len() as f64);
+            prop_assert!(d(mean, l.position) < 1e-4, "{n} points centred on {:?}: {:?}", l.position, mean);
+            let reach = match shape {
+                LightShape::Rect => 0.5 * (l.width.hypot(l.height)),
+                LightShape::Cylinder => 0.5 * l.length,
+                _ => l.radius,
+            } as f64;
+            for p in &pts {
+                prop_assert!(d(*p, l.position) <= reach + 1e-4, "{p:?} past {reach} of {:?}", l.position);
+            }
+            if sized && reach > 1e-3 {
+                for (i, p) in pts.iter().enumerate() {
+                    for q in &pts[i + 1..] {
+                        let apart = ((0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>()).sqrt();
+                        prop_assert!(apart > 1e-6, "{p:?} and {q:?} coincide");
+                    }
                 }
             }
         }
@@ -631,7 +639,7 @@ proptest! {
 
     /// However many lights of whatever kind, the plan never takes more
     /// than `MAX_LAYERS` layers; every lamp's views are its own (cast from
-    /// one point or `AREA_POINTS`, a cube six views a point, the views of
+    /// one point, `AREA_POINTS` or a rect's or disk's `RECT_POINTS`, a cube six views a point, the views of
     /// all lamps in a row), and a light that casts from several has a size.
     #[test]
     fn the_plan_fits_its_layers(lights in prop::collection::vec(
@@ -655,7 +663,13 @@ proptest! {
                 shadow::KIND_CUBE => 6 * s.points,
                 _ => shadow::RECT_FACES * s.points,
             };
-            prop_assert!(s.points == 1 || (s.points == shadow::AREA_POINTS && s.kind != shadow::KIND_CASCADES));
+            prop_assert!(
+                s.points == 1
+                    || (s.points == shadow::AREA_POINTS && s.kind != shadow::KIND_CASCADES)
+                    || ((s.points == shadow::RECT_POINTS || s.points == shadow::HERO_POINTS) && s.kind == shadow::KIND_SINGLE),
+                "a lamp casts from {} points",
+                s.points
+            );
             next += views;
         }
         prop_assert_eq!(next, plan.views.len());
@@ -821,6 +835,7 @@ fn the_abi_shadow_switches_reach_the_core() {
         ies_angle_scale: 0.0,
         ies_normalize: 0,
         dome: std::ptr::null(),
+        shadow_points: 0,
     };
     // `curve`: the curve, its no_shadow, as the only caster; else the
     // blocker, `mesh_off` its no_shadow.
@@ -848,6 +863,8 @@ fn the_abi_shadow_switches_reach_the_core() {
                 transforms: one.as_ptr() as *const f64,
                 transform_count: 1,
                 points_close: std::ptr::null(),
+                points_between: std::ptr::null(),
+                point_key_count: 0,
                 transform_keys: std::ptr::null(),
                 transform_key_count: 0,
                 no_shadow: off,
@@ -899,15 +916,15 @@ const CEILING: f32 = 2.4;
 /// A box resting on the floor: its footprint's centre, its half sizes and
 /// its turn about Y.
 #[derive(Clone, Copy, Debug)]
-struct Resting {
-    at: [f32; 2],
-    half: Vec3,
-    yaw: f32,
+pub(crate) struct Resting {
+    pub(crate) at: [f32; 2],
+    pub(crate) half: Vec3,
+    pub(crate) yaw: f32,
 }
 
 impl Resting {
     /// Its own x and z axes, on the floor.
-    fn axes(&self) -> (Vec3, Vec3) {
+    pub(crate) fn axes(&self) -> (Vec3, Vec3) {
         let (s, c) = self.yaw.sin_cos();
         ([c, 0.0, -s], [s, 0.0, c])
     }
@@ -916,7 +933,7 @@ impl Resting {
         [self.at[0], self.half[1], self.at[1]]
     }
 
-    fn shape(&self) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    pub(crate) fn shape(&self) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         let (ax, az) = self.axes();
         let c = self.centre();
         let points = (0..8)
@@ -932,7 +949,7 @@ impl Resting {
 
     /// Whether the segment from `p` to `q` (its ends left out) passes
     /// through the box: the slab test in its own frame.
-    fn blocks(&self, p: [f64; 3], q: [f64; 3]) -> bool {
+    pub(crate) fn blocks(&self, p: [f64; 3], q: [f64; 3]) -> bool {
         let (ax, az) = self.axes();
         let c = self.centre();
         let local = |v: [f64; 3]| {
@@ -1036,6 +1053,8 @@ struct Lit {
     to_camera: Mat4,
     /// Where the room's origin is in the world ([`Lit::moved`]).
     origin: Vec3,
+    /// Where the camera is, world space.
+    eye: Vec3,
 }
 
 impl Lit {
@@ -1057,7 +1076,15 @@ impl Lit {
         let plan = shadow::Plan::new(&frame, &meshes)?;
         let maps = shadow::render_maps(&plan, &meshes);
         let points = shadow::casting_points(&light, plan.lamps[0].points);
-        Some(Lit { plan, maps, frame, points, to_camera: rigid_inverse(&camera.1), origin })
+        let eye = [camera.1[12] as f32, camera.1[13] as f32, camera.1[14] as f32];
+        Some(Lit { plan, maps, frame, points, to_camera: rigid_inverse(&camera.1), origin, eye })
+    }
+
+    /// Whether the camera sees point `v` of the room past the boxes.
+    fn sees(&self, boxes: &[Resting], v: Vec3) -> bool {
+        let o = self.origin;
+        let e = [(self.eye[0] - o[0]) as f64, (self.eye[1] - o[1]) as f64, (self.eye[2] - o[2]) as f64];
+        !boxes.iter().any(|b| b.blocks(v.map(f64::from), e))
     }
 
     fn camera_point(&self, v: Vec3) -> Vec3 {
@@ -1068,10 +1095,14 @@ impl Lit {
     /// The light reaching floor point (x, z) by the shadow lookup, its
     /// filter turned eight ways and averaged.
     fn visibility(&self, light: &SceneLight, x: f32, z: f32) -> f32 {
+        self.visibility_at(light, [x, 0.0, z], [0.0, 1.0, 0.0])
+    }
+
+    /// [`Lit::visibility`] at any point `v` of the room facing `facing`.
+    fn visibility_at(&self, light: &SceneLight, v: Vec3, facing: Vec3) -> f32 {
         let o = self.origin;
-        let w = [x + o[0], o[1], z + o[2]];
-        let p = self.camera_point(w);
-        let n = math::normalize(math::sub(self.camera_point([0.0, 1.0, 0.0]), self.camera_point([0.0; 3])));
+        let p = self.camera_point(math::add(v, o));
+        let n = math::normalize(math::sub(self.camera_point(facing), self.camera_point([0.0; 3])));
         let l = math::normalize(math::sub(self.camera_point(light.position), p));
         let look = shadow::Lookup { plan: &self.plan, maps: &self.maps };
         (0..8).map(|t| look.visibility(0, p, n, l, shadow::rotation(t as f32 / 8.0 + 0.0625))).sum::<f32>() / 8.0
@@ -1324,18 +1355,80 @@ fn a_wide_lights_penumbra_has_no_steps() {
     assert!(jump < 0.1, "the penumbra steps by {jump}: {row:?}");
 }
 
+/// Behind a tall box standing near a room's back wall under a big rect
+/// light, the shadow on the wall brightens smoothly everywhere the camera
+/// sees it: along rows and columns of points 1 cm apart, no jump of a
+/// tenth of the light, and no kink (the change between neighbouring steps)
+/// of more than [`WALL_KINK`]. Sizing the filter from the nearest blocker
+/// the search found, not their average, closed a box's lit foot but made
+/// the filter's width jump wherever the nearest blocker changed (the box's
+/// edge against its face), which showed as gradient steps across this
+/// shadow.
+#[test]
+fn a_tall_boxs_wall_shadow_has_no_steps() {
+    let boxes = [Resting { at: [0.0, -1.55], half: [0.15, 0.7, 0.15], yaw: 0.35 }];
+    let light = SceneLight::placed(
+        LightShape::Rect,
+        [10.0; 3],
+        true,
+        false,
+        0.0,
+        [0.3, 0.7, 0.5, 0.7],
+        &rigid([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], [0.3, CEILING - 0.01, -0.6]),
+    );
+    let lit = Lit::new(&boxes, true, light, 1024).expect("the light casts");
+    let wall = |x: f32, y: f32| [x, y, 0.001 - ROOM];
+    let at = |x: f32, y: f32| {
+        let v = wall(x, y);
+        lit.sees(&boxes, v).then(|| lit.visibility_at(&light, v, [0.0, 0.0, 1.0]))
+    };
+    let (mut jump, mut kink, mut dark, mut runs) = (0.0f32, 0.0f32, 0, 0);
+    let mut check = |line: Vec<Option<f32>>| {
+        for run in line.split(|v| v.is_none()) {
+            let run: Vec<f32> = run.iter().flatten().copied().collect();
+            if run.len() < 3 {
+                continue;
+            }
+            runs += 1;
+            dark += run.iter().filter(|&&v| v < 0.5).count();
+            jump = run.windows(2).map(|w| (w[1] - w[0]).abs()).fold(jump, f32::max);
+            kink = run.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(kink, f32::max);
+        }
+    };
+    for k in 0..8 {
+        let y = 0.1 + 0.15 * k as f32;
+        check((0..140).map(|i| at(-0.9 + 0.01 * i as f32, y)).collect());
+    }
+    for k in 0..10 {
+        let x = -0.6 + 0.1 * k as f32;
+        check((0..150).map(|i| at(x, 0.02 + 0.01 * i as f32)).collect());
+    }
+    eprintln!("wall shadow: {runs} runs, {dark} dark points, jump {jump}, kink {kink}");
+    assert!(dark > 100, "only {dark} points of the wall are in shadow");
+    assert!(jump < 0.1, "the wall shadow steps by {jump}");
+    assert!(kink < WALL_KINK, "the wall shadow's gradient steps by {kink}");
+}
+
+/// The most the wall shadow's brightness may change its slope by between
+/// neighbouring 1 cm steps ([`a_tall_boxs_wall_shadow_has_no_steps`]):
+/// the four casting points' own edges kink it by up to 0.075 with the
+/// average blocker, the nearest blocker's width jumps by 0.14.
+const WALL_KINK: f32 = 0.1;
+
 /// Along the foot of a box standing under a big rect light, 1 cm out from
 /// each bottom edge, wherever the whole light (256 points over it, each
 /// weighted by the light it gives) is all but hidden, the floor is dark:
 /// the penumbra of an edge touching the floor closes to nothing at it.
-/// Sizing the filter from the average blocker the search found (the box's
-/// top as well as its side) leaves a lit lip along the foot by the corners.
-/// Sizing it from the nearest blocker closed the lip but made the filter
-/// width jump across a tall box's wall shadow, so it was dropped: contact
-/// shadows (a short ray march in the depth buffer) are to close the foot,
-/// and this is their acceptance test until they land.
+/// Cast from a rect's quarters, each point's filter was sized for a quarter
+/// of the light, and the blocker search at the foot found the box's top:
+/// the filter reached past the box's corner onto lit floor and left a lit
+/// lip along the foot by the corners. Sizing it from the nearest blocker
+/// closed the lip but made the filter width jump across a tall box's wall
+/// shadow ([`a_tall_boxs_wall_shadow_has_no_steps`]); contact shadows
+/// closed it for 9 ms of post pass at 1080p. Casting from the rect's
+/// ninths ([`shadow::RECT_POINTS`]) closes it: each point's filter is a
+/// third as wide ([`a_rect_lights_foot_is_dark_round_its_corner`]).
 #[test]
-#[ignore = "the shadow-map filter alone leaves a lit lip at the foot; contact shadows will close it"]
 fn a_boxs_foot_is_dark_where_the_light_is_hidden() {
     let boxes = [Resting { at: [0.35, 0.3], half: [0.3, 0.3, 0.3], yaw: 0.3 }];
     let at = [0.0f32, 2.0, 0.0];
@@ -1349,28 +1442,7 @@ fn a_boxs_foot_is_dark_where_the_light_is_hidden() {
         &rigid([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], at),
     );
     let lit = Lit::new(&boxes, false, light, 1024).expect("the light casts");
-    // The light's own axes, as shadow::casting_points takes them.
-    let z = light.facing.map(|v| -v as f64);
-    let x = light.axis.map(f64::from);
-    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
-    let (w, h) = (light.width.abs() as f64, light.height.abs() as f64);
-    let area = |p: [f64; 3]| {
-        let (mut seen, mut all) = (0.0, 0.0);
-        for i in 0..16 {
-            for j in 0..16 {
-                let (a, b) = ((i as f64 + 0.5) / 16.0 - 0.5, (j as f64 + 0.5) / 16.0 - 0.5);
-                let q: [f64; 3] = std::array::from_fn(|k| at[k] as f64 + x[k] * a * w + y[k] * b * h);
-                let d = sub3(q, p);
-                let len2 = dot3(d, d);
-                let weight = (d[1] / len2.sqrt()).max(0.0) * (dot3(d, z) / len2.sqrt()).max(0.0) / len2;
-                all += weight;
-                if !boxes[0].blocks(p, q) {
-                    seen += weight;
-                }
-            }
-        }
-        seen / all
-    };
+    let area = |p: [f64; 3]| seen_of_rect(&boxes, &light, p);
     let b = boxes[0];
     let (ax, az) = b.axes();
     let mut checked = 0;
@@ -1390,6 +1462,433 @@ fn a_boxs_foot_is_dark_where_the_light_is_hidden() {
         }
     }
     assert!(checked > 10, "only {checked} points by the foot checked");
+}
+
+/// How much of rect light `light` point `p` of the floor (facing up) sees
+/// past `boxes`: 16 x 16 points over the light, each weighted by the light
+/// it gives (both cosines over the squared distance), in f64.
+fn seen_of_rect(boxes: &[Resting], light: &SceneLight, p: [f64; 3]) -> f64 {
+    // The light's own axes, as shadow::casting_points takes them.
+    let z = light.facing.map(|v| -v as f64);
+    let x = light.axis.map(f64::from);
+    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    let (w, h) = (light.width.abs() as f64, light.height.abs() as f64);
+    let at = light.position.map(f64::from);
+    let (mut seen, mut all) = (0.0, 0.0);
+    for i in 0..16 {
+        for j in 0..16 {
+            let (a, b) = ((i as f64 + 0.5) / 16.0 - 0.5, (j as f64 + 0.5) / 16.0 - 0.5);
+            let q: [f64; 3] = std::array::from_fn(|k| at[k] + x[k] * a * w + y[k] * b * h);
+            let d = sub3(q, p);
+            let len2 = dot3(d, d);
+            let weight = (d[1] / len2.sqrt()).max(0.0) * (dot3(d, z) / len2.sqrt()).max(0.0) / len2;
+            all += weight;
+            if !boxes.iter().any(|b| b.blocks(p, q)) {
+                seen += weight;
+            }
+        }
+    }
+    if all > 0.0 {
+        seen / all
+    } else {
+        1.0
+    }
+}
+
+/// A box resting on the floor under a rect light over it: round its whole
+/// foot (corners too), 1 and 2 cm out, wherever the exact light
+/// ([`seen_of_rect`]) is under a quarter, how much lighter the shadow lookup
+/// is on average, and over how many points; none when the light casts
+/// nothing. `ask` is the light's `shadow_points`.
+fn foot_lip(half: [f32; 3], at: [f32; 2], yaw: f32, size: [f32; 2], over: [f32; 3], ask: u32) -> Option<(f32, usize)> {
+    let boxes = [Resting { at, half, yaw }];
+    let placed = SceneLight::placed(
+        LightShape::Rect,
+        [10.0; 3],
+        true,
+        false,
+        0.0,
+        [0.2, size[0], size[1], 0.5],
+        &rigid([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], over),
+    );
+    let light = SceneLight { shadow_points: ask, ..placed };
+    let lit = Lit::new(&boxes, false, light, 1024)?;
+    let b = boxes[0];
+    let (ax, az) = b.axes();
+    let (mut lip, mut n) = (0.0f32, 0);
+    for (along, out, reach, depth) in [(az, ax, b.half[2], b.half[0]), (ax, az, b.half[0], b.half[2])] {
+        for side in [-1.0f32, 1.0] {
+            for gap in [0.01f32, 0.02] {
+                // Past the corners by the gap too: round them.
+                for t in 0..31 {
+                    let s = (t as f32 / 30.0 * 2.0 - 1.0) * (reach + gap);
+                    let o = side * (depth + gap);
+                    let (x, z) = (b.at[0] + along[0] * s + out[0] * o, b.at[1] + along[2] * s + out[2] * o);
+                    if !lit.lit_facing(&light, x, z) {
+                        continue;
+                    }
+                    let exact = seen_of_rect(&boxes, &light, [x as f64, 0.0, z as f64]) as f32;
+                    if exact >= 0.25 {
+                        continue;
+                    }
+                    lip += (lit.visibility(&light, x, z) - exact).max(0.0);
+                    n += 1;
+                }
+            }
+        }
+    }
+    Some((lip / n.max(1) as f32, n))
+}
+
+/// The most light the shadow lookup may add over the exact at one box's
+/// foot ([`a_rect_lights_foot_is_dark_round_its_corner`]): a rect's ninths
+/// reached 0.019 at worst over 50 cases.
+const FOOT_LIP: f32 = 0.025;
+
+/// The most it may add on average over [`FOOT_SWEEP`] boxes
+/// ([`a_rect_lights_foot_lip_stays_small_on_average`]): 0.0059 from a
+/// rect's ninths, 0.0122 from its quarters.
+const FOOT_LIP_MEAN: f32 = 0.009;
+
+/// How many boxes and lights [`a_rect_lights_foot_lip_stays_small_on_average`] sweeps.
+const FOOT_SWEEP: usize = 40;
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
+
+    /// Round a box's foot under a rect light ([`foot_lip`]) the shadow
+    /// lookup is on average no more than [`FOOT_LIP`] lighter than the
+    /// exact. Cast from the rect's quarters, each point's filter took its
+    /// width from the box's top and reached past the corner onto lit floor:
+    /// a lit lip at the foot by the corners that Karma does not have.
+    #[test]
+    fn a_rect_lights_foot_is_dark_round_its_corner(
+        half in [0.15f32..0.35, 0.25f32..0.6, 0.15f32..0.35],
+        at in [-0.3f32..0.3, -0.3f32..0.3],
+        yaw in -1.6f32..1.6,
+        size in [0.3f32..0.7, 0.3f32..0.7],
+        over in [-0.5f32..0.5, 1.8f32..2.3, -0.5f32..0.5],
+    ) {
+        let Some((lip, n)) = foot_lip(half, at, yaw, size, over, 0) else { return Err(TestCaseError::fail("the light casts nothing")) };
+        prop_assume!(n >= 10);
+        prop_assert!(lip <= FOOT_LIP, "the foot is lit {lip} past the exact on average over {n} points");
+    }
+}
+
+/// The lit lip round a box's foot ([`foot_lip`]) averaged over
+/// [`FOOT_SWEEP`] boxes and rect lights asking for `ask` points (the ranges
+/// of [`a_rect_lights_foot_is_dark_round_its_corner`], drawn alike every
+/// run), and over how many boxes it was dark.
+fn foot_sweep(ask: u32) -> (f32, usize) {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut draw = |lo: f32, hi: f32| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        lo + (hi - lo) * ((seed >> 40) as f32 / (1u64 << 24) as f32)
+    };
+    let (mut sum, mut cases) = (0.0f32, 0);
+    for _ in 0..FOOT_SWEEP {
+        let half = [draw(0.15, 0.35), draw(0.25, 0.6), draw(0.15, 0.35)];
+        let at = [draw(-0.3, 0.3), draw(-0.3, 0.3)];
+        let yaw = draw(-1.6, 1.6);
+        let size = [draw(0.3, 0.7), draw(0.3, 0.7)];
+        let over = [draw(-0.5, 0.5), draw(1.8, 2.3), draw(-0.5, 0.5)];
+        if let Some((lip, _)) = foot_lip(half, at, yaw, size, over, ask).filter(|&(_, n)| n >= 10) {
+            sum += lip;
+            cases += 1;
+        }
+    }
+    (sum / cases.max(1) as f32, cases)
+}
+
+/// Over [`FOOT_SWEEP`] boxes and rect lights ([`foot_sweep`]) the lit lip
+/// round a box's foot averages under [`FOOT_LIP_MEAN`]. One box's lip is a
+/// poor judge (a rect's quarters lit some feet less than its ninths lit
+/// others); the average tells them apart.
+#[test]
+fn a_rect_lights_foot_lip_stays_small_on_average() {
+    let (mean, cases) = foot_sweep(0);
+    assert!(cases >= FOOT_SWEEP / 2, "only {cases} boxes had a dark foot");
+    eprintln!("foot lip over {cases} boxes: {mean}");
+    assert!(mean <= FOOT_LIP_MEAN, "the foot is lit {mean} past the exact on average over {cases} boxes");
+}
+
+/// The most a hero rect light's lookup may add on average over the same
+/// boxes ([`a_hero_rect_lights_foot_lip_is_smaller_still`]): 0.0041 from
+/// its sixteenths, under the 0.0059 of its ninths, which fail it.
+const FOOT_LIP_MEAN_HERO: f32 = 0.0055;
+
+/// A hero rect light (`th:shadowPoints` 16, alone, so it has its
+/// sixteenths) lights a box's foot less past the exact again: on average
+/// over [`foot_sweep`]'s boxes under [`FOOT_LIP_MEAN_HERO`].
+#[test]
+fn a_hero_rect_lights_foot_lip_is_smaller_still() {
+    let (mean, cases) = foot_sweep(16);
+    assert!(cases >= FOOT_SWEEP / 2, "only {cases} boxes had a dark foot");
+    eprintln!("hero foot lip over {cases} boxes: {mean}");
+    assert!(mean <= FOOT_LIP_MEAN_HERO, "the foot is lit {mean} past the exact on average over {cases} boxes");
+}
+
+/// The plan's casting points for each lamp of `lights` (in their order).
+fn points_of(lights: &[SceneLight]) -> (Vec<(u32, usize)>, usize) {
+    let (gp, gt) = ground(8.0);
+    let one = [math::IDENTITY];
+    let meshes = [mesh(&gp, &gt, &one)];
+    let camera = perspective(look_at([0.0, 3.0, 7.0], [0.0, 0.5, 0.0]), 0.6, 1.25);
+    let f = frame(camera, (60, 48), lights, true);
+    match shadow::Plan::new(&f, &meshes) {
+        Some(plan) => (plan.lamps.iter().take(lights.len()).map(|s| (s.kind, s.points)).collect(), plan.layers),
+        None => (vec![(shadow::KIND_NONE, 1); lights.len()], 0),
+    }
+}
+
+/// A light's brightness as the plan ranks it.
+fn brightness(l: &SceneLight) -> f32 {
+    let s = l.strength();
+    0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    /// However many rect, disk, sphere and distant lights, the layers left
+    /// after each lamp's first go to the lights with a size brightest
+    /// first: a rect or disk casts from its ninths, else (too few layers
+    /// left for them) its quarters, else its centre; a sphere from its
+    /// tetrahedron, else its centre. So the plan never takes more than
+    /// `MAX_LAYERS`; a brighter rect or disk never casts from fewer points
+    /// than a dimmer one; one casts from fewer than its ninths only when
+    /// fewer layers are left than they need; and the order the lights come
+    /// in changes nothing.
+    #[test]
+    fn the_layers_go_to_the_brightest_lights(
+        (lights, order) in prop::collection::vec(
+            (prop::sample::select(vec![LightShape::Rect, LightShape::Rect, LightShape::Disk, LightShape::Sphere, LightShape::Distant]),
+             [-4.0f32..4.0, 1.5f32..5.0, -4.0f32..4.0], 1.0f32..20.0),
+            1..=8,
+        ).prop_flat_map(|l| {
+            let n = l.len();
+            (Just(l), Just((0..n).collect::<Vec<usize>>()).prop_shuffle())
+        }),
+    ) {
+        let lights: Vec<SceneLight> = lights.iter().map(|&(s, at, gain)| aimed(s, at, gain, true)).collect();
+        let (got, layers) = points_of(&lights);
+        prop_assert!(layers <= shadow::MAX_LAYERS, "{layers} layers");
+        let free = shadow::MAX_LAYERS - layers;
+        let flat = |i: usize| matches!(lights[i].shape, LightShape::Rect | LightShape::Disk);
+        for i in 0..lights.len() {
+            let (kind, points) = got[i];
+            if kind == shadow::KIND_NONE || kind == shadow::KIND_CASCADES {
+                continue;
+            }
+            let most = if flat(i) { shadow::RECT_POINTS } else { shadow::AREA_POINTS };
+            prop_assert!(points == most || points == shadow::AREA_POINTS || points == 1, "light {i} casts from {points}");
+            if points < most {
+                // Not even the next fewer fitted when its turn came, and
+                // the layers left only shrink from there.
+                let next = if points == shadow::AREA_POINTS { most } else { shadow::AREA_POINTS };
+                prop_assert!(free < next - points, "light {i} casts from {points} with {free} layers free");
+            }
+            for j in 0..lights.len() {
+                if flat(i) && flat(j) && got[j].0 == shadow::KIND_SINGLE && brightness(&lights[i]) > brightness(&lights[j]) {
+                    prop_assert!(points >= got[j].1, "light {i} casts from {points}, the dimmer {j} from {}", got[j].1);
+                }
+            }
+        }
+        let shuffled: Vec<SceneLight> = order.iter().map(|&i| lights[i]).collect();
+        let (again, _) = points_of(&shuffled);
+        for (k, &i) in order.iter().enumerate() {
+            prop_assert_eq!(again[k], got[i], "light {} in another order", i);
+        }
+    }
+}
+
+/// The points a light may cast from as the plan reads its ask, the most
+/// first (`shadow::asked_points`, restated).
+fn asked(l: &SceneLight) -> Vec<usize> {
+    match (l.shape, l.shadow_points) {
+        (LightShape::Rect | LightShape::Disk, 16) => vec![shadow::HERO_POINTS, shadow::RECT_POINTS, shadow::AREA_POINTS],
+        (LightShape::Rect | LightShape::Disk, 4) => vec![shadow::AREA_POINTS],
+        (LightShape::Rect | LightShape::Disk, _) => vec![shadow::RECT_POINTS, shadow::AREA_POINTS],
+        _ => vec![shadow::AREA_POINTS],
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    /// Rect and disk lights asking for 4, 9 or 16 points (`th:shadowPoints`,
+    /// TP #139) among others: the plan never takes more than `MAX_LAYERS`;
+    /// each casts from what it asks for or fewer, fewer only when the
+    /// layers left could not give it more; the brightest hero (asking 16)
+    /// is served first, from the most it asks for that the layers left after
+    /// every lamp's first allow; asking takes no light's shadow away (the
+    /// lights casting are those that cast when none asks); and the order the
+    /// lights come in changes nothing.
+    #[test]
+    fn a_hero_light_is_served_first(
+        (lights, order) in prop::collection::vec(
+            (prop::sample::select(vec![LightShape::Rect, LightShape::Rect, LightShape::Disk, LightShape::Sphere, LightShape::Distant]),
+             [-4.0f32..4.0, 1.5f32..5.0, -4.0f32..4.0], 1.0f32..20.0,
+             prop::sample::select(vec![0u32, 0, 4, 9, 16, 16])),
+            1..=6,
+        ).prop_flat_map(|l| {
+            let n = l.len();
+            (Just(l), Just((0..n).collect::<Vec<usize>>()).prop_shuffle())
+        }),
+    ) {
+        let lights: Vec<SceneLight> = lights
+            .iter()
+            .map(|&(s, at, gain, ask)| SceneLight { shadow_points: ask, ..aimed(s, at, gain, true) })
+            .collect();
+        let (got, layers) = points_of(&lights);
+        prop_assert!(layers <= shadow::MAX_LAYERS, "{layers} layers");
+        let free = shadow::MAX_LAYERS - layers;
+        for i in 0..lights.len() {
+            let (kind, points) = got[i];
+            if kind == shadow::KIND_NONE || kind == shadow::KIND_CASCADES {
+                continue;
+            }
+            let options = asked(&lights[i]);
+            prop_assert!(points == 1 || options.contains(&points), "light {i} asks {:?}, casts from {points}", options);
+            if let Some(&next) = options.iter().rev().find(|&&n| n > points) {
+                prop_assert!(free < next - points, "light {i} casts from {points} with {free} layers free");
+            }
+        }
+        // The brightest hero first: what was left after every lamp's first.
+        let first: usize = got.iter().map(|&(k, _)| match k {
+            shadow::KIND_NONE => 0,
+            shadow::KIND_CASCADES => shadow::CASCADES,
+            _ => 1,
+        }).sum();
+        let left = shadow::MAX_LAYERS - first;
+        let hero = (0..lights.len())
+            .filter(|&i| got[i].0 == shadow::KIND_SINGLE && asked(&lights[i])[0] == shadow::HERO_POINTS)
+            .max_by(|&a, &b| brightness(&lights[a]).total_cmp(&brightness(&lights[b])));
+        if let Some(h) = hero {
+            let want = asked(&lights[h]).into_iter().find(|&n| n - 1 <= left).unwrap_or(1);
+            prop_assert_eq!(got[h].1, want, "the hero {} with {} layers left", h, left);
+        }
+        let plain: Vec<SceneLight> = lights.iter().map(|l| SceneLight { shadow_points: 0, ..*l }).collect();
+        let (unasked, _) = points_of(&plain);
+        for i in 0..lights.len() {
+            prop_assert_eq!(got[i].0, unasked[i].0, "light {} casts differently when another asks", i);
+        }
+        let shuffled: Vec<SceneLight> = order.iter().map(|&i| lights[i]).collect();
+        let (again, _) = points_of(&shuffled);
+        for (k, &i) in order.iter().enumerate() {
+            prop_assert_eq!(again[k], got[i], "light {} in another order", i);
+        }
+    }
+}
+
+/// A hero rect light alone casts from its sixteenths, all the layers; with
+/// another rect light both keep their shadow, the hero falls back to its
+/// ninths (it is served first) and the other to its quarters; of two
+/// heroes the brighter has the ninths, whatever their order.
+#[test]
+fn a_hero_rect_light_takes_what_the_others_leave() {
+    let rect = |x: f32, gain: f32, ask: u32| SceneLight { shadow_points: ask, ..aimed(LightShape::Rect, [x, 3.0, 1.0], gain, true) };
+    let (got, layers) = points_of(&[rect(0.0, 5.0, 16)]);
+    assert_eq!((got[0].1, layers), (shadow::HERO_POINTS, shadow::MAX_LAYERS), "{got:?}");
+    // The other is brighter, but the hero is served first.
+    let (got, layers) = points_of(&[rect(-1.0, 12.0, 0), rect(1.0, 5.0, 16)]);
+    assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), vec![shadow::AREA_POINTS, shadow::RECT_POINTS], "{got:?}");
+    assert_eq!(layers, shadow::RECT_POINTS + shadow::AREA_POINTS);
+    for pair in [[rect(-1.0, 5.0, 16), rect(1.0, 9.0, 16)], [rect(1.0, 9.0, 16), rect(-1.0, 5.0, 16)]] {
+        let (got, _) = points_of(&pair);
+        let bright = if pair[0].radiance[0] > pair[1].radiance[0] { 0 } else { 1 };
+        assert_eq!((got[bright].1, got[1 - bright].1), (shadow::RECT_POINTS, shadow::AREA_POINTS), "{got:?}");
+    }
+}
+
+/// Four rect lights where only one can cast from its ninths: the brightest
+/// takes them, the next its quarters, the last two their centres.
+#[test]
+fn four_rect_lights_share_the_layers_brightest_first() {
+    let gains = [3.0, 12.0, 6.0, 9.0];
+    let lights: Vec<SceneLight> =
+        gains.iter().enumerate().map(|(k, &g)| aimed(LightShape::Rect, [-3.0 + 2.0 * k as f32, 3.0, 1.0], g, true)).collect();
+    let (got, layers) = points_of(&lights);
+    let points: Vec<usize> = got.iter().map(|g| g.1).collect();
+    assert_eq!(points, vec![1, shadow::RECT_POINTS, 1, shadow::AREA_POINTS], "{got:?}");
+    assert_eq!(layers, 1 + shadow::RECT_POINTS + 1 + shadow::AREA_POINTS);
+}
+
+/// A room drawn tens of kilometres off the origin (meshes, camera and all
+/// moved together) leaves the same distances in the render buffer as at
+/// the origin, to a tenth of a millimetre: the distance comes from the
+/// camera-relative clip w, not the f32 world position, which out there is
+/// millimetres off (a centimetre at 6.8 m, 45 km out) and is what the post
+/// pass unprojects every sample from.
+#[test]
+fn a_moved_worlds_buffer_keeps_its_distances() {
+    let boxes = [Resting { at: [0.2, 0.2], half: [0.25, 0.3, 0.35], yaw: 0.4 }];
+    let shapes = room(&boxes, true);
+    let buffer = |origin: Vec3| {
+        let place = [rigid([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin)];
+        let meshes: Vec<Mesh> = shapes.iter().map(|(p, t)| mesh(p, t, &place)).collect();
+        let shift = |v: Vec3| [v[0] + origin[0], v[1] + origin[1], v[2] + origin[2]];
+        let camera = perspective(look_at(shift([0.0, 2.0, 6.5]), shift([0.0, 0.5, 0.0])), 0.42, 4.0 / 3.0);
+        raster::samples_of(&frame(camera, (320, 240), &[], false), &meshes)
+    };
+    let here = buffer([0.0; 3]);
+    for origin in [[79.0, 554.0, -45801.0], [-60000.0, 0.0, 60000.0]] {
+        let there = buffer(origin);
+        let mut worst = 0.0f32;
+        for (k, (a, b)) in here.normal.iter().zip(&there.normal).enumerate() {
+            if here.depth[k] < 1.0 && there.depth[k] < 1.0 {
+                worst = worst.max((a[3] - b[3]).abs());
+            }
+        }
+        assert!(worst < 1e-4, "moved by {origin:?} a sample's distance differs by {worst}");
+    }
+}
+
+#[cfg(feature = "gpu")]
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 8, ..ProptestConfig::default() })]
+
+    /// The GPU's render buffer keeps its distances as the CPU's does
+    /// ([`a_moved_worlds_buffer_keeps_its_distances`]): the room drawn
+    /// tens of kilometres off the origin, 45 km give or take a few, has
+    /// every sample's distance within a tenth of a millimetre of the room
+    /// drawn at the origin, whose small coordinates make it the exact
+    /// distance to f32 rounding (a micrometre at 7 m). The offsets sit on
+    /// a 1/64 m lattice, so the moved scene is the same scene to the bit in
+    /// f32; what is checked is that `gpu.wgsl` takes the distance from the
+    /// camera-relative clip w, not the f32 world position, which out there
+    /// is a centimetre off at 6.8 m.
+    #[test]
+    fn a_moved_worlds_gpu_buffer_keeps_its_distances(
+        boxes in prop::collection::vec(resting(), 1..3),
+        metres in [-2000i32..2000, -500i32..500, -2000i32..2000],
+        sixty_fourths in [0i32..64, 0i32..64, 0i32..64],
+        side in [prop::bool::ANY, prop::bool::ANY],
+    ) {
+        let shapes = room(&boxes, true);
+        let buffer = |origin: Vec3| {
+            let place = [rigid([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin)];
+            let meshes: Vec<Mesh> = shapes.iter().map(|(p, t)| mesh(p, t, &place)).collect();
+            let shift = |v: Vec3| [v[0] + origin[0], v[1] + origin[1], v[2] + origin[2]];
+            let camera = perspective(look_at(shift([0.0, 2.0, 6.5]), shift([0.0, 0.5, 0.0])), 0.42, 4.0 / 3.0);
+            let f = Frame { samples: 4, ..frame(camera, (320, 240), &[], false) };
+            crate::gpu::buffer_of(&f, &meshes).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")))
+        };
+        let sign = |s: bool| if s { 1.0 } else { -1.0 };
+        let at = |i: usize| metres[i] as f32 + sixty_fourths[i] as f32 / 64.0;
+        let origin = [sign(side[0]) * 45_000.0 + at(0), at(1), sign(side[1]) * 45_000.0 + at(2)];
+        let (here_albedo, here) = buffer([0.0; 3])?;
+        let (there_albedo, there) = buffer(origin)?;
+        let (mut worst, mut seen) = (0.0f32, 0);
+        for (k, (a, b)) in here.iter().zip(&there).enumerate() {
+            if here_albedo[k][3] < 1.0 && there_albedo[k][3] < 1.0 {
+                worst = worst.max((a[3] - b[3]).abs());
+                seen += 1;
+            }
+        }
+        prop_assert!(seen > 100_000, "only {seen} samples drawn both times");
+        prop_assert!(worst < 1e-4, "moved by {origin:?} a GPU sample's distance differs by {worst}");
+    }
 }
 
 proptest! {

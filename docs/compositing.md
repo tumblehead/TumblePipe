@@ -746,7 +746,17 @@ by their texture as Karma reads it (latlong in the dome's frame, whatever
 its format), and as bright as Karma renders them. The scene's lights
 cast shadows (`th:shadows`, below); a light whose `shadow:enable` is off,
 or a prim whose `karma:object:rendervisibility` leaves out `shadow`, casts
-none, and neither do the camera lights. There is no light linking and
+none, and neither do the camera lights. A rect or disk light casts its
+soft shadow from 9 points spread over it (3 x 3) while the frame's 16
+shadow layers last, the brightest lights first, falling back to 4 points
+and then to its centre. A rect or disk light's `th:shadowPoints` (token:
+`auto`, the default, `4`, `9` or `16`; `uniform token th:shadowPoints =
+"16"` on the light prim) asks for a number: `4` caps it there (cheaper),
+and `16` (4 x 4, a hero light) is served before every other light. Its
+foot-of-a-box contact matches Karma more closely again, but the 16
+points take all 16 layers. So a hero light casts from 16 only when no
+other light casts a shadow; otherwise it takes 9 or 4, and every other
+light keeps its shadow. There is no light linking and
 there are no light filters. Houdini's own default
 headlight (the one husk adds to a scene without lights) does not count.
 Outside the farm (husk by hand), the stage's RenderSettings can
@@ -843,9 +853,10 @@ there too, read again for every frame. `th:interactive` (bool, or
 it is on in Houdini's viewer and off elsewhere, so husk and the farm render
 every frame to the end as before. `th:alpha` defaults to on with it.
 The viewer's **Display Options → Render** tab lists TumbleView's settings
-(Shading, Headlight Only, Ambient Occlusion, Light Bounces (GPU), Shadows, See-Through Surfaces,
-Cull Back Faces, Samples per Pixel, Motion Blur, Depth of Field, Blur
-Samples, Transparent Background, Draw on the GPU). Each starts at what the
+(Shading, Headlight Only, Ambient Occlusion, Light Bounces (GPU), Shadows,
+See-Through Surfaces, Cull Back Faces, Samples per Pixel, Motion Blur,
+Depth of Field (off, kernel or accumulate), Bokeh Cat Eye, Blur Samples,
+Transparent Background, Draw on the GPU). Each starts at what the
 viewer draws without it, a `TH_PLAYBLAST_*` variable included when one is
 set, and **Revert to Renderer Defaults** goes back to that.
 
@@ -864,8 +875,51 @@ thin lens does: an F-Stop of 0 is a pinhole and stays sharp. Focusing at
 infinity does *not* turn it off: everything nearer than infinity is then out
 of focus, as through a real lens.
 
-Both come from drawing the frame several times and averaging the pictures
-(an accumulation buffer): each of the blur samples is drawn at its own
+Depth of field is drawn one of two ways. The **bokeh kernel**, the
+default since v1.144.0, blurs the finished frame once (on the GPU, the
+same kernel on the CPU). Each pixel spreads its colour, linear and before
+the display transform, over a disc or polygon as wide as its circle of
+confusion (`radius x |1 - focus / distance|`, at most 48 pixels), so a
+bright highlight comes out as a bright bokeh shape. Blurs wider than 8
+pixels are gathered at half resolution, wider than 16 at quarter (at four
+places in each quarter-resolution texel), and laid back in. Each texel's
+light is drawn where its bright pixels are, not at the texel's middle, so
+a large bokeh's edge falls off within about three pixels (a
+full-resolution gather's within one and a half) and a field of highlights
+fills its bokeh evenly. On an RTX 3070 at 1920 x 1080 the kernel takes
+about 7.5 ms a frame on a shot with a blurred foreground and about 8 ms
+where most of the frame is blurred to the 48-pixel cap.
+What is in front of the focus plane and blurred is laid over the rest: a
+blurred foreground spreads over a sharp subject, its edge half
+see-through. What is behind spreads no further than the pixel's own
+blur, so a sharp foreground takes none of the background's. A frame
+where nothing is blurred is copied unchanged; depth and ids stay sharp.
+Under a blurred foreground's see-through edge, what lies behind it within
+its blur shows through, as a lens sees around the foreground: a sharp
+subject there shows as much as the background beside it, with no step at
+the subject's outline. The frame holds only what the camera sees, so
+what the foreground hides entirely is not there to show; accumulation
+draws that too.
+The aperture's shape is Karma's: a camera with a Karma Physical Lens
+shader (`kma_physicallens`, bound by `karma:camera:use_lensshader` and
+`karma:camera:material:binding`) whose Bokeh Shape is `poly` draws a
+polygon of its Number of Sides at its Bokeh Rotation, squeezed by its
+Anisotropy; anything else (an image bokeh, `map`, too) is drawn round.
+**Bokeh Cat Eye** (`th:bokehCatEye`, 0 to 1, default 0, or
+`TH_PLAYBLAST_BOKEH_CAT_EYE`) clips bokeh toward the frame's corners into
+almonds, as a lens barrel does; Karma has no such setting.
+**Accumulation** draws the frame again for points over the lens and
+averages them (below): right behind occluding edges, but slower, and
+noisy at few blur samples. Its lens points cover the same aperture the
+kernel draws (since v1.144.0; a disc before): the Karma Physical Lens's
+polygon at its rotation, or round, squeezed by its Anisotropy, spread as
+evenly over the polygon as over a disc. The cat eye is the kernel's
+alone. The two do not combine: with the kernel the
+lens is not sampled. Motion blur, when on, is still accumulated over the
+shutter, and the kernel blurs the averaged frame.
+
+Accumulation and motion blur come from drawing the frame several times
+and averaging the pictures (an accumulation buffer): each of the blur samples is drawn at its own
 moment in the shutter and through its own point on the lens, in groups of as
 many as a pixel has samples, and each group goes through the post pass
 before the groups are averaged. The samples' moments and lens points are
@@ -878,10 +932,14 @@ only the average comes back. The sample count is rounded up to a power of two, a
 least the samples a pixel and at most 64. A frame where nothing moves under
 the shutter and the lens is a pinhole is drawn once, as with the blurs off.
 
-Outside the farm, the stage's RenderSettings can set `th:motionBlur`,
-`th:depthOfField` (bools), `th:blurSamples` and `th:fps` (for velocities, in
-frames a second, default 24); unset, the delegate reads
-`TH_PLAYBLAST_MOTION_BLUR`, `TH_PLAYBLAST_DOF`, `TH_PLAYBLAST_BLUR_SAMPLES` and
+Outside the farm, the stage's RenderSettings can set `th:motionBlur`
+(bool), `th:dof` (`off`, `kernel` or `accumulate`; the older bool
+`th:depthOfField` still works, on meaning the kernel), `th:bokehCatEye`,
+`th:blurSamples` and `th:fps` (for velocities, in frames a second,
+default 24); unset, the delegate reads `TH_PLAYBLAST_MOTION_BLUR`,
+`TH_PLAYBLAST_DOF` (`kernel` or `accumulate`; `1`/`on` for the method in
+`TH_PLAYBLAST_DOF_METHOD`, the kernel unless it says `accumulate`;
+anything else off), `TH_PLAYBLAST_BLUR_SAMPLES` and
 `TH_PLAYBLAST_FPS`, which is how the farm worker passes the dialog's look and
 the shot's fps. Points move in a straight line from shutter open to close,
 and transforms through up to four keys; an instancer's per-instance

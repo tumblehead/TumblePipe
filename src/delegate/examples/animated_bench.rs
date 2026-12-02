@@ -123,6 +123,8 @@ fn view(s: &Scene, transforms: &[Mat4], version: u64, topology: u64) -> ThMeshVi
         key: 1,
         version,
         points_close: std::ptr::null(),
+        points_between: std::ptr::null(),
+        point_key_count: 0,
         transform_keys: std::ptr::null(),
         transform_key_count: 0,
         transparency: 0.0,

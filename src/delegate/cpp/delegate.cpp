@@ -221,9 +221,47 @@ TfToken const _tokFps("th:fps");
 // coverage and its alpha the coverage (src/composite.rs); unset,
 // TH_PLAYBLAST_ALPHA (1/true/on), else off (opaque over the black backdrop).
 TfToken const _tokAlpha("th:alpha");
-// Motion is sampled this many frames either side of the frame, and the
-// camera's shutter is held to that window.
+// Depth of field and its method (TP #135): "off", "kernel" (the bokeh
+// kernel over the finished picture, src/bokeh.rs) or "accumulate" (the
+// frame drawn again over th:blurSamples points of the lens); a toggle reads
+// as on/off. Unset: th:depthOfField as before (on/off), else
+// TH_PLAYBLAST_DOF (1/true/on, or kernel/accumulate); either "on" takes its
+// method from TH_PLAYBLAST_DOF_METHOD, else the kernel. Default off.
+TfToken const _tokDof("th:dof");
+// The bokeh kernel's cat eye: 0 to 1, how far toward the frame's corners
+// the lens barrel clips each bokeh (no Karma counterpart); unset,
+// TH_PLAYBLAST_BOKEH_CAT_EYE, else 0.
+TfToken const _tokCatEye("th:bokehCatEye");
+// The camera's Karma lens shader (KarmaCameraAPI): with it on, the bound
+// material's kma_physicallens gives the aperture's shape.
+TfToken const _tokUseLensShader("karma:camera:use_lensshader");
+TfToken const _tokLensMaterial("karma:camera:material:binding");
+
+// th:dof's word as a mode: 0 off, 1 kernel, 2 accumulate; -1 not one.
+int _DofMode(std::string const& name)
+{
+    std::string const n = TfStringToLower(TfStringTrim(name));
+    if (n == "off" || n == "0" || n == "false") return 0;
+    if (n == "kernel" || n == "on" || n == "1" || n == "true") return 1;
+    if (n == "accumulate" || n == "accumulation") return 2;
+    return -1;
+}
+
+// The aperture a camera's Karma Physical Lens gives (kma_physicallens:
+// bokeh_shape "poly" with numsides, else round; bokeh_rot; anisotropy).
+struct _LensShape
+{
+    uint32_t blades = 0;
+    float rotation = 0.0f;
+    float anisotropy = 0.0f;
+};
+
+// Motion is sampled this many frames either side of the frame at most, and
+// the camera's shutter is held to that window: transforms and points over
+// the render camera's shutter (ThRenderParam::interval).
 float const _motionWindow = 1.0f;
+// The render settings' camera, which husk hands the delegate as a setting.
+TfToken const _tokCamera("camera");
 
 // Draw on a background thread and return from Execute at once, as a
 // viewport needs; unset, TH_PLAYBLAST_INTERACTIVE, else on in Houdini's
@@ -523,11 +561,16 @@ int32_t _Draw(_Job const& job, ThFrame const& asked, _Image* out,
 // costly frame (ThRenderThread::Request). Cancelling whatever was drawing
 // starved the viewer: while the camera moved, each move cancelled a draft
 // that was nearly done, and nothing showed until the camera stopped.
+//
+// Every decision (what to draw next, what to cancel, what to publish, when
+// to draft) is the core's schedule's (src/schedule.rs, th_schedule_*,
+// property-tested in src/props_schedule.rs), called under `_mutex`; this
+// class keeps the thread, the frames and the images.
 class ThRenderThread
 {
 public:
     ThRenderThread(ThCache const* cache, std::mutex* cacheMutex)
-        : _cache(cache), _cacheMutex(cacheMutex), _thread([this] { _Run(); }) {}
+        : _cache(cache), _cacheMutex(cacheMutex), _schedule(th_schedule_create()), _thread([this] { _Run(); }) {}
 
     ~ThRenderThread()
     {
@@ -538,6 +581,7 @@ public:
         }
         _wake.notify_all();
         _thread.join();
+        th_schedule_free(_schedule);
     }
 
     // Give up the frame being drawn and anything queued; returns once the
@@ -546,9 +590,8 @@ public:
     {
         std::unique_lock<std::mutex> lock(_mutex);
         _frames.clear();
-        _next = 0;
         _job.reset();
-        if (_busy) {
+        if (th_schedule_stop(_schedule)) {
             _cancel.store(1, std::memory_order_relaxed);
             _idle.wait(lock, [this] { return !_busy; });
         }
@@ -563,13 +606,11 @@ public:
     {
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            if (_busy && (cancel || (_drawingFinal && frames.size() > 1))) {
+            if (th_schedule_request(_schedule, static_cast<uint32_t>(frames.size()), request, cancel ? 1u : 0u)) {
                 _cancel.store(1, std::memory_order_relaxed);
             }
             _job = std::move(job);
             _frames = std::move(frames);
-            _next = 0;
-            _request = request;
         }
         _wake.notify_all();
     }
@@ -585,22 +626,32 @@ public:
         return true;
     }
 
-    // How long the last finished (not draft) frame took to draw.
-    double LastFinalMs() const { return _lastFinalMs.load(std::memory_order_relaxed); }
+    // Whether `frame`'s request should start with a draft, and that draft
+    // into `*draft` (th_schedule_plan): when the frame costs more than its
+    // draft and the last finished frame took longer than 20 ms. The draft
+    // keeps the frame's look (occlusion, bounces, shadows) unless a draft
+    // that kept it took longer than 40 ms since a finished frame last came
+    // through; each time the camera settles the look gets another try, so a
+    // scene made lighter (or a light switched off) tumbles with it again.
+    bool Plan(ThFrame const& frame, ThFrame* draft)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return th_schedule_plan(_schedule, &frame, draft) != 0;
+    }
 
 private:
     void _Run()
     {
         std::unique_lock<std::mutex> lock(_mutex);
         for (;;) {
-            _wake.wait(lock, [this] { return _quit || _next < _frames.size(); });
+            uint32_t index = 0, last = 0;
+            uint64_t request = 0;
+            while (!_quit && !th_schedule_next(_schedule, &index, &last, &request)) _wake.wait(lock);
             if (_quit) return;
             std::shared_ptr<_Job const> job = _job;
-            ThFrame const frame = _frames[_next++];
-            bool const final = _next == _frames.size();
-            uint64_t const request = _request;
+            ThFrame const frame = _frames[index];
+            bool const final = last != 0;
             _busy = true;
-            _drawingFinal = final;
             _cancel.store(0, std::memory_order_relaxed);
             lock.unlock();
 
@@ -611,7 +662,6 @@ private:
             if (status == TH_OK) {
                 _spare.final = final;
                 _spare.request = request;
-                if (final) _lastFinalMs.store(ms, std::memory_order_relaxed);
                 if (std::getenv("TH_PLAYBLAST_TIMING")) {
                     std::fprintf(stderr, "hdThPlayblast: viewport %s %ux%u, %u samples%s (%u bounces)%s, %zu meshes: %.0f ms (core %.0f)\n",
                                  final ? "frame" : "draft", _spare.width, _spare.height, frame.samples,
@@ -624,14 +674,12 @@ private:
             job.reset();  // before Stop may return
 
             lock.lock();
-            if (status == TH_OK) {
+            // A failure drops the rest of its request (it would fail as well).
+            if (th_schedule_done(_schedule, status, ms, (frame.ao || frame.shadows) ? 1u : 0u)) {
                 std::swap(_latest, _spare);
                 ++_serial;
-            } else if (status != TH_CANCELLED && _request == request) {
-                _next = _frames.size();  // the rest of the request would fail as well
             }
             _busy = false;
-            _drawingFinal = false;
             _idle.notify_all();
         }
     }
@@ -642,17 +690,14 @@ private:
     std::condition_variable _wake;
     std::condition_variable _idle;
     bool _quit = false;
-    bool _busy = false;
-    bool _drawingFinal = false;  // the frame drawing is its request's last
+    bool _busy = false;  // in _Draw, for Stop to wait on
+    ThSchedule* _schedule;  // the decisions, under _mutex
     std::shared_ptr<_Job const> _job;
-    std::vector<ThFrame> _frames;  // the newest request's, drawn from _next
-    size_t _next = 0;
-    uint64_t _request = 0;
+    std::vector<ThFrame> _frames;  // the newest request's, as _schedule counts them
     std::atomic<uint32_t> _cancel{0};
     _Image _spare;   // drawn into (the thread's own)
     _Image _latest;  // the newest finished, until Take swaps it out
     uint64_t _serial = 0;
-    std::atomic<double> _lastFinalMs{0.0};
     std::thread _thread;  // last: starts once everything above is built
 };
 
@@ -707,7 +752,69 @@ struct ThRenderParam final : public HdRenderParam
 {
     std::atomic<bool> motion{false};
     std::shared_ptr<_Workers> workers = std::make_shared<_Workers>();
+
+    // The interval (frame-relative) prims sample their transforms over: the
+    // render camera's shutter, held to the motion window, so the samples
+    // land on its opening and closing as Karma's do; the whole window until
+    // that camera's shutter is known. Before the first frame, from the
+    // render settings' camera (husk's), whose sync comes before the prims'
+    // (cameras are sprims); then from each frame's camera.
+    std::mutex shutterMutex;
+    SdfPath settingsCamera;
+    SdfPath drawnCamera;
+    GfVec2f interval{-_motionWindow, _motionWindow};
 };
+
+// The interval a shutter samples transforms over: open..close held to the
+// motion window, as the frame holds it (ThRenderPass::_MakeFrame); false
+// when it is not open.
+bool _ShutterInterval(double open, double close, GfVec2f* out)
+{
+    float const o = static_cast<float>(std::clamp(open, -1.0 * _motionWindow, 1.0 * _motionWindow));
+    float const c = static_cast<float>(std::clamp(close, -1.0 * _motionWindow, 1.0 * _motionWindow));
+    if (!(c > o)) return false;
+    *out = GfVec2f(o, c);
+    return true;
+}
+
+// The interval prims sample their transforms over now.
+GfVec2f _SampleInterval(HdRenderParam* param)
+{
+    auto* p = static_cast<ThRenderParam*>(param);
+    if (!p) return GfVec2f(-_motionWindow, _motionWindow);
+    std::lock_guard<std::mutex> lock(p->shutterMutex);
+    return p->interval;
+}
+
+// Camera `id` synced with the shutter open..close: before the first frame,
+// the prims syncing after it sample over that shutter when it is the render
+// settings' camera and open. After it, the interval changes only with
+// every prim sampled again (_CameraDrawn), so the prims never hold samples
+// over two intervals.
+void _CameraSynced(HdRenderParam* param, SdfPath const& id, double open, double close)
+{
+    auto* p = static_cast<ThRenderParam*>(param);
+    GfVec2f interval;
+    if (!p || !_ShutterInterval(open, close, &interval)) return;
+    std::lock_guard<std::mutex> lock(p->shutterMutex);
+    if (p->drawnCamera.IsEmpty() && id == p->settingsCamera) p->interval = interval;
+}
+
+// A frame drawn through camera `id` with the shutter open..close: true when
+// the prims sampled over another interval, which is then this shutter's
+// (the caller has them sample it again; until they do, the frame resamples
+// what they have).
+bool _CameraDrawn(HdRenderParam* param, SdfPath const& id, double open, double close)
+{
+    auto* p = static_cast<ThRenderParam*>(param);
+    if (!p) return false;
+    std::lock_guard<std::mutex> lock(p->shutterMutex);
+    p->drawnCamera = id;
+    GfVec2f interval;
+    if (!_ShutterInterval(open, close, &interval) || interval == p->interval) return false;
+    p->interval = interval;
+    return true;
+}
 
 // Before a prim changes the arrays a background render reads: stop it.
 void _Edited(HdRenderParam* param)
@@ -752,20 +859,35 @@ struct _Shutter
 };
 
 // Keys (2 to 4) a transform sampled as `a` needs over the shutter: the two
-// ends, plus one for each sample strictly inside it.
+// ends, and enough evenly spread between them to put one on each sample
+// strictly inside where that can be done (src/blur.rs key_count).
 size_t _KeyCount(_XformSamples const& a, _Shutter const& s)
 {
-    size_t inside = 0;
-    for (size_t i = 0; i < a.count; ++i) {
-        if (a.times[i] > s.open && a.times[i] < s.close) ++inside;
+    uint32_t keys = 2;
+    if (th_transform_key_count(a.times.data(), static_cast<uint32_t>(a.count), s.open, s.close, &keys) != TH_OK) {
+        return 2;
     }
-    return std::min<size_t>(4, 2 + inside);
+    return keys;
 }
 
-// A sampled transform at `t`, or `still` when it has no samples.
+// A sampled transform at `t`, or `still` when it has no samples. Between two
+// samples it moves rigidly (th_transform_between), as the core moves keys:
+// HdTimeSampleArray::Resample blends matrices per element, which shrinks a
+// turning transform (flat at the middle of half a turn).
 GfMatrix4d _XformAt(_XformSamples const& a, float t, GfMatrix4d const& still)
 {
-    return a.count > 0 ? a.Resample(t) : still;
+    if (a.count == 0) return still;
+    if (a.count == 1 || t <= a.times[0]) return a.values[0];
+    if (t >= a.times[a.count - 1]) return a.values[a.count - 1];
+    size_t i = 1;
+    while (a.times[i] < t) ++i;
+    float const span = a.times[i] - a.times[i - 1];
+    double const u = span > 0.0f ? static_cast<double>(t - a.times[i - 1]) / static_cast<double>(span) : 1.0;
+    GfMatrix4d out;
+    if (th_transform_between(a.values[i - 1].GetArray(), a.values[i].GetArray(), u, out.GetArray()) != TH_OK) {
+        return a.Resample(t);
+    }
+    return out;
 }
 
 // A prim's transforms at keys across the shutter into `keys` (16 doubles
@@ -1130,6 +1252,21 @@ struct _PointMotion
 
     bool Moves() const { return samples.count >= 2 || !velocities.empty(); }
 
+    // Keys (2 to 4) the points need over the shutter open..close: as a
+    // transform's (th_transform_key_count), a key on each sample inside
+    // where evenly spread keys can put one; two for velocities, which move
+    // the points along a line (or a parabola, drawn as its chord).
+    size_t KeyCount(float open, float close) const
+    {
+        if (samples.count < 3) return 2;
+        uint32_t keys = 2;
+        if (th_transform_key_count(samples.times.data(), static_cast<uint32_t>(samples.count), open, close, &keys)
+            != TH_OK) {
+            return 2;
+        }
+        return keys;
+    }
+
     // The points `t` frames from now (at `fps`): the samples resampled and
     // made the points drawn by `prepare`, or `still` moved by the
     // velocities and accelerations. `still` when a resampled set does not
@@ -1177,6 +1314,62 @@ _PointMotion _ReadPointMotion(HdSceneDelegate* delegate, SdfPath const& id, HdTi
     }
     return out;
 }
+
+// A prim's points at `count` (2 to 4) keys evenly spread over a shutter,
+// three floats a point each: the opening (`open`), the keys between it and
+// the closing (`between`, key-major) and the closing (`close`); the core
+// draws the points straight from key to key (ThMeshView::points_between).
+// A key between that lies on the straight line from its neighbours at its
+// moment, to rounding, bends nothing and is left out, so a mesh moving
+// evenly carries two keys (and no more memory) however many samples it
+// has. `at(t)` gives the points at moment t.
+struct _PointKeys
+{
+    std::vector<float> open;
+    std::vector<float> between;
+    std::vector<float> close;
+
+    // The keys in all (2 to 4).
+    size_t Count() const { return open.empty() ? 0 : 2 + between.size() / open.size(); }
+
+    // Whether the points move over the shutter at all.
+    bool Moves() const { return open != close || !between.empty(); }
+
+    template <class At>
+    void Fill(size_t count, float s_open, float s_close, At const& at)
+    {
+        open = at(s_open);
+        close = at(s_close);
+        between.clear();
+        // The keys stay evenly spread, so all of those between are kept or
+        // none: none when every one is on the line.
+        bool bends = false;
+        for (size_t k = 1; k + 1 < count; ++k) {
+            float const u = static_cast<float>(k) / static_cast<float>(count - 1);
+            std::vector<float> const key = at(s_open + (s_close - s_open) * u);
+            if (key.size() != open.size() || close.size() != open.size()) {
+                between.clear();
+                return;
+            }
+            bends = bends || !_OnLine(key, u);
+            between.insert(between.end(), key.begin(), key.end());
+        }
+        if (!bends) between.clear();
+    }
+
+private:
+    // `key` where the straight line from the opening to the closing is at
+    // `u` of the way, to rounding.
+    bool _OnLine(std::vector<float> const& key, float u) const
+    {
+        for (size_t i = 0; i < key.size(); ++i) {
+            float const line = open[i] + (close[i] - open[i]) * u;
+            float const scale = 1.0f + std::max({std::abs(open[i]), std::abs(key[i]), std::abs(close[i])});
+            if (!(std::abs(key[i] - line) <= 1e-6f * scale)) return false;
+        }
+        return true;
+    }
+};
 
 // Primvar `name`'s values with its indices applied (one per face vertex for
 // an indexed face-varying primvar), or empty when it does not have that type.
@@ -1385,7 +1578,8 @@ public:
         SdfPath const& id = GetId();
         if (_SamplingMotion(param) && HdChangeTracker::IsTransformDirty(*dirtyBits, id)) {
             std::lock_guard<std::mutex> lock(_mutex);
-            delegate->SampleInstancerTransform(id, -_motionWindow, _motionWindow, &_xformSamples);
+            GfVec2f const interval = _SampleInterval(param);
+            delegate->SampleInstancerTransform(id, interval[0], interval[1], &_xformSamples);
         }
         if (HdChangeTracker::IsAnyPrimvarDirty(*dirtyBits, id)) {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -1397,6 +1591,16 @@ public:
             }
         }
         *dirtyBits &= ~HdChangeTracker::AllSceneDirtyBits;
+    }
+
+    // Its transform sampled again over `interval`, a new render camera's
+    // shutter (ThRenderPass::_FollowShutter); none when it sampled none.
+    void Resample(GfVec2f const& interval)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_xformSamples.count > 0) {
+            GetDelegate()->SampleInstancerTransform(GetId(), interval[0], interval[1], &_xformSamples);
+        }
     }
 
     // Keys (2 to 4) this instancer's transform, and its parents', need over
@@ -1526,9 +1730,24 @@ public:
             _metallic = 0.0f;
             _tiles.clear();
             _uvName = TfToken("st");
+            _hasLens = false;
             VtValue const resource = delegate->GetMaterialResource(GetId());
             if (resource.IsHolding<HdMaterialNetworkMap>()) {
-                _Read(HdConvertToHdMaterialNetwork2(resource.UncheckedGet<HdMaterialNetworkMap>()));
+                HdMaterialNetwork2 const net = HdConvertToHdMaterialNetwork2(resource.UncheckedGet<HdMaterialNetworkMap>());
+                _Read(net);
+                _hasLens = _ReadLens(net, &_lens);
+            }
+            if (std::getenv("TH_PLAYBLAST_DEBUG_LENS")) {
+                std::string nodes;
+                if (resource.IsHolding<HdMaterialNetworkMap>()) {
+                    for (auto const& [terminal, network] : resource.UncheckedGet<HdMaterialNetworkMap>().map) {
+                        for (auto const& node : network.nodes) {
+                            nodes += " " + terminal.GetString() + ":" + node.identifier.GetString();
+                        }
+                    }
+                }
+                std::fprintf(stderr, "hdThPlayblast: material %s (%s) lens %d:%s\n", GetId().GetText(),
+                             resource.GetTypeName().c_str(), _hasLens ? 1 : 0, nodes.c_str());
             }
         }
         *dirtyBits = HdMaterial::Clean;
@@ -1563,7 +1782,48 @@ public:
     float Roughness() const { return _roughness; }
     float Metallic() const { return _metallic; }
 
+    // A Karma lens material's aperture (TP #135), when it is one.
+    bool Lens(_LensShape* out) const
+    {
+        if (_hasLens) *out = _lens;
+        return _hasLens;
+    }
+
 private:
+    // The aperture of the network's kma_physicallens node, if it has one:
+    // its parameters as authored, Karma's defaults where not (circle, 6
+    // sides, 0 degrees, no anisotropy).
+    static bool _ReadLens(HdMaterialNetwork2 const& net, _LensShape* out)
+    {
+        static TfToken const lensType("kma_physicallens");
+        for (auto const& [path, node] : net.nodes) {
+            if (node.nodeTypeId != lensType) continue;
+            auto param = [&](char const* name) {
+                auto it = node.parameters.find(TfToken(name));
+                return it == node.parameters.end() ? VtValue() : it->second;
+            };
+            auto number = [](VtValue const& v, double fallback) {
+                if (v.IsHolding<float>()) return static_cast<double>(v.UncheckedGet<float>());
+                if (v.IsHolding<double>()) return v.UncheckedGet<double>();
+                if (v.IsHolding<int>()) return static_cast<double>(v.UncheckedGet<int>());
+                return fallback;
+            };
+            std::string const shape = TfStringToLower(_SettingString(param("bokeh_shape")));
+            _LensShape lens;
+            if (shape == "poly") {
+                lens.blades = static_cast<uint32_t>(std::max(3.0, number(param("numsides"), 6.0)));
+            }
+            lens.rotation = static_cast<float>(number(param("bokeh_rot"), 0.0));
+            lens.anisotropy = static_cast<float>(number(param("anisotropy"), 0.0));
+            *out = lens;
+            return true;
+        }
+        return false;
+    }
+
+    _LensShape _lens;
+    bool _hasLens = false;
+
     // A constant float out of a shader parameter: a float, a double, or the
     // mean of a colour (MaterialX standard_surface's opacity is a color3).
     static bool _Scalar(VtValue const& v, float* out)
@@ -1934,7 +2194,8 @@ public:
             _transform = delegate->GetTransform(id);
             _xformSamples.count = 0;
             if (motion) {
-                delegate->SampleTransform(id, -_motionWindow, _motionWindow, &_xformSamples);
+                GfVec2f const interval = _SampleInterval(param);
+                delegate->SampleTransform(id, interval[0], interval[1], &_xformSamples);
             }
         }
         _UpdateInstancer(delegate, dirtyBits);
@@ -1959,6 +2220,8 @@ public:
             // triangles and every per-corner primvar stay as they are.
             bool const othersDirty = (*dirtyBits & (HdChangeTracker::DirtyNormals | HdChangeTracker::DirtyWidths
                                                     | HdChangeTracker::DirtyPrimvar)) != 0;
+            _pointsOver = _SampleInterval(param);
+            _motionRead = motion;
             if (!topologyDirty && !othersDirty && pointsDirty && _UpdatePoints(delegate, motion)) {
                 g_pointUpdates.fetch_add(1, std::memory_order_relaxed);
             } else {
@@ -1985,10 +2248,29 @@ public:
     // The level a pass last refined it to (0 until one has).
     int SizedLevel() const { return _sizedLevel; }
 
+    // Its transform and points sampled again over `interval`, a new render
+    // camera's shutter (ThRenderPass::_FollowShutter); none when it sampled
+    // none.
+    void Resample(HdSceneDelegate* delegate, GfVec2f const& interval)
+    {
+        if (_xformSamples.count > 0) delegate->SampleTransform(GetId(), interval[0], interval[1], &_xformSamples);
+        _pointsOver = interval;
+        if (!_motionRead || _coarse.empty()) return;
+        HdExtComputationPrimvarDescriptorVector computed;
+        for (auto const& desc : delegate->GetExtComputationPrimvarDescriptors(GetId(), HdInterpolationVertex)) {
+            if (desc.name == HdTokens->points) computed.push_back(desc);
+        }
+        _PointMotion const m = _ReadMotion(delegate, computed, _coarse.size(), true);
+        if (_SameMotion(m)) return;
+        _motion = m;
+        _motionFor = std::make_tuple(~uint64_t(0), 0.0f, 0.0f, 0.0f);  // the keys again
+    }
+
     // Rebuild it refined to `level`, a pass's pick (ThRenderPass::_SizeRefinement).
     void Resize(HdSceneDelegate* delegate, int level, bool motion)
     {
         _sizedLevel = level;
+        _motionRead = motion;
         _Rebuild(delegate, motion);
         g_rebuilds.fetch_add(1, std::memory_order_relaxed);
     }
@@ -2211,9 +2493,10 @@ private:
         }
     }
 
-    // The shutter's motion of this mesh into `view`: its points at the
-    // opening and closing (from sampled points, else velocities), and its
-    // transforms at keys across it. Neither when it holds still.
+    // The shutter's motion of this mesh into `view`: its points at keys
+    // across it (from sampled points, 2 to 4 keys as its transforms take;
+    // else velocities, 2), and its transforms at keys across it. Neither
+    // when it holds still.
     void _Motion(ThMeshView* view, std::vector<double>* keys,
                  std::function<std::vector<GfMatrix4d>(float const*)> const& instancesAt,
                  size_t instancerKeys, _Shutter const& s, size_t instanceCount) const
@@ -2224,12 +2507,16 @@ private:
                 _motionFor = std::make_tuple(_version, s.open, s.close, s.fps);
                 ++_motionVersion;
                 auto const asAuthored = [](VtVec3fArray const& p) { return p; };
-                _open = _Drawn(_motion.At(_coarse, s.open, s.fps, asAuthored));
-                _close = _Drawn(_motion.At(_coarse, s.close, s.fps, asAuthored));
+                _keys.Fill(_motion.KeyCount(s.open, s.close), s.open, s.close,
+                           [&](float t) { return _Drawn(_motion.At(_coarse, t, s.fps, asAuthored)); });
             }
-            if (_open != _close) {
-                view->points = _open.data();
-                view->points_close = _close.data();
+            if (_keys.Moves()) {
+                view->points = _keys.open.data();
+                view->points_close = _keys.close.data();
+                if (!_keys.between.empty()) {
+                    view->points_between = _keys.between.data();
+                    view->point_key_count = static_cast<uint32_t>(_keys.Count());
+                }
                 // The GPU path's cached corners are of `points`.
                 view->version = _version + (_motionVersion << 32);
             }
@@ -2263,9 +2550,10 @@ private:
         return _AsArray<GfVec3f>(pointsValue);
     }
 
-    // The motion of `count` points over the window: sampled points
-    // (authored, or computed by skinning at each sample), else velocities
-    // (and accelerations); none without `motion`.
+    // The motion of `count` points over the render camera's shutter
+    // (`_pointsOver`): sampled points (authored, or computed by skinning at
+    // each sample), else velocities (and accelerations); none without
+    // `motion`.
     _PointMotion _ReadMotion(HdSceneDelegate* delegate, HdExtComputationPrimvarDescriptorVector const& computed,
                              size_t count, bool motion) const
     {
@@ -2276,11 +2564,11 @@ private:
         if (!computed.empty()) {
             HdExtComputationUtils::SampledValueStore<4> store;
             HdExtComputationUtils::SampleComputedPrimvarValues<4>(
-                computed, delegate, -_motionWindow, _motionWindow, 4, &store);
+                computed, delegate, _pointsOver[0], _pointsOver[1], 4, &store);
             auto it = store.find(HdTokens->points);
             if (it != store.end()) box = it->second;
         } else {
-            delegate->SamplePrimvar(id, HdTokens->points, -_motionWindow, _motionWindow, &box);
+            delegate->SamplePrimvar(id, HdTokens->points, _pointsOver[0], _pointsOver[1], &box);
         }
         return _ReadPointMotion(delegate, id, box, count, [](VtVec3fArray const& p) { return p; }, true);
     }
@@ -2709,10 +2997,14 @@ private:
     GfMatrix4d _transform{1.0};
     _XformSamples _xformSamples;
     _PointMotion _motion;  // of the coarse points
-    // The points at the last drawn shutter's opening and closing, and what
-    // they were made for (version, open, close, fps).
-    mutable std::vector<float> _open;
-    mutable std::vector<float> _close;
+    // The interval (frame-relative) the points were sampled over, the
+    // render camera's shutter then (ThRenderParam::interval); and whether
+    // they were (motion blur on when they were read).
+    GfVec2f _pointsOver{-_motionWindow, _motionWindow};
+    bool _motionRead = false;
+    // The points at the last drawn shutter's keys, and what they were made
+    // for (version, open, close, fps).
+    mutable _PointKeys _keys;
     mutable std::tuple<uint64_t, float, float, float> _motionFor{~uint64_t(0), 0.0f, 0.0f, 0.0f};
     mutable uint64_t _motionVersion = 0;
     std::vector<float> _points;
@@ -2836,16 +3128,29 @@ public:
             _transform = delegate->GetTransform(id);
             _xformSamples.count = 0;
             if (motion) {
-                delegate->SampleTransform(id, -_motionWindow, _motionWindow, &_xformSamples);
+                GfVec2f const interval = _SampleInterval(param);
+                delegate->SampleTransform(id, interval[0], interval[1], &_xformSamples);
             }
         }
         this->_UpdateInstancer(delegate, dirtyBits);
         HdInstancer::_SyncInstancerAndParents(delegate->GetRenderIndex(), this->GetInstancerId());
         if (HdChangeTracker::IsTopologyDirty(*dirtyBits, id) || HdChangeTracker::IsAnyPrimvarDirty(*dirtyBits, id)
             || (*dirtyBits & HdChangeTracker::DirtyWidths)) {
+            _pointsOver = _SampleInterval(param);
             _Rebuild(delegate, motion);
         }
         *dirtyBits &= ~HdChangeTracker::AllSceneDirtyBits;
+    }
+
+    // Its transform and points sampled again over `interval`, as
+    // ThMesh::Resample.
+    void Resample(HdSceneDelegate* delegate, GfVec2f const& interval)
+    {
+        if (_xformSamples.count > 0) delegate->SampleTransform(this->GetId(), interval[0], interval[1], &_xformSamples);
+        _pointsOver = interval;
+        if (!_motionRead || _points.empty()) return;
+        _motion = _ReadMotion(delegate, _points.size() / 3);
+        ++_version;  // the keys again
     }
 
     // Fill `view` from this prim, as ThMesh::View does; false when it has
@@ -2899,7 +3204,7 @@ public:
         view->transform_count = static_cast<uint32_t>(transforms->size() / 16);
         if (!shutter.on) return true;
 
-        // The points at the shutter's opening and closing.
+        // The points at keys across the shutter (as ThMesh::_Motion).
         size_t const n = _points.size() / 3;
         // Refilled only when rebuilt or the shutter changed: a background
         // frame may still be reading them.
@@ -2908,17 +3213,19 @@ public:
             VtVec3fArray still(n);
             std::memcpy(still.data(), _points.data(), n * sizeof(GfVec3f));
             auto const deindexed = [this](VtVec3fArray const& p) { return _Deindexed(p); };
-            auto fill = [&](std::vector<float>& out, float t) {
+            _keys.Fill(_motion.KeyCount(shutter.open, shutter.close), shutter.open, shutter.close, [&](float t) {
                 VtVec3fArray const p = _motion.At(still, t, shutter.fps, deindexed);
                 float const* f = reinterpret_cast<float const*>(p.cdata());
-                out.assign(f, f + n * 3);
-            };
-            fill(_open, shutter.open);
-            fill(_close, shutter.close);
+                return std::vector<float>(f, f + n * 3);
+            });
         }
-        if (_motion.Moves() && _open.size() == _points.size() && _open != _close) {
-            view->points = _open.data();
-            view->points_close = _close.data();
+        if (_motion.Moves() && _keys.open.size() == _points.size() && _keys.Moves()) {
+            view->points = _keys.open.data();
+            view->points_close = _keys.close.data();
+            if (!_keys.between.empty()) {
+                view->points_between = _keys.between.data();
+                view->point_key_count = static_cast<uint32_t>(_keys.Count());
+            }
         }
         // The transforms at keys across it.
         if (size_t const count = _TransformKeys(keys, _xformSamples, _transform, instanced, instancesAt,
@@ -3022,14 +3329,22 @@ private:
             }
         }
 
-        if (!motion) return;
+        _motionRead = motion;
+        if (motion) _motion = _ReadMotion(delegate, points.size());
+    }
+
+    // The motion of its `count` points over the render camera's shutter
+    // (`_pointsOver`): sampled, else velocities (and accelerations).
+    _PointMotion _ReadMotion(HdSceneDelegate* delegate, size_t count) const
+    {
+        SdfPath const& id = this->GetId();
         HdTimeSampleArray<VtValue, 4> box;
         box.count = 0;
-        delegate->SamplePrimvar(id, HdTokens->points, -_motionWindow, _motionWindow, &box);
+        delegate->SamplePrimvar(id, HdTokens->points, _pointsOver[0], _pointsOver[1], &box);
         // Velocities are per point, and indexed curves' points are per curve
         // vertex: only curves without indices read them.
-        _motion = _ReadPointMotion(delegate, id, box, points.size(),
-                                   [this](VtVec3fArray const& p) { return _Deindexed(p); }, _indices.empty());
+        return _ReadPointMotion(delegate, id, box, count,
+                                [this](VtVec3fArray const& p) { return _Deindexed(p); }, _indices.empty());
     }
 
     GfMatrix4d _transform{1.0};
@@ -3046,10 +3361,13 @@ private:
     std::vector<float> _colors;
     uint32_t _colorInterp = 0;
     _PointMotion _motion;  // of `_points`
-    // The points at the last drawn shutter's opening and closing, and what
-    // they were made for (version, open, close, fps).
-    mutable std::vector<float> _open;
-    mutable std::vector<float> _close;
+    // The interval its points were sampled over, and whether they were (as
+    // ThMesh's).
+    GfVec2f _pointsOver{-_motionWindow, _motionWindow};
+    bool _motionRead = false;
+    // The points at the last drawn shutter's keys, and what they were made
+    // for (version, open, close, fps).
+    mutable _PointKeys _keys;
     mutable std::tuple<uint64_t, float, float, float> _motionFor{~uint64_t(0), 0.0f, 0.0f, 0.0f};
     uint64_t _version = 0;
 };
@@ -3212,7 +3530,7 @@ private:
 };
 
 // -----------------------------------------------------------------------------
-// Camera: Hydra's, plus its transform sampled over the motion window.
+// Camera: Hydra's, plus its transform sampled over its shutter.
 // -----------------------------------------------------------------------------
 
 class ThCamera final : public HdCamera
@@ -3225,11 +3543,20 @@ public:
         // A frame copies the camera (ThRenderPass::_MakeFrame).
         _Changed(param);
         bool const moved = *dirtyBits & HdCamera::DirtyTransform;
+        if ((*dirtyBits & HdCamera::DirtyParams) && !GetId().IsEmpty()) {
+            _ReadLensShader(delegate);
+        }
         HdCamera::Sync(delegate, param, dirtyBits);
-        if (moved) {
+        // Sampled over its own shutter (a frame drawn through it is drawn
+        // over that), and the prims over it when it is the render camera.
+        _CameraSynced(param, GetId(), GetShutterOpen(), GetShutterClose());
+        GfVec2f interval(0.0f);
+        bool const open = _ShutterInterval(GetShutterOpen(), GetShutterClose(), &interval);
+        if (moved || interval != _sampledOver) {
             _samples.count = 0;
-            if (_SamplingMotion(param) && !GetId().IsEmpty()) {
-                delegate->SampleTransform(GetId(), -_motionWindow, _motionWindow, &_samples);
+            _sampledOver = interval;
+            if (open && _SamplingMotion(param) && !GetId().IsEmpty()) {
+                delegate->SampleTransform(GetId(), interval[0], interval[1], &_samples);
             }
         }
     }
@@ -3241,17 +3568,51 @@ public:
         if (!s.on || _samples.count < 2) return 0;
         size_t const count = _KeyCount(_samples, s);
         bool moves = false;
-        GfMatrix4d const first = _samples.Resample(s.At(0, count));
+        GfMatrix4d const first = _XformAt(_samples, s.At(0, count), GfMatrix4d(1.0));
         for (size_t k = 0; k < count; ++k) {
-            GfMatrix4d const m = _samples.Resample(s.At(k, count));
+            GfMatrix4d const m = _XformAt(_samples, s.At(k, count), GfMatrix4d(1.0));
             moves = moves || m != first;
             std::copy(m.GetArray(), m.GetArray() + 16, out + k * 16);
         }
         return moves ? static_cast<uint32_t>(count) : 0;
     }
 
+    // The Karma lens material the camera uses (karma:camera:use_lensshader
+    // on, its karma:camera:material:binding), empty without one (TP #135).
+    SdfPath const& LensMaterial() const { return _lensMaterial; }
+    // karma:camera:use_lensshader is on.
+    bool UsesLensShader() const { return _useLens; }
+
 private:
+    void _ReadLensShader(HdSceneDelegate* delegate)
+    {
+        _lensMaterial = SdfPath();
+        _useLens = false;
+        bool use = false;
+        if (!_Toggle(delegate->Get(GetId(), _tokUseLensShader), &use) || !use) return;
+        _useLens = true;
+        // A relationship: a scene delegate may pass it as a camera parameter,
+        // or not at all (husk's passes no relationships: then the frame takes
+        // the scene's lens material, _Aperture).
+        VtValue binding = delegate->GetCameraParamValue(GetId(), _tokLensMaterial);
+        if (binding.IsEmpty()) binding = delegate->Get(GetId(), _tokLensMaterial);
+        if (binding.IsHolding<SdfPath>()) {
+            _lensMaterial = binding.UncheckedGet<SdfPath>();
+        } else if (binding.IsHolding<SdfPathVector>() && !binding.UncheckedGet<SdfPathVector>().empty()) {
+            _lensMaterial = binding.UncheckedGet<SdfPathVector>()[0];
+        } else if (std::string const s = _SettingString(binding); SdfPath::IsValidPathString(s)) {
+            _lensMaterial = SdfPath(s);
+        }
+        if (std::getenv("TH_PLAYBLAST_DEBUG_LENS")) {
+            std::fprintf(stderr, "hdThPlayblast: camera %s lens material <%s> (binding holds %s)\n", GetId().GetText(),
+                         _lensMaterial.GetText(), binding.GetTypeName().c_str());
+        }
+    }
+
     _XformSamples _samples;
+    SdfPath _lensMaterial;
+    bool _useLens = false;
+    GfVec2f _sampledOver{0.0f};  // the shutter interval _samples span
 };
 
 // -----------------------------------------------------------------------------
@@ -3273,6 +3634,22 @@ std::vector<std::pair<TfToken, uint32_t>> const& _LightKinds()
 }
 
 TfToken const _tokTreatAsPoint("treatAsPoint");
+TfToken const _tokShadowPoints("th:shadowPoints");
+
+// th:shadowPoints (a token or string "auto", "4", "9" or "16", or an int):
+// the points a rect or disk light asks to cast its shadow from; 0 (auto,
+// unset or anything else) the default.
+uint32_t _LightShadowPoints(VtValue const& v)
+{
+    std::string text;
+    if (v.IsHolding<TfToken>()) text = v.UncheckedGet<TfToken>().GetString();
+    else if (v.IsHolding<std::string>()) text = v.UncheckedGet<std::string>();
+    else if (v.IsHolding<int>()) text = std::to_string(v.UncheckedGet<int>());
+    if (text == "4") return 4u;
+    if (text == "9") return 9u;
+    if (text == "16") return 16u;
+    return 0u;
+}
 
 float _LightFloat(VtValue const& v, float fallback)
 {
@@ -3334,6 +3711,7 @@ public:
                 _light.height = _LightFloat(get(HdLightTokens->height), 1.0f);
                 _light.length = _LightFloat(get(HdLightTokens->length), 1.0f);
                 _light.no_shadow = _LightBool(get(HdLightTokens->shadowEnable), true) ? 0u : 1u;
+                _light.shadow_points = _LightShadowPoints(get(_tokShadowPoints));
                 // ShapingAPI, its defaults when not applied: no cone (90),
                 // no focus.
                 _light.cone_angle = _LightFloat(get(HdLightTokens->shapingConeAngle), 90.0f);
@@ -3398,11 +3776,13 @@ private:
     bool _synced = false;
 };
 
-// What a pass blurs (th:motionBlur, th:depthOfField, th:blurSamples, th:fps).
+// What a pass blurs (th:motionBlur, th:dof or th:depthOfField, th:blurSamples, th:fps).
 struct _BlurSettings
 {
     bool motion = false;
     bool dof = false;
+    bool kernel = true;    // th:dof "kernel": the bokeh kernel, not accumulation
+    float catEye = 0.0f;   // th:bokehCatEye
     int samples = _defaultBlurSamples;
     float fps = 24.0f;
 };
@@ -3436,16 +3816,11 @@ struct _PassSettings
 
     auto Tie() const
     {
-        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, bounces, shadows, alpha, blur.motion, blur.dof, blur.samples,
-                               blur.fps, interactive, screenSized, gpu, linearDepth);
+        return std::make_tuple(samples, shading, lighting, cullBack, opaque, ao, bounces, shadows, alpha, blur.motion, blur.dof,
+                               blur.kernel, blur.catEye, blur.samples, blur.fps, interactive, screenSized, gpu, linearDepth);
     }
     bool operator==(_PassSettings const& o) const { return Tie() == o.Tie(); }
 };
-
-// A full frame that took longer than this is drawn first as a draft (one
-// sample, no ambient occlusion or blur) while the viewport waits for it:
-// a moving camera is then drawn as drafts, at the rate a viewport plays.
-double const _draftAboveMs = 20.0;
 
 // -----------------------------------------------------------------------------
 // Render pass
@@ -3506,6 +3881,7 @@ protected:
             return;
         }
         _PassSettings const settings = _settings();
+        _FollowShutter(state, settings);
         // A new depth buffer reads as nothing drawn until a frame is
         // published, not as zeros (the near plane, or at the camera when
         // linear): the viewer may pick a tumble pivot from it at once.
@@ -3522,6 +3898,45 @@ protected:
     }
 
 private:
+    // Prims sample their transforms over the render camera's shutter
+    // (ThRenderParam::interval), from the sync on when that camera is
+    // known then. When this frame's shutter is another (husk's --camera
+    // with no render settings, a new camera, a changed shutter), they
+    // sample it again here, before the frame is gathered.
+    void _FollowShutter(HdRenderPassStateSharedPtr const& state, _PassSettings const& settings)
+    {
+        HdCamera const* camera = state->GetCamera();
+        HdRenderIndex& index = *GetRenderIndex();
+        HdRenderParam* param = index.GetRenderDelegate()->GetRenderParam();
+        if (!settings.blur.motion || !camera
+            || !_CameraDrawn(param, camera->GetId(), camera->GetShutterOpen(), camera->GetShutterClose())) {
+            return;
+        }
+        _workers->Edited();  // nothing may draw the prims while they change
+        GfVec2f const interval = _SampleInterval(param);
+        SdfPathVector const ids = index.GetRprimIds();
+        std::set<SdfPath> instancers;
+        for (SdfPath const& id : ids) {
+            HdRprim const* rprim = index.GetRprim(id);
+            for (SdfPath at = rprim ? rprim->GetInstancerId() : SdfPath(); !at.IsEmpty() && instancers.insert(at).second;) {
+                HdInstancer* instancer = index.GetInstancer(at);
+                if (auto* th = dynamic_cast<ThInstancer*>(instancer)) th->Resample(interval);
+                at = instancer ? instancer->GetParentId() : SdfPath();
+            }
+        }
+        WorkParallelForN(ids.size(), [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                // The prims are the delegate's own (ThRenderDelegate::CreateRprim).
+                auto* rprim = const_cast<HdRprim*>(index.GetRprim(ids[i]));
+                HdSceneDelegate* delegate = index.GetSceneDelegateForRprim(ids[i]);
+                if (!rprim || !delegate) continue;
+                if (auto* mesh = dynamic_cast<ThMesh*>(rprim)) mesh->Resample(delegate, interval);
+                else if (auto* curves = dynamic_cast<ThCurves*>(rprim)) curves->Resample(delegate, interval);
+                else if (auto* points = dynamic_cast<ThPoints*>(rprim)) points->Resample(delegate, interval);
+            }
+        });
+    }
+
     // husk: draw the frame here and return with it in the buffers.
     void _ExecuteNow(HdRenderPassStateSharedPtr const& state, TfTokenVector const& renderTags,
                      _PassSettings const& settings, _Bindings const& buffers)
@@ -3617,19 +4032,17 @@ private:
             // One of another size could not be shown: no use finishing it.
             bool const resized = width != _key.width || height != _key.height || buffers.identity != _key.buffers;
             _requested = _Clock::now();
+            // A full frame slower than 20 ms is drawn first as a draft (one
+            // sample, no blur or bokeh: th_draft_frame) while the viewport
+            // waits for it: a moving camera is then drawn as drafts, at the
+            // rate a viewport plays. The draft keeps the frame's look, so a
+            // tumbling camera sees the lighting the frame settles on, until a
+            // draft with it takes longer than 40 ms (the Cornell box at
+            // 1525x1059 on an RTX 3070: 23 ms a draft with its look, 16
+            // flat); src/schedule.rs decides.
             std::vector<ThFrame> frames;
-            double const last = _thread->LastFinalMs();
-            bool const costly = frame.samples > 1 || frame.ao || frame.shadows || frame.blur_samples > 1;
-            if (costly && (last == 0.0 || last > _draftAboveMs)) {
-                ThFrame draft = frame;
-                draft.samples = 1;
-                draft.ao = 0;
-                draft.shadows = 0;
-                draft.blur_samples = 0;
-                draft.motion = 0;
-                draft.camera_keys = 0;
-                frames.push_back(draft);
-            }
+            ThFrame draft = frame;
+            if (_thread->Plan(frame, &draft)) frames.push_back(draft);
             frames.push_back(frame);
             auto const t2 = _Clock::now();
             _started = _Gather(state, renderTags, shutter, buffers, settings.cullBack);
@@ -3646,7 +4059,13 @@ private:
         auto const t4 = _Clock::now();
         takeMs = ms(t3, t4);
         bool draft = false;
-        if (taken && image.width == width && image.height == height) {
+        // An image of another size is dropped (its request's successor
+        // brings one of this size); the newest request's finished frame
+        // converges the pass (th_schedule_shown).
+        uint32_t const shown = taken ? th_schedule_shown(image.request, image.final ? 1u : 0u, image.width,
+                                                         image.height, width, height, _request)
+                                     : 0u;
+        if (shown & 1u) {
             _Publish(buffers, image);
             publishMs = ms(t4, _Clock::now());
             published = true;
@@ -3654,7 +4073,7 @@ private:
             if (image.request == _request && _started) {
                 _workers->Drawn(_StatsOf(*_started, image.final ? _startedSamples : 1, !image.final));
             }
-            if (image.final && image.request == _request) _converged = true;
+            if (shown & 2u) _converged = true;
         }
         // TH_PLAYBLAST_TIMING=1: what each Execute that started a frame or
         // published one cost the viewer's thread, how long after the
@@ -3751,7 +4170,8 @@ private:
             shutter->close = static_cast<float>(std::clamp(camera->GetShutterClose(), -1.0 * _motionWindow, 1.0 * _motionWindow));
             shutter->on = shutter->close > shutter->open;
         }
-        if (blur.motion || blur.dof) {
+        // The kernel's depth of field draws no layers of its own.
+        if (blur.motion || (blur.dof && !blur.kernel)) {
             frame.blur_samples = static_cast<uint32_t>(std::max(1, blur.samples));
         }
         frame.motion = shutter->on ? 1u : 0u;
@@ -3762,8 +4182,42 @@ private:
             frame.focal_length = camera->GetFocalLength();
             frame.f_stop = camera->GetFStop();
             frame.focus_distance = camera->GetFocusDistance();
+            _Aperture(camera, blur, &frame);
         }
         return frame;
+    }
+
+    // The kernel's depth of field and its aperture (TP #135): the camera's
+    // Karma lens material's shape when it has one, else round. A camera
+    // whose lens shader is on but whose binding Hydra does not pass takes
+    // the first material, in path order, with a kma_physicallens.
+    void _Aperture(HdCamera const* camera, _BlurSettings const& blur, ThFrame* frame) const
+    {
+        frame->dof_kernel = blur.kernel ? 1u : 0u;
+        frame->aperture_cat_eye = blur.catEye;
+        auto const* thCamera = dynamic_cast<ThCamera const*>(camera);
+        if (!thCamera || !thCamera->UsesLensShader()) return;
+        HdRenderIndex& index = *GetRenderIndex();
+        _LensShape lens;
+        bool found = false;
+        if (!thCamera->LensMaterial().IsEmpty()) {
+            auto const* material =
+                dynamic_cast<ThMaterial const*>(index.GetSprim(HdPrimTypeTokens->material, thCamera->LensMaterial()));
+            found = material && material->Lens(&lens);
+        } else {
+            for (SdfPath const& id : index.GetSprimSubtree(HdPrimTypeTokens->material, SdfPath::AbsoluteRootPath())) {
+                auto const* material = dynamic_cast<ThMaterial const*>(index.GetSprim(HdPrimTypeTokens->material, id));
+                if (material && material->Lens(&lens)) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (found) {
+            frame->aperture_blades = lens.blades;
+            frame->aperture_rotation = lens.rotation;
+            frame->aperture_anisotropy = lens.anisotropy;
+        }
     }
 
     // A mesh the pass draws: visible, and of a render tag (purpose) the
@@ -3899,11 +4353,12 @@ private:
                                  lit ? "" : " off\n");
                     if (lit) {
                         std::fprintf(stderr, ": intensity %g, colour %g %g %g, %g K, normalize %u, point %u, "
-                                     "angle %g, radius %g, %g x %g, length %g, at %g %g %g%s\n",
+                                     "angle %g, radius %g, %g x %g, length %g, at %g %g %g%s, shadow points %u\n",
                                      light.intensity, light.color[0], light.color[1], light.color[2],
                                      light.temperature, light.normalize, light.point, light.angle, light.radius,
                                      light.width, light.height, light.length, light.transform[12],
-                                     light.transform[13], light.transform[14], light.no_shadow ? ", no shadow" : "");
+                                     light.transform[13], light.transform[14], light.no_shadow ? ", no shadow" : "",
+                                     light.shadow_points);
                     }
                 }
             }
@@ -4052,6 +4507,7 @@ public:
     HdRenderSettingDescriptorList GetRenderSettingDescriptors() const override
     {
         static char const* const shadings[] = {"lit", "clay", "albedo", "occlusion"};
+        static char const* const dofs[] = {"off", "kernel", "accumulate"};
         bool const viewer = _Truthy(GetRenderSetting(_tokHoudiniViewport));
         bool const interactive = _SettingOr(GetRenderSetting(_tokInteractive), "TH_PLAYBLAST_INTERACTIVE", viewer);
         int samples = _defaultSamples;
@@ -4071,7 +4527,8 @@ public:
             {"Cull Back Faces", _tokCull, VtValue(_CullBack(_EnvLower("TH_PLAYBLAST_CULL")))},
             {"Samples per Pixel", _tokSamples, VtValue(samples)},
             {"Motion Blur", _tokMotionBlur, VtValue(_SettingOn(unset, "TH_PLAYBLAST_MOTION_BLUR"))},
-            {"Depth of Field", _tokDepthOfField, VtValue(_SettingOn(unset, "TH_PLAYBLAST_DOF"))},
+            {"Depth of Field (off, kernel or accumulate)", _tokDof, VtValue(std::string(dofs[_DofFromEnv()]))},
+            {"Bokeh Cat Eye", _tokCatEye, VtValue(static_cast<float>(_SettingNumber(unset, "TH_PLAYBLAST_BOKEH_CAT_EYE", 0.0)))},
             {"Blur Samples", _tokBlurSamples,
              VtValue(static_cast<int>(_SettingNumber(unset, "TH_PLAYBLAST_BLUR_SAMPLES", _defaultBlurSamples)))},
             {"Transparent Background", _tokAlpha, VtValue(_SettingOr(unset, "TH_PLAYBLAST_ALPHA", interactive))},
@@ -4266,7 +4723,11 @@ private:
         // The occlusion shading is the occlusion alone: never white.
         if (s.shading == 3) s.ao = true;
         s.blur.motion = _SettingOn(GetRenderSetting(_tokMotionBlur), "TH_PLAYBLAST_MOTION_BLUR");
-        s.blur.dof = _SettingOn(GetRenderSetting(_tokDepthOfField), "TH_PLAYBLAST_DOF");
+        int const dof = _DofSetting(GetRenderSetting(_tokDof), GetRenderSetting(_tokDepthOfField));
+        s.blur.dof = dof != 0;
+        s.blur.kernel = dof != 2;
+        s.blur.catEye = static_cast<float>(
+            std::clamp(_SettingNumber(GetRenderSetting(_tokCatEye), "TH_PLAYBLAST_BOKEH_CAT_EYE", 0.0), 0.0, 1.0));
         s.blur.samples = static_cast<int>(_SettingNumber(GetRenderSetting(_tokBlurSamples),
                                                          "TH_PLAYBLAST_BLUR_SAMPLES", _defaultBlurSamples));
         s.blur.fps = static_cast<float>(_SettingNumber(GetRenderSetting(_tokFps), "TH_PLAYBLAST_FPS", 24.0));
@@ -4280,10 +4741,44 @@ private:
         return s;
     }
 
+    // Depth of field's mode (_DofMode) from th:dof, else th:depthOfField
+    // (on/off), else the environment (_DofFromEnv).
+    static int _DofSetting(VtValue const& dof, VtValue const& legacy)
+    {
+        bool on = false;
+        if (_Toggle(dof, &on)) return on ? _DofMethodFromEnv() : 0;
+        if (int const mode = _DofMode(_SettingString(dof)); mode >= 0) return mode;
+        if (_Toggle(legacy, &on)) return on ? _DofMethodFromEnv() : 0;
+        return _DofFromEnv();
+    }
+
+    // TH_PLAYBLAST_DOF: kernel, accumulate or off by name, else 1/true/on
+    // with TH_PLAYBLAST_DOF_METHOD's method; unset, off.
+    static int _DofFromEnv()
+    {
+        std::string const env = _EnvLower("TH_PLAYBLAST_DOF");
+        if (env == "kernel" || env == "accumulate") return _DofMode(env);
+        return (env == "1" || env == "true" || env == "on") ? _DofMethodFromEnv() : 0;
+    }
+
+    // TH_PLAYBLAST_DOF_METHOD: "accumulate" (2), else the kernel (1).
+    static int _DofMethodFromEnv() { return _EnvLower("TH_PLAYBLAST_DOF_METHOD") == "accumulate" ? 2 : 1; }
+
     // Prims sample their motion while th:motionBlur is on.
     void _UpdateParam()
     {
         _param.motion = _SettingOn(GetRenderSetting(_tokMotionBlur), "TH_PLAYBLAST_MOTION_BLUR");
+        // husk hands the render settings' camera relationship over as a
+        // setting (a path list): the render camera before a frame is drawn.
+        VtValue const camera = GetRenderSetting(_tokCamera);
+        SdfPath path;
+        if (camera.IsHolding<SdfPath>()) {
+            path = camera.UncheckedGet<SdfPath>();
+        } else if (camera.IsHolding<SdfPathVector>() && !camera.UncheckedGet<SdfPathVector>().empty()) {
+            path = camera.UncheckedGet<SdfPathVector>().front();
+        }
+        std::lock_guard<std::mutex> lock(_param.shutterMutex);
+        _param.settingsCamera = path;
     }
 
     HdResourceRegistrySharedPtr _registry;

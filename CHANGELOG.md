@@ -12,6 +12,33 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.143.0 — 2026-12-01
+
+### Features
+- feat(playblast): a Light Bounces setting from the nodes to the farm (TP #128) (`83bcab41`)
+- feat(tumbleview): th:bounces and TH_PLAYBLAST_BOUNCES (TP #128) (`8fe4448c`)
+- feat(tumbleview): radiance cascades bounce light more than once (TP #128) (`fdf224d4`)
+- feat(radial): Alt+D in a SOP network follows the selected import node's asset (`073701c9`)
+
+### Fixes
+- fix(radial): the Alt+D click opens what the ring shows, from import nodes only (`6a3fb17c`)
+
+### Refactors
+- refactor(radial): the Alt+D department jump moves to Radial (`0d7886ab`)
+
+### Documentation
+- docs(farm): a repair's Step rule and the scene comp's hold no longer call every stepped render a check render (`35d08045`)
+- docs: light bounces for TumbleView's radiance cascades (TP #128) (`3d3abd32`)
+- docs(radial): Alt+D reads import nodes only; v1.143.0 upgrading note (`e49105ef`)
+- docs(radial): the Alt+D calls are checked from both sides (`80119f78`)
+
+### Tests
+- test(tumbleview): the kept-topology test compares Arcs, not freed addresses (`98f7db00`)
+- test(radial): properties for what Radial's Alt+D ring calls in TumblePipe (`fd4c0405`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.142.0 (`cb85de32`)
+
 ## v1.142.0 — 2026-12-01
 
 ### Features

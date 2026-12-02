@@ -81,6 +81,7 @@ fn plain<'a>(points: &'a [Vec3], triangles: &'a [[u32; 3]], transforms: &'a [Mat
         transforms,
         key: None,
         points_close: None,
+        points_between: &[],
         transform_keys: &[],
         opacity: 1.0,
         cull: crate::raster::Cull::Nothing,
@@ -304,6 +305,8 @@ proptest! {
             key: 0,
             version: 0,
             points_close: std::ptr::null(),
+            points_between: std::ptr::null(),
+            point_key_count: 0,
             transform_keys: std::ptr::null(),
             transform_key_count: 0,
             transparency: 0.0, cull: 0, no_shadow: 0, highlight: 0, specular: 0.0, roughness: 0.0, metallic: 0.0, topology: 0,
@@ -941,6 +944,59 @@ fn turn_about(angle: f64, at: [f64; 3]) -> Mat4 {
     math::mul(&math::mul(&translation(-at[0], -at[1], -at[2]), &rot), &translation(at[0], at[1], at[2]))
 }
 
+/// A camera turning by `angle` about its eye and sliding by `slide` over the
+/// shutter, drawn as the camera moving and as the world moving the other
+/// way, both with `keys` keys on the camera's path.
+///
+/// The keys are evenly spread along the camera's rigid path (its turn and
+/// slide a share k / (keys - 1) of the way), so both draws agree at every
+/// key. Between keys they cannot agree exactly, though both move rigidly
+/// ([`blur::between`]: the turn slerped, the translation along a line, as
+/// Karma does): the world's keys `T C_k^-1 C_0` carry a translation that
+/// turns with the camera, `(t - e_k) R_k^T`, which `between` moves along a
+/// line where the camera's view of it sweeps an arc. With a turn and a
+/// slide that leaves the line by about `s (1 - s) * turn * slide` over a
+/// segment. Two keys put that at up to 0.2 px mid-shutter here, which
+/// flips edge samples: 29 of the 30 allowed on the saved seed (32 when
+/// transform keys were blended per element), 21 at worst over 400 cases
+/// (18 then). Each extra key cuts a segment's turn and slide both, so
+/// `MAX_KEYS` (three segments) cuts it ninefold: 7 and 5.
+fn camera_against_world(
+    quads: &[(f32, f32, f32, [f64; 3])],
+    angle: f64,
+    slide: [f64; 3],
+    shading: Shading,
+    ao: bool,
+    keys: usize,
+) -> (raster::Image, raster::Image) {
+    let geometry: Vec<(Vec<Vec3>, [Mat4; 1])> =
+        quads.iter().map(|&(s, yaw, pitch, at)| (turned_quad(s, yaw, pitch), [translation(at[0], at[1], at[2])])).collect();
+    let f = blurred(Frame { shading, ao, ..frame(48, 32, 4) }, 16, true, None);
+    let eye = [f.view_to_world[12], f.view_to_world[13], f.view_to_world[14]];
+    let camera_at = |k: usize| {
+        let share = k as f64 / (keys - 1) as f64;
+        math::mul(
+            &math::mul(&f.view_to_world, &turn_about(angle * share, eye)),
+            &translation(slide[0] * share, slide[1] * share, slide[2] * share),
+        )
+    };
+    // The camera moving from the frame's along its path.
+    let mut moving_camera = f;
+    for k in 0..keys {
+        moving_camera.blur.cameras[k] = camera_at(k);
+    }
+    moving_camera.blur.camera_keys = keys;
+    let still: Vec<Mesh> = geometry.iter().map(|(p, t)| plain(p, &QUAD, t)).collect();
+    let by_camera = raster::render(&moving_camera, &still);
+    // The world moving by camera_k^-1 * frame camera at each key instead.
+    let world_keys: Vec<Vec<Mat4>> = geometry
+        .iter()
+        .map(|(_, t)| (0..keys).map(|k| math::mul(&t[0], &math::mul(&blur::affine_inverse(&camera_at(k)), &f.view_to_world))).collect())
+        .collect();
+    let moving: Vec<Mesh> = geometry.iter().zip(&world_keys).map(|((p, t), k)| Mesh { transform_keys: k, ..plain(p, &QUAD, t) }).collect();
+    (by_camera, raster::render(&f, &moving))
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
 
@@ -953,27 +1009,7 @@ proptest! {
         quads in quads(), angle in -0.12f64..0.12, slide in [-0.4f64..0.4, -0.2f64..0.2, -0.4f64..0.4],
         shading in prop::sample::select(vec![Shading::Lit, Shading::Clay]), ao: bool,
     ) {
-        let geometry: Vec<(Vec<Vec3>, [Mat4; 1])> = quads.iter()
-            .map(|&(s, yaw, pitch, at)| (turned_quad(s, yaw, pitch), [translation(at[0], at[1], at[2])]))
-            .collect();
-        let f = blurred(Frame { shading, ao, ..frame(48, 32, 4) }, 16, true, None);
-        let eye = [f.view_to_world[12], f.view_to_world[13], f.view_to_world[14]];
-        let close = math::mul(&math::mul(&f.view_to_world, &turn_about(angle, eye)),
-                              &translation(slide[0], slide[1], slide[2]));
-        // The camera moving from the frame's to `close`.
-        let mut moving_camera = f;
-        moving_camera.blur.cameras[0] = f.view_to_world;
-        moving_camera.blur.cameras[1] = close;
-        moving_camera.blur.camera_keys = 2;
-        let still: Vec<Mesh> = geometry.iter().map(|(p, t)| plain(p, &QUAD, t)).collect();
-        let by_camera = raster::render(&moving_camera, &still);
-        // The world moving by close^-1 * frame camera instead.
-        let world = math::mul(&blur::affine_inverse(&close), &f.view_to_world);
-        let keys: Vec<[Mat4; 2]> = geometry.iter().map(|(_, t)| [t[0], math::mul(&t[0], &world)]).collect();
-        let moving: Vec<Mesh> = geometry.iter().zip(&keys)
-            .map(|((p, t), k)| Mesh { transform_keys: k, ..plain(p, &QUAD, t) })
-            .collect();
-        let by_world = raster::render(&f, &moving);
+        let (by_camera, by_world) = camera_against_world(&quads, angle, slide, shading, ao, blur::MAX_KEYS);
         let off = by_camera.color.iter().zip(&by_world.color)
             .filter(|(a, b)| (0..3).any(|c| (a[c] - b[c]).abs() > 0.03))
             .count();
@@ -1020,6 +1056,8 @@ fn the_abi_carries_motion_and_the_lens() {
             key: 0,
             version: 0,
             points_close: if with_close { close.as_ptr() as *const f32 } else { std::ptr::null() },
+            points_between: std::ptr::null(),
+            point_key_count: 0,
             transform_keys: if with_keys { keys.as_ptr() as *const f64 } else { std::ptr::null() },
             transform_key_count: if with_keys { 2 } else { 0 },
             transparency: 0.0,
@@ -1156,6 +1194,7 @@ proptest! {
         let meshes: Vec<Mesh> = built.iter()
             .map(|(p, c, t, k, n)| Mesh {
                 points_close: (!c.is_empty()).then_some(&c[..]),
+                points_between: &[],
                 transform_keys: k,
                 corner_normals: (!n.is_empty()).then_some(&n[..]),
                 ..plain(p, &QUAD, t)
@@ -3032,6 +3071,7 @@ fn abi_light(kind: u32, intensity: f32, at: Vec3, facing: Vec3) -> ThLight {
         ies_angle_scale: 0.0,
         ies_normalize: 0,
         dome: std::ptr::null(),
+        shadow_points: 0,
     }
 }
 

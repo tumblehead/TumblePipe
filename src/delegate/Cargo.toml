@@ -23,11 +23,16 @@ strip = "symbols"
 default = []
 # The GPU path (src/gpu.rs), asked for per frame (ThFrame::gpu: in
 # Houdini's viewer, or th:gpu / TH_PLAYBLAST_GPU=1). CMake's TH_DELEGATE_GPU option builds with it.
-gpu = ["dep:wgpu", "dep:pollster"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:ash"]
 
 [dependencies]
 wgpu = { version = "30", optional = true }
 pollster = { version = "1", optional = true }
+
+# The raw Vulkan calls that import a viewer's memory (src/gpu/interop.rs,
+# TP #133): the version wgpu-hal itself builds on, so no second copy.
+[target.'cfg(windows)'.dependencies]
+ash = { version = "0.38", optional = true }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

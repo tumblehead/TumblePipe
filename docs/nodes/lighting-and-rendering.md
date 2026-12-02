@@ -655,7 +655,9 @@ camera (through TumbleView, the farm's viewport renderer, with husk, or Houdini'
 flipbook ROP: **Renderer**), encodes an MP4 and copies it to the
 next `render:/playblast/<shot>/<department>/<sequence>_<shot>_<department>_v####.mp4` **and** the shot's
 rolling daily. How this compares with a farm playblast is in
-[Compositing → Playblast](../compositing.md#playblast).
+[Compositing → Playblast](../compositing.md#playblast). The same
+TumbleView look can also draw the OBJ/SOP viewport itself while you work:
+[TumbleView in the viewport](../viewport.md).
 Source: [`otls/lop_th.playblast.1.0`](../../otls/lop_th.playblast.1.0/th_8_8Lop_1playblast_8_81.0/DialogScript),
 [`lops/playblast.py`](../../python/tumblepipe/pipe/houdini/lops/playblast.py).
 
@@ -676,6 +678,7 @@ Source: [`otls/lop_th.playblast.1.0`](../../otls/lop_th.playblast.1.0/th_8_8Lop_
 | Frame Range | From Config | The shot's configured range plus roll, or From Settings (**First/Last-Frame**, **Pre/Post-Roll**). The menu names the frames From Config gives, e.g. `From Config (1001-1100)` |
 | Resolution | the shot's render resolution | An expression: the shot's `render.resolution`, so the playblast has the render's frame; `1280 720` while no shot resolves. Type over it for your own size; Revert to Defaults brings the shot's back. A node made before 1.85 keeps the size it had |
 | Motion Blur, Depth of Field, Blur Samples | off, on, 16 | Blurs from the camera's Shutter Open/Close and its F-Stop and Focus Distance: TumbleView's, or the flipbook's own under Houdini GL; Blur Samples is how many images each frame averages |
+| DOF Method | Bokeh Kernel | TumbleView only, enabled while Depth of Field is on. **Bokeh Kernel**: a post-process blur shaped like the lens aperture, one pass, matches the farm; it ignores Blur Samples. **Accumulation**: draws the frame again for points over the lens (exact, slower, noisy at few samples); it uses Blur Samples. A scene from before it plays the kernel. Parm `dof_method`. The SOP `th::playblast` has no depth of field, so no DOF Method; the farm dialog's playblast has **DOF method** |
 | Render Layers | off | TumbleView only: also write one movie per render layer, see [Layered playblasts](#layered-playblasts) |
 | Playblast | | Render, encode and publish |
 | View latest | | Open the newest MP4 for this shot and department (a message if there is none) |

@@ -235,6 +235,35 @@ def main() -> int:
         check(f"Shadows seeded {value} reads back {value}", shadows.value() is value,
               repr(shadows.value()))
 
+    # 6d. DOF method (TP #135): a TumbleView-only menu for the look's
+    # dof_method, Bokeh kernel by default, enabled only while Depth of
+    # field is not off
+    from tumblepipe.farm.specs.playblast import PLAYBLAST_DOF_METHODS
+    method = pane._fields['pb_dof_method']
+    widget = method.widget
+    offered = [widget.itemData(i) for i in range(widget.count())
+               if widget.itemText(i) != sjd.PER_ENTITY_TEXT]
+    check(f"DOF method offers {list(PLAYBLAST_DOF_METHODS)}",
+          offered == list(PLAYBLAST_DOF_METHODS),
+          str([widget.itemText(i) for i in range(widget.count())]))
+    renderer.seed('viewport')
+    pane._scope_playblast_look()
+    texts = [text for _label, _row, text in pane._pb_rows['viewport']]
+    check("DOF method is a TumbleView row", 'DOF method' in texts, str(texts))
+    karma_texts = [text for _label, _row, text in pane._pb_rows.get('karma', [])]
+    check("DOF method is not a Karma row", 'DOF method' not in karma_texts,
+          str(karma_texts))
+    for value in PLAYBLAST_DOF_METHODS:
+        method.seed(value)
+        check(f"DOF method seeded {value} reads back {value}",
+              method.value() == value, repr(method.value()))
+    dof = pane._fields['pb_dof']
+    for value, shown, enabled in ((True, 'on', True), (False, 'off', False),
+                                  (resolve.MIXED, 'per entity', True)):
+        dof.seed(value)
+        check(f"DOF method enabled is {enabled} with Depth of field {shown}",
+              widget.isEnabled() is enabled, repr(widget.isEnabled()))
+
     # 7. The frames (Remy, 2026-11-26): First → Last, Step and Pre / Post
     # roll, spin fields that seed unpinned (each shot's own) and pin on an
     # edit
@@ -296,7 +325,7 @@ def main() -> int:
             pane._scope_playblast_look()
             box.grab().save(shot.replace('.png', f'_{chosen}.png'))
 
-    total = 1 + 3 + 3 + 6 + 1 + 3 * 4 + 4 + 8 + 4 + 4 + 2
+    total = 1 + 3 + 3 + 6 + 1 + 3 * 4 + 4 + 8 + 4 + 8 + 4 + 2
     print(f"\n{total - len(FAILED)}/{total} checks passed")
     return 1 if FAILED else 0
 

@@ -52,7 +52,7 @@ fn close(a: Vec3, b: Vec3, tol: f32) -> bool {
 /// One curve or point set drawn alone through `f`.
 fn draw(f: &Frame, s: &Strokes, transform: &Mat4) -> (raster::Image, Made) {
     let (made, _) = curves::expand(s, s.points, transform, &Camera::of(f), None);
-    let image = raster::render(f, &[curves::mesh(&made, None, [0.5, 0.5, 0.5])]);
+    let image = raster::render(f, &[curves::mesh(&made, None, &[], [0.5, 0.5, 0.5])]);
     (image, made)
 }
 
@@ -416,6 +416,8 @@ fn curves_view(kind: u32, points: &[Vec3], counts: &[i32], transforms: &[Mat4]) 
         transforms: transforms.as_ptr() as *const f64,
         transform_count: transforms.len() as u32,
         points_close: std::ptr::null(),
+        points_between: std::ptr::null(),
+        point_key_count: 0,
         transform_keys: std::ptr::null(),
         transform_key_count: 0,
         no_shadow: 0,

@@ -46,6 +46,9 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import verify_animate_keyed_scene as keyed  # noqa: E402  (render_shape)
 
 BODY = '/CHAR/hero/geo/body'
 FRAMES = (1, 12, 24)
@@ -262,14 +265,21 @@ def main():
     hou.playbar.setPlaybackRange(1, 24)
     hou.setFrame(1)
     stage = hou.node('/stage')
-    run(stage, 'figure', 'Primitives', 'own')
-    run(stage, 'figure', 'Primitives', 'dive', after='invoke')
-    run(stage, 'noodle', 'Base', 'own')
+    # Read off the examples as installed: the figure's render shape is
+    # Primitives up to figure 1.3 and Base from figure 1.5.
+    figure, noodle = keyed.render_shape('figure'), keyed.render_shape('noodle')
+    check(f'the figure and noodle have a render shape, one of {keyed.RENDER_SHAPES}',
+          figure is not None and noodle is not None, (figure, noodle))
+    if figure is None or noodle is None:
+        return
+    run(stage, 'figure', figure, 'own')
+    run(stage, 'figure', figure, 'dive', after='invoke')
+    run(stage, 'noodle', noodle, 'own')
     for kinds in (('point',), ('vertex',), ('point', 'vertex')):
-        run(stage, 'figure', 'Primitives', 'after_' + '_'.join(kinds), after=('normals', kinds))
-    run(stage, 'figure', 'Primitives', 'after_primitive', after=('normals', ('primitive',)),
+        run(stage, 'figure', figure, 'after_' + '_'.join(kinds), after=('normals', kinds))
+    run(stage, 'figure', figure, 'after_primitive', after=('normals', ('primitive',)),
         follows=False)
-    run(stage, 'figure', 'Primitives', 'moved', after='moved')
+    run(stage, 'figure', figure, 'moved', after='moved')
 
 
 if __name__ == '__main__':

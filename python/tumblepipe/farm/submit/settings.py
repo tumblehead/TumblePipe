@@ -324,6 +324,11 @@ FIELDS: tuple[Field, ...] = (
           prop='playblast.motion_blur', default=False, kind='bool'),
     Field('pb_dof', 'playblast', 'Depth of field', prop='playblast.dof',
           default=True, kind='bool'),
+    # How depth of field is drawn (specs.playblast.PLAYBLAST_DOF_METHODS,
+    # TP #135): the bokeh kernel, one pass, or accumulation over the lens.
+    # An entity without playblast.dof_method plays the kernel.
+    Field('pb_dof_method', 'playblast', 'DOF method',
+          prop='playblast.dof_method', default='kernel', kind='str'),
     Field('pb_blur_samples', 'playblast', 'Blur samples',
           prop='playblast.blur_samples', default=16, kind='int'),
 
@@ -367,7 +372,7 @@ PLAYBLAST_LOOK_KEYS = {
     'pb_samples': 'samples', 'pb_materials': 'materials',
     'pb_ao': 'ao', 'pb_bounces': 'bounces', 'pb_shadows': 'shadows',
     'pb_motion_blur': 'motion_blur', 'pb_dof': 'dof',
-    'pb_blur_samples': 'blur_samples',
+    'pb_dof_method': 'dof_method', 'pb_blur_samples': 'blur_samples',
 }
 
 FIELDS_BY_KEY: dict[str, Field] = {f.key: f for f in FIELDS}

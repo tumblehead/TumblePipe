@@ -43,6 +43,13 @@ pub struct Mesh<'a> {
     /// closing, one per point (`points` are then at its opening); points in
     /// between are interpolated linearly. `None`: the points hold still.
     pub points_close: Option<&'a [Vec3]>,
+    /// With motion blur and `points_close`: the points at the keys strictly
+    /// between the shutter's opening and closing, key-major (key k of point
+    /// p at `k * points.len() + p`), up to [`crate::blur::MAX_KEYS`] - 2 of
+    /// them, evenly spread with the opening and closing; the points run
+    /// straight from key to key ([`crate::blur::PointKeys`]). Empty:
+    /// straight from the opening to the closing.
+    pub points_between: &'a [Vec3],
     /// With motion blur: each instance's transform at two to
     /// [`crate::blur::MAX_KEYS`] moments evenly spread over the shutter,
     /// key-major (key k of instance i at `k * transforms.len() + i`);
@@ -148,6 +155,8 @@ pub fn any_glass(meshes: &[Mesh]) -> bool {
 /// colours, uvs. A new `version` at the same nonzero `topology` is a
 /// points-only update, of which the normal cache and the GPU path redo only
 /// what the points decide. 0 says nothing: every new version is a rebuild.
+/// The GPU path's whole contract (addresses, materials, ids coming back) is
+/// on its `Signature` (src/gpu.rs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MeshKey {
     pub id: u64,
@@ -564,6 +573,10 @@ impl Raster<'_> {
                             let (a, b, c) = (f(corners[0]), f(corners[1]), f(corners[2]));
                             [a[0] * p0 + b[0] * p1 + c[0] * p2, a[1] * p0 + b[1] * p1 + c[1] * p2, a[2] * p0 + b[2] * p1 + c[2] * p2]
                         };
+                        // The triangle's plane, which side the normal is
+                        // turned to (View::facing).
+                        let face =
+                            math::cross(math::sub(corners[1].world, corners[0].world), math::sub(corners[2].world, corners[0].world));
                         let (u0, u1, u2) = (corners[0].uv, corners[1].uv, corners[2].uv);
                         let c = Corner {
                             clip: [0.0; 4],
@@ -578,7 +591,7 @@ impl Raster<'_> {
                             // transparency, every weight 1: the sums
                             // commute, so the order surfaces come in
                             // changes only rounding.
-                            let nd = self.view.buffer_normal(c.normal, c.world);
+                            let nd = self.view.buffer_normal(c.normal, face, c.world);
                             let v = self.view.towards_eye(c.world);
                             let p = self.view.camera_point(c.world);
                             let lit =
@@ -602,7 +615,16 @@ impl Raster<'_> {
                         }
                         band.depth[k][at] = z;
                         band.albedo[k][at] = [rgb[0], rgb[1], rgb[2], mesh.highlight.pack()];
-                        band.normal[k][at] = self.view.buffer_normal(c.normal, c.world);
+                        let mut nd = self.view.buffer_normal(c.normal, face, c.world);
+                        if !self.view.ortho {
+                            // The distance from the clip w (1 / sum: the
+                            // camera-relative projection, composed in f64),
+                            // not from the f32 world position, which far
+                            // from the origin is millimetres off (1 cm at
+                            // 6.8 m, 45 km out); the post pass unprojects it.
+                            nd[3] = 1.0 / sum;
+                        }
+                        band.normal[k][at] = nd;
                         if k == 0 {
                             if let Some(ids) = band.ids.as_deref_mut() {
                                 ids[at] = id;
@@ -924,19 +946,19 @@ fn world_of(mesh: &Mesh, smooth: Option<&[Vec3]>, points: &[Vec3], xform: &Mat4)
 }
 
 /// An instance's vertices for a pass of its own, into `clip`, `world` and
-/// `normals`: at `close`'s moment of the shutter when its points move.
+/// `normals`: at `keys`' moment of the shutter when its points move.
 #[allow(clippy::too_many_arguments)]
 fn transform_into(
     mesh: &Mesh,
     smooth: Option<&[Vec3]>,
     xform: &Mat4,
     world_to_clip: &Mat4,
-    close: Option<(&[Vec3], f32)>,
+    keys: Option<(blur::PointKeys, f32)>,
     clip: &mut [[f32; 4]],
     world: &mut [Vec3],
     normals: &mut [Vec3],
 ) {
-    let moved: Option<Vec<Vec3>> = close.map(|(close, s)| mesh.points.iter().zip(close).map(|(&a, &b)| blur::point_at(a, b, s)).collect());
+    let moved: Option<Vec<Vec3>> = keys.map(|(keys, s)| keys.points_at(s));
     let points = moved.as_deref().unwrap_or(mesh.points);
     clip_into(points, xform, world_to_clip, clip);
     world_into(mesh, smooth, points, xform, world, normals);
@@ -951,7 +973,7 @@ fn transform_instance(
     smooth: Option<&[Vec3]>,
     xform: &Mat4,
     world_to_clip: &Mat4,
-    close: Option<(&[Vec3], f32)>,
+    keys: Option<(blur::PointKeys, f32)>,
 ) -> InstanceVerts {
     let n = mesh.points.len();
     let mut v = InstanceVerts {
@@ -960,7 +982,7 @@ fn transform_instance(
         world: vec![[0.0; 3]; n],
         normals: vec![[0.0; 3]; normal_count(mesh, smooth)],
     };
-    transform_into(mesh, smooth, xform, world_to_clip, close, &mut v.clip, &mut v.world, &mut v.normals);
+    transform_into(mesh, smooth, xform, world_to_clip, keys, &mut v.clip, &mut v.world, &mut v.normals);
     v
 }
 
@@ -1145,9 +1167,38 @@ pub(crate) fn render_kept(frame: &Frame, meshes: &[Mesh], smooth: &[Option<&[Vec
         );
         let image = composite::resolve_shadowed(frame, &samples, shadows.as_ref());
         scratch.keep(samples);
-        return image;
+        return crate::bokeh::apply(frame, image);
     }
-    blurred(frame, meshes, &smooth, true, VERTEX_BUDGET, scratch, shadows.as_ref())
+    crate::bokeh::apply(frame, blurred(frame, meshes, &smooth, true, VERTEX_BUDGET, scratch, shadows.as_ref()))
+}
+
+/// The render buffer [`render`] draws for an unblurred `frame`, before it
+/// is resolved.
+#[cfg(test)]
+pub(crate) fn samples_of(frame: &Frame, meshes: &[Mesh]) -> composite::Samples {
+    let made = smooth_missing(meshes, &[]);
+    let smooth = smooth_of(meshes, &[], &made);
+    let offsets = composite::sample_offsets(frame.samples);
+    let mut scratch = Scratch::default();
+    let mut samples = scratch.samples(frame.width, frame.height, &offsets);
+    let pass = Pass {
+        layers: 0..offsets.len(),
+        world_to_clip: frame.world_to_clip,
+        view: View::new(&frame.view_to_world).seen_by(&frame.world_to_clip),
+        time: None,
+    };
+    render_passes(
+        frame,
+        meshes,
+        &smooth,
+        &offsets,
+        std::slice::from_ref(&pass),
+        &mut [Shared::off(), Shared::off()],
+        VERTEX_BUDGET,
+        &mut samples,
+        &mut scratch.arena,
+    );
+    samples
 }
 
 /// A blurred frame ([`crate::blur`]): each chunk of layers drawn layer by
@@ -1451,11 +1502,11 @@ fn render_surface(
                         clip_into(mesh.points, &mesh.transforms[inst], &pass.world_to_clip, clip);
                         continue;
                     }
-                    let (xform, close) = match pass.time {
-                        Some(s) => (blur::transform_at(mesh, inst, s), blur::closing_points(mesh).map(|c| (c, s))),
+                    let (xform, keys) = match pass.time {
+                        Some(s) => (blur::transform_at(mesh, inst, s), blur::point_keys(mesh).map(|k| (k, s))),
                         None => (mesh.transforms[inst], None),
                     };
-                    transform_into(mesh, smooth[m], &xform, &pass.world_to_clip, close, clip, world, normals);
+                    transform_into(mesh, smooth[m], &xform, &pass.world_to_clip, keys, clip, world, normals);
                 });
             }
             let mut own: Vec<Option<[std::ops::Range<usize>; 3]>> = vec![None; batch.len()];
@@ -1668,6 +1719,7 @@ mod tests {
             transforms: &transforms,
             key: None,
             points_close: None,
+            points_between: &[],
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
@@ -1708,6 +1760,7 @@ mod tests {
                 transforms: &red,
                 key: None,
                 points_close: None,
+                points_between: &[],
                 transform_keys: &[],
                 opacity: 1.0,
                 cull: crate::raster::Cull::Nothing,
@@ -1725,6 +1778,7 @@ mod tests {
                 transforms: &other,
                 key: None,
                 points_close: None,
+                points_between: &[],
                 transform_keys: &[],
                 opacity: 1.0,
                 cull: crate::raster::Cull::Nothing,
@@ -1756,6 +1810,7 @@ mod tests {
             transforms: &transforms,
             key: None,
             points_close: None,
+            points_between: &[],
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
@@ -1802,6 +1857,7 @@ mod tests {
             transforms: &transforms,
             key: None,
             points_close: None,
+            points_between: &[],
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
@@ -1826,6 +1882,7 @@ mod tests {
             transforms,
             key: None,
             points_close: None,
+            points_between: &[],
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,

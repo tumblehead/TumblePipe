@@ -5,6 +5,286 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.144.0
+
+### TumbleView: spinning objects blur along their arc (TP #136)
+
+With motion blur on, TumbleView moved an object between its transform
+samples by blending the matrices element by element. A turning object
+shrank mid-shutter (half a turn between two samples flattened it to a
+line) and its blur ran along a chord instead of an arc. It now moves
+rigidly, as Karma does: the turn the shorter way round (a quaternion
+slerp), the translation along the line, scale and shear blended, a
+mirrored transform's reflection kept. Cameras moved this way already;
+objects, instances and cameras now share one scheme (`blur::between`).
+
+- What changes: renders of fast-turning objects (wheels, propellers,
+  tumbling props) with motion blur. They keep their size through the
+  shutter and sweep the arc Karma draws. A moving object that does not
+  turn renders as before; one that turns a few degrees a frame barely
+  changes.
+- Transforms are now sampled where Karma samples them: at the render
+  camera's shutter open and close, plus any authored sample between
+  (Houdini's scene delegate evaluates the scene at those times). Before,
+  TumbleView sampled a frame either side and resampled between those
+  samples. An object that orbits a point (a child of a turning parent)
+  now leaves Karma's trail: straight from its place at the shutter's
+  open, through each authored sample inside the shutter, to its place
+  at the close. Before, its trail ended inside the orbit (checked with
+  husk against Karma 22.0.508: an orbiter turning 170 degrees a frame,
+  shutter -0.25..0.25 and 0..0.5, trail ends 107 and 121 px off Karma's
+  before, 1.4 and 2.2 px after). Spinning and sliding objects (a
+  propeller, a tumbling cube) already matched and are unchanged.
+- The prims learn the render camera's shutter from the render settings'
+  camera as they sync; with husk's `--camera` alone, or when the viewer
+  changes camera or shutter, the frame samples the transforms again
+  before it draws.
+- Deforming points (meshes, points prims, basis curves) are sampled over
+  the render camera's shutter too, and follow every authored points
+  sample inside it, as Karma does (TP #138): up to 4 point keys, picked
+  as the transform keys are, the points drawn straight from key to key
+  on the CPU and the GPU. Before, they were drawn straight from their
+  place at the shutter's open to their place at its close, so a points
+  sample inside the shutter was no bend. A cube orbiting by baked points
+  under -0.25..0.25 drew almost no trail, as its open and close nearly
+  coincide, where Karma draws one up to the frame's sample and back
+  (checked with husk against Karma 22.0.508: trail 69 px off Karma's
+  before, 1 px after; a points prim and a curve baked the same way, 69
+  and 40 px before, 1 and 2 px after). Points with no sample inside the
+  shutter (0..0.5 over whole-frame samples), points moved by velocities
+  (and accelerations, still drawn along the chord of their curve), and
+  points whose keys inside lie on the straight line carry no extra
+  keys and render as before (the baked orbiter under 0..0.5: bit for
+  bit).
+- Curves and points prims are now also made at every transform key
+  (before: at the first and last only), so a curve or points prim
+  orbiting by its parent's transform trails through the frame's sample
+  too: 31 and 17 px off Karma's trail ends before, 2 and 1 px after.
+  Karma bends that trail along the arc; TumbleView runs straight between
+  the keys.
+- Still differs from Karma: an authored sample inside the shutter that
+  no evenly spread key (2 to 4 over the shutter) lands on is resampled,
+  which cuts that bend a little short.
+- Cost: a mesh with keys inside the shutter carries its points once more
+  per extra key in the shim, and the GPU uploads 36 bytes a corner for it
+  each frame instead of 12 (a 360,000-point sheet with 3 keys: 130 MB
+  uploaded a frame instead of 60, the upload 30 ms longer).
+
+For builds of the delegate core: `th_transform_between(a, b, t, out)` is
+new; the shim resamples transform and camera samples with it.
+`th_transform_key_count(times, count, open, close, keys)` is new; the shim
+picks the transform and point keys with it. `ThMeshView` and
+`ThCurvesView` end in two new fields, `points_between` and
+`point_key_count` (192 and 144 bytes now): the points at the keys between
+the shutter's opening and closing; a zeroed view has none, as before.
+
+### TumbleView: the dimmest lights lose their shadows first
+
+A frame has 16 shadow map layers. A distant light takes three, and a
+rect, disk, sphere or cylinder light takes at least one. When a scene's
+lights need more than 16, some lights cast no shadow. Before, the lights
+listed last went without, so reordering the lights could move the shadow
+from one light to another. Now the dimmest lights go without, whatever
+the order.
+
+### TumbleView: rect and disk light shadows wrap a box's corner
+
+A rect or disk light cast its soft shadow from four points over it. At
+the foot of a box, by its corners, each point's blur reached past the
+corner onto lit floor, so the floor there was lit a little where Karma
+has it dark. A rect or disk light now casts from nine points (a 3x3 grid
+over a rect; a disk's centre and a ring of eight). On the shadow bench
+against Karma, the lit lip at a box's foot drops from 0.003 to under a
+thousandth, the overall error by a quarter, and the gradient steps
+across a tall box's wall shadow by half.
+
+- Layers: each point takes one of the frame's 16 shadow map layers. The
+  brightest lights get their nine first. A light that cannot have nine
+  casts from four, and from one when even four do not fit; sphere,
+  cylinder, point and distant lights are unchanged. With four rect
+  lights, for example, the brightest casts from nine, the next from four
+  and the two dimmest from one each.
+- Cost: each of the nine points takes 16 filter taps, not 25. For every
+  light but a distant one, wherever a point finds nothing in reach to
+  shadow it, the filter is skipped (the shadow bench measured no difference). At 1920x1080, 8 samples a
+  pixel, ambient occlusion off, a Cornell box under one rect light takes
+  19 ms in the post pass, against 16 ms from four points. Four rect lights
+  take 34 ms, against 56 ms before. Drawing the shadow maps is unchanged
+  (1 to 2 ms).
+
+### TumbleView: a hero rect or disk light's shadow from 16 points (TP #139)
+
+A rect or disk light's new `th:shadowPoints` attribute (token: `auto`,
+`4`, `9` or `16`) asks how many points its shadow casts from. `auto` (or
+unset) is the default above. `4` keeps the light at four points, cheaper.
+`16` (4 x 4) marks a hero light: it is served before every other light,
+and on the shadow bench's boxes its foot-of-a-box contact comes a third
+closer to the exact than nine points'. Sixteen points take all 16 shadow
+layers. So a hero light casts from 16 only when no other light casts a
+shadow; otherwise it takes 9 or 4, and every other light keeps its
+shadow. Of two hero lights, the brighter is served first.
+
+- What changes: nothing, until a light has the attribute.
+- Cost: at 1920x1080, 8 samples a pixel, ambient occlusion off, a
+  Cornell box under one hero rect light takes 34 ms in the post pass,
+  against 19 ms from nine points. In a scene with four rect lights, a
+  hero gets nine points, and the frame costs what it did (33 ms against
+  34 ms). Drawing the shadow maps is unchanged (1 ms).
+
+For builds of the delegate core: `ThLight` has a new last field,
+`shadow_points` (4, 9 or 16; 0 for the default), and is 248 bytes.
+
+### TumbleView: scenes far from the origin
+
+Far from the origin (tens of kilometres), the CPU and GPU renderers worked
+out each sample's distance from the camera from its single-precision world
+position, which is millimetres off there (1 cm at 6.8 m from the camera,
+45 km out). Both now take that distance from the camera's own projection,
+and agree. Close to the origin, pictures are unchanged.
+
+### TumbleView: depth of field is a bokeh kernel by default (TP #135)
+
+Depth of field used to draw the frame again for each blur sample, through
+a different point on the lens. It is now a post-process kernel over the
+finished frame, by default. Highlights come out as bokeh shaped like the
+lens aperture: round, or Karma Physical Lens's polygon, rotation and
+anisotropy. It takes one pass instead of a redraw per sample, and it has
+no sampling noise. A blurred foreground spreads over a sharp subject. See
+[Compositing → Motion blur and depth of field](compositing.md#motion-blur-and-depth-of-field).
+
+- **The picture changes** wherever depth of field was on: the blur's
+  shape is the aperture's, not an average of 16 (or so) shifted frames.
+  The old look stays available as **Accumulation**.
+- **Render settings:** `th:dof` (`off`, `kernel`, `accumulate`) replaces
+  the bool `th:depthOfField` in the viewer's Render tab. A stage that sets
+  `th:depthOfField` still works: on means the kernel. New: `th:bokehCatEye`
+  (0 to 1, default 0).
+- **Environment:** `TH_PLAYBLAST_DOF` also takes `kernel` or `accumulate`;
+  `1`/`on` takes the method from the new `TH_PLAYBLAST_DOF_METHOD` (the
+  kernel unless it is `accumulate`). New: `TH_PLAYBLAST_BOKEH_CAT_EYE`.
+- **Playblast LOP:** a new **DOF Method** parm (`dof_method`: Bokeh Kernel
+  or Accumulation), enabled while Depth of Field is on. A scene saved
+  before it plays the kernel; set Accumulation to keep the old look.
+- **Farm look:** a new optional key `playblast.dof_method` (`kernel` or
+  `accumulate`) and a **DOF method** row on Farm Submit. An entity
+  without it plays the kernel; any other value is refused.
+- With the kernel, **Blur Samples** apply only to motion blur.
+- **Large bokeh and blurred edges (TP #137):** large bokeh keep a sharp
+  edge and an even fill. A highlight's bokeh falls off within about 3
+  pixels (the full-resolution gather's 1.3 to 1.4; before, 3.7 at half
+  resolution and 7 at quarter), and a field of highlights fills its
+  bokeh within 0.5-3 % of the full gather (before, 3-11 %). Under a
+  blurred foreground's see-through edge, a sharp subject shows through
+  as much as the background beside it: the step where that edge crossed
+  the subject's outline is gone. In-focus pixels are unchanged.
+- **Cost:** blurs wider than 8 pixels are gathered at half or quarter
+  resolution. On an RTX 3070 at 1920 x 1080 the kernel takes about 7.5 ms
+  a frame on a shot with a blurred foreground and about 8 ms where most of
+  the frame is blurred to the 48-pixel cap (the first frame about 9 ms
+  more, setting up). The sharper edges cost about 2 ms a frame over the
+  first kernel's 5-6 ms.
+
+For builds of the delegate core: `ThFrame` gains `dof_kernel` (`uint32_t`),
+`aperture_blades` (`uint32_t`), `aperture_rotation`,
+`aperture_anisotropy` and `aperture_cat_eye` (`float`s), after
+`bounces`; the struct is now 912 bytes. `Blur` gains
+`bokeh: Option<Bokeh>`.
+
+### TumbleView: accumulated depth of field takes the aperture's shape (TP #140)
+
+**Accumulation** spread its lens points over a round disc whatever the
+camera's Karma Physical Lens asked for, so a highlight came out round
+while the kernel and Karma drew a polygon. It now spreads them over the
+same aperture the kernel draws: the polygon of the lens's Number of
+Sides at its Bokeh Rotation, or round, squeezed by its Anisotropy. The
+points stay fixed (no flicker) and stay as even over the polygon as they
+were over the disc, so 32 to 64 blur samples fill it evenly.
+
+- **The picture changes** only with Accumulation, a camera whose lens
+  shader is `poly` or has an Anisotropy, and depth of field on. A round
+  lens without anisotropy draws bit for bit as before.
+- **Bokeh Cat Eye** stays the kernel's: accumulation does not clip its
+  bokeh toward the corners.
+- **Cost:** none to speak of; the lens points are worked out once a frame.
+
+For builds of the delegate core: `Blur` gains `aperture: Aperture`, the
+shape the accumulated lens is sampled over (`Aperture::ROUND` in
+`Blur::OFF`); `Aperture` gains `squeeze()` and `side_normal(k)`.
+
+### TumbleView: the viewport keeps its look while you tumble
+
+When a finished frame took more than 20 ms, the viewer drew each camera
+move first as a quick draft, and that draft dropped ambient occlusion,
+bounce light and shadows: tumbling showed a flat picture that popped to
+the full look on release. A draft now keeps occlusion, bounces and
+shadows and drops only the extra samples and the blur (motion, depth of
+field). On the Cornell box at 1525x1059 a draft takes about 23 ms (the
+flat one 15.5 ms) and differs from the finished frame by 0.24/255 on
+average (the flat one 19.7/255).
+
+- If a draft that keeps the look takes more than 40 ms (a heavy scene),
+  drafts go flat again until the camera stops and a finished frame is
+  drawn; the next tumble tries the look again.
+- A frame of one sample and no blur is no longer drawn twice (once as
+  its own draft).
+- husk renders are unchanged: they draw no drafts.
+
+For builds of the delegate core: a new export,
+`th_draft_frame(frame, look, out)`, makes a frame's draft (the shim
+calls it instead of clearing the fields itself). The viewer's frame
+scheduling (when to draft, whether a draft keeps the look, what to
+cancel, publish and call converged) moved into the core as well, behind
+an opaque `ThSchedule`: `th_schedule_create`, `_free`, `_plan`,
+`_request`, `_stop`, `_next`, `_done`, `_shown` and `_look`. The
+viewer's behaviour is unchanged.
+
+### TumbleView: smooth faces seen edge-on keep their normal
+
+A smooth-shaded face seen at a grazing angle (a box's top just above
+eye level) can have normals that lean away from the camera. TumbleView
+turned any such normal round toward the camera, so the face pointed into
+its own object: it lost its direct light, and its occlusion and bounce
+rays went inside the object and brought back light that is not there
+(0.064 on a face that sees only sky, where 0 is right). A normal now
+turns to the side of its own triangle the camera sees, as Karma orients
+a shading normal by the geometric one, on the CPU and the GPU.
+
+- What changes: thin rows of smooth faces seen nearly edge-on, at
+  silhouettes. They take their own light and no longer glow with stray
+  bounce. Faces seen square-on are unchanged.
+
+### TumbleView can draw the OBJ/SOP viewport (TP #133)
+
+On Windows, TumbleView can now replace the beauty pass of Houdini's own
+viewport: set `TH_TUMBLEVIEW_VIEWPORT=1` before Houdini starts (`lop` or
+`all` adds the LOP viewer, which draws the display LOP's meshes). It is off
+by default; nothing changes until it is set. See [TumbleView in the viewport](viewport.md).
+
+- It renders into Houdini's own Vulkan memory on the same card, with no
+  copy through the CPU: the Cornell box tumbles at 118-174 fps and 4,900
+  tori at 158 fps (Houdini VK: 161-174 and 130).
+- Its depth reaches the viewport, so the grid and handles sort with the
+  geometry; selected objects are outlined and templated ones faded.
+- Moving, it draws a draft (one sample, occlusion kept while cheap); the
+  full look follows in the background about 0.27 s after the view stops.
+
+For builds and packaging:
+
+- New: the HDK DSO `thTumbleViewHook` (`src/delegate/cpp/scene_hook.cpp`),
+  built by `.ci/build_delegate.py` on Windows only (CMake option
+  `TH_BUILD_SCENE_HOOK`, OFF for a plain configure) into
+  `dso/<major>.<minor>/`, and its shader in `glsl/tumbleview/VK/` (on the
+  package root's `HOUDINI_PATH`; the archive now includes `glsl/**`).
+- `[stage].prepack` runs `build-vramhook` before `build-delegate`, because
+  the VRAM hook build remakes `dso/<major>.<minor>/` from scratch.
+- `.ci/_build_common.cmake_build` takes `defines` (more `-D` options).
+- The core exports `th_device_uuid`, `th_shared_import`,
+  `th_shared_free`, `th_shared_layout` and `th_render_scene_shared`
+  (`src/gpu/interop.rs`): a frame rendered into memory another Vulkan
+  device on the same GPU exported, with its depth and, when asked, the
+  picking ids. The return code `TH_UNSUPPORTED` (4) says a frame could not
+  be drawn that way.
+
 ## v1.143.0
 
 ### The department jump (Alt+D) moved to Radial

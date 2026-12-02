@@ -23,10 +23,14 @@
 //!   [`MAX_CUBES`] nearest the camera; the rest cast none.
 //!
 //! A light with a size (a rect, disk, sphere but treatAsPoint, or
-//! cylinder) casts from [`AREA_POINTS`] points spread over it
-//! ([`casting_points`]: its quarters' centres, a sphere's tetrahedron), a
-//! map or cube each, while the layers last (every light that casts keeps
-//! at least one, from its centre). A surface point is lit by the points'
+//! cylinder) casts from several points spread over it ([`casting_points`]:
+//! a rect's or disk's ninths, [`RECT_POINTS`], or else its quarters; a
+//! sphere's tetrahedron or a cylinder's quarters, [`AREA_POINTS`]), a map
+//! or cube each, while the layers last: a hero light first (one asking
+//! for its sixteenths, [`HERO_POINTS`]), then the brightest lights, a rect
+//! or disk falling back to its ninths, its quarters and then, as every
+//! light that casts keeps at least one layer, to its centre. A surface point is lit
+//! by the points'
 //! visibilities weighted by the light each gives it (its cosine at the
 //! surface over the squared distance, a rect's or disk's own cosine too),
 //! so a big light near a surface lights the part of it its centre cannot
@@ -57,8 +61,10 @@
 //! away and a render repeats exactly. Cascade 0 and the local lights' maps
 //! size the disc from the light (percentage-closer soft shadows: a blocker
 //! search over [`SEARCH`], then [`PCSS_RADIUS`]), so contact shadows stay
-//! sharp; neighbouring cascades cross-fade over [`CASCADE_BLEND`] of a
-//! cascade's depth.
+//! sharp; a local light's map whose search finds no blocker is lit there,
+//! unfiltered, and a ninth of a light ([`RECT_POINTS`]) filters with the
+//! first [`NINTH_TAPS`]. Neighbouring cascades cross-fade over
+//! [`CASCADE_BLEND`] of a cascade's depth.
 
 use crate::composite::Shading;
 use crate::lights::{LightShape, SceneLight, MAX_LIGHTS};
@@ -89,21 +95,54 @@ pub(crate) const PCF_RADIUS: f32 = 3.0;
 /// in texels; the blocker search reaches the greatest.
 pub(crate) const PCSS_RADIUS: (f32, f32) = (2.5, 6.0);
 
-/// A local light's widest PCSS radius (and blocker search) in texels of a
-/// `size` layer: [`PCSS_RADIUS`]'s, as many times over as the layer is
-/// 512 wide. Its penumbra is set by the light's size, not the map's: at
-/// 6 texels of a 2048 layer each casting point's shadow kept a hard edge,
-/// four of them stepped across one wide penumbra.
-pub(crate) fn local_widest(size: usize) -> f32 {
-    PCSS_RADIUS.1 * (size as f32 / 512.0).max(1.0)
+/// A local light's PCSS radii in texels ([`Plan::tuning`]): what the Karma
+/// bench (`bench/contact_bench.py`, `props_bench.rs`) checks and its fit
+/// (`fit_the_tuning_to_karma`) searches. The fit's optima lie within a
+/// thousandth of these numbers' error against Karma and trade it for steps
+/// or a lit lip by its weights, so [`PCSS_RADIUS`]'s stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Tuning {
+    /// The filter's least radius, texels of the layer.
+    pub least: f32,
+    /// Its greatest (and the blocker search's), texels of a 512 layer
+    /// ([`Tuning::widest`]).
+    pub widest: f32,
+}
+
+/// The [`Tuning`] every plan takes.
+pub(crate) const TUNING: Tuning = Tuning { least: PCSS_RADIUS.0, widest: PCSS_RADIUS.1 };
+
+impl Tuning {
+    /// The widest radius (and blocker search) in texels of a `size` layer:
+    /// [`Tuning::widest`], as many times over as the layer is 512 wide. A
+    /// local light's penumbra is set by the light's size, not the map's: at
+    /// 6 texels of a 2048 layer each casting point's shadow kept a hard
+    /// edge, four of them stepped across one wide penumbra.
+    pub fn widest(&self, size: usize) -> f32 {
+        self.widest * (size as f32 / 512.0).max(1.0)
+    }
 }
 /// Map layers a frame draws at most: a distant light takes CASCADES, a rect,
 /// disk or point light one.
 pub(crate) const MAX_LAYERS: usize = 16;
 /// Point lights (sphere, cylinder) with maps, the nearest the camera.
 pub(crate) const MAX_CUBES: usize = 4;
-/// How many points a light with a size casts its shadow from.
+/// How many points a sphere or cylinder light casts its shadow from, and a
+/// rect or disk light when the layers left cannot give it [`RECT_POINTS`].
 pub(crate) const AREA_POINTS: usize = 4;
+/// How many points a rect or disk light casts its shadow from when the
+/// layers allow: its ninths' centres (3 x 3). From four, each point's
+/// filter was sized for a quarter of the light, and next to a box's foot
+/// that quarter's blocker (the box's top) widened it past the box's
+/// corner onto lit floor: a lit lip at the foot where Karma is dark (the
+/// wrap study, `props_shadow::a_rect_lights_foot_is_dark_round_its_corner`).
+pub(crate) const RECT_POINTS: usize = 9;
+/// How many points a rect or disk light casts from when it asks for them
+/// (`th:shadowPoints` 16, a hero light, TP #139): its sixteenths' centres
+/// (4 x 4). They take the whole of [`MAX_LAYERS`], so a hero light has
+/// them only when no other light casts a shadow; otherwise it falls back
+/// as any other rect does.
+pub(crate) const HERO_POINTS: usize = 16;
 /// A map's view is this many texels wider on each side than what it must
 /// hold, so the widest filter round a point inside never leaves it.
 pub(crate) const GUARD: f32 = 8.0;
@@ -141,6 +180,16 @@ pub(crate) const POISSON: [[f32; 2]; 24] = [
     [0.069_728_64, -0.988_577_4],
     [0.716_365_7, -0.685_074],
 ];
+/// How many of [`POISSON`]'s taps (its first: best candidate, so any
+/// prefix is spread over the disc) a point of a light casting from
+/// [`RECT_POINTS`] (or [`HERO_POINTS`]) filters with, and the centre. Each point's penumbra is a
+/// third of the light's, and the nine filters average 153 taps. The taps
+/// are nearly all of the GPU post pass's cost: with all 25 a Cornell box
+/// under one rect light took 34 ms a 1080p frame (8 samples), with these
+/// and the empty search's early out 19 (casting from quarters, 16). With
+/// 12 the bench's wall steps reached 0.044 (0.030 with all 25, 0.037 with
+/// these); turning each ninth's taps apart made it noisier, not smoother.
+pub(crate) const NINTH_TAPS: usize = 16;
 /// The blocker search's taps besides the centre, radius 1 (azeroth's).
 pub(crate) const SEARCH: [[f32; 2]; 8] = [
     [0.363_464_32, 0.725_480_8],
@@ -221,7 +270,8 @@ pub(crate) struct LampShadow {
     /// diameter, a local light's width (scene units; each point's share of
     /// it when it casts from several).
     pub softness: f32,
-    /// How many points it casts from: 1, or [`AREA_POINTS`].
+    /// How many points it casts from: 1, [`AREA_POINTS`] or (a rect or
+    /// disk) [`RECT_POINTS`] or [`HERO_POINTS`].
     pub points: usize,
     /// Cascades: the near end of cascade 0 and the far end of each, as
     /// depth in front of the camera. The one place the boundaries are
@@ -245,6 +295,8 @@ pub(crate) struct Plan {
     /// By lamp ([`crate::lights::Lighting::lamps`]).
     pub lamps: [LampShadow; MAX_LIGHTS],
     pub views: Vec<View>,
+    /// A local light's PCSS radii ([`TUNING`]; the bench's fit sets its own).
+    pub tuning: Tuning,
 }
 
 /// A layer's side for a `w x h` frame: half its longer side, as a power of
@@ -523,22 +575,51 @@ impl Plan {
                 _ => 0,
             })
             .collect();
-        // The layers left over go to the lights with a size nearest the
-        // camera (ties by the lights themselves, so their order in the
-        // scene changes nothing), AREA_POINTS - 1 more each.
-        let mut left = MAX_LAYERS.saturating_sub(least.iter().sum());
-        let mut sized: Vec<usize> = (0..least.len()).filter(|&i| least[i] == 1 && has_size(lamps[i])).collect();
-        sized.sort_by(|&a, &b| away(a).total_cmp(&away(b)).then_with(|| format!("{:?}", lamps[a]).cmp(&format!("{:?}", lamps[b]))));
-        let mut spread = [1usize; MAX_LIGHTS];
-        for i in sized {
-            if left >= AREA_POINTS - 1 {
-                spread[i] = AREA_POINTS;
-                left -= AREA_POINTS - 1;
+        // When the lamps need more layers than there are, the brightest get
+        // theirs (ties by the lights themselves): granted in the lights'
+        // order, the last ones listed went without, and the same lights
+        // listed in another order shadowed differently.
+        let mut least = least;
+        let mut by_light: Vec<usize> = (0..least.len()).filter(|&i| least[i] > 0).collect();
+        let bright = |i: usize| {
+            let s = lamps[i].strength();
+            0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]
+        };
+        by_light.sort_by(|&a, &b| bright(b).total_cmp(&bright(a)).then_with(|| format!("{:?}", lamps[a]).cmp(&format!("{:?}", lamps[b]))));
+        let mut used = 0;
+        for i in by_light {
+            if used + least[i] <= MAX_LAYERS {
+                used += least[i];
+            } else {
+                least[i] = 0;
             }
         }
-        let mut plan = Plan { size, layers: 0, lamps: [LampShadow::default(); MAX_LIGHTS], views: Vec::new() };
+        // The layers left over go to the lights with a size: the hero lights
+        // (asking for HERO_POINTS) first, then the brightest (ties by the
+        // lights themselves, so their order in the scene changes nothing).
+        // Each takes the most points it asks for that the layers left allow
+        // (one layer is its already), else the next fewer, else none (it
+        // casts from its centre). Every light keeps the layer it has: a hero
+        // never takes another light's shadow away.
+        let mut left = MAX_LAYERS.saturating_sub(least.iter().sum());
+        let mut sized: Vec<usize> = (0..least.len()).filter(|&i| least[i] == 1 && has_size(lamps[i])).collect();
+        let hero = |i: usize| asked_points(lamps[i]).first() == Some(&HERO_POINTS);
+        sized.sort_by(|&a, &b| {
+            hero(b)
+                .cmp(&hero(a))
+                .then_with(|| bright(b).total_cmp(&bright(a)))
+                .then_with(|| format!("{:?}", lamps[a]).cmp(&format!("{:?}", lamps[b])))
+        });
+        let mut spread = [1usize; MAX_LIGHTS];
+        for i in sized {
+            if let Some(n) = asked_points(lamps[i]).iter().copied().find(|&n| left >= n - 1) {
+                spread[i] = n;
+                left -= n - 1;
+            }
+        }
+        let mut plan = Plan { size, layers: 0, lamps: [LampShadow::default(); MAX_LIGHTS], views: Vec::new(), tuning: TUNING };
         for (i, l) in lamps.iter().enumerate().take(MAX_LIGHTS) {
-            if !l.shadow {
+            if !l.shadow || least[i] == 0 {
                 continue;
             }
             match l.shape {
@@ -763,20 +844,40 @@ fn has_size(l: &SceneLight) -> bool {
     }
 }
 
-/// How many of `points` there are across a light: its softness's divisor.
-fn points_across(points: usize) -> f32 {
-    if points > 1 {
-        2.0
-    } else {
-        1.0
+/// The points a light with a size may cast from, the most first: a rect's
+/// or disk's as it asks ([`SceneLight::shadow_points`]: 16, 9 or 4, falling
+/// back to the fewer; by default 9 or 4), a sphere's or cylinder's
+/// [`AREA_POINTS`].
+fn asked_points(l: &SceneLight) -> &'static [usize] {
+    if !matches!(l.shape, LightShape::Rect | LightShape::Disk) {
+        return &[AREA_POINTS];
+    }
+    match l.shadow_points {
+        16 => &[HERO_POINTS, RECT_POINTS, AREA_POINTS],
+        4 => &[AREA_POINTS],
+        _ => &[RECT_POINTS, AREA_POINTS],
     }
 }
 
-/// The world points light `l` casts its shadow from: its centre alone, or
-/// ([`AREA_POINTS`]) a rect's or disk's quarters' centres, a cylinder's
-/// along its length (its quarters' centres), a sphere's tetrahedron at
-/// 0.6 of its radius (a quarter disk's centroid is 0.6 of the radius from
-/// its centre).
+/// How many of `points` there are across a light: its softness's divisor
+/// (1, 2 for [`AREA_POINTS`], 3 for [`RECT_POINTS`], 4 for
+/// [`HERO_POINTS`]), so each point's
+/// penumbra is sized for its own share of the light.
+fn points_across(points: usize) -> f32 {
+    (points.max(1) as f32).sqrt().round()
+}
+
+/// The world points light `l` casts its shadow from: its centre alone;
+/// ([`HERO_POINTS`]) a rect's sixteenths' centres, a disk's four round its
+/// centre at 0.30 of its radius and twelve at 0.77 (the centroids of a
+/// disk cut into four quarters of its inner half and twelve equal sectors
+/// of the ring round it); ([`RECT_POINTS`]) a rect's ninths' centres, a disk's centre and eight
+/// round it at 0.70 of its radius (the centroids of a disk cut into a
+/// centre of a ninth of its area and eight equal sectors of the ring
+/// round it); or ([`AREA_POINTS`]) a rect's or disk's quarters' centres,
+/// a cylinder's along its length (its quarters' centres), a sphere's
+/// tetrahedron at 0.6 of its radius (a quarter disk's centroid is 0.6 of
+/// the radius from its centre).
 pub(crate) fn casting_points(l: &SceneLight, points: usize) -> Vec<[f64; 3]> {
     let at = d3(l.position);
     if points <= 1 {
@@ -786,6 +887,51 @@ pub(crate) fn casting_points(l: &SceneLight, points: usize) -> Vec<[f64; 3]> {
     let x = normalize64(d3(l.axis));
     let y = cross64(z, x);
     let on = |a: f64, b: f64| add64(at, add64(scale64(x, a), scale64(y, b)));
+    if points == HERO_POINTS {
+        match l.shape {
+            LightShape::Rect => {
+                let (a, b) = (l.width.abs() as f64 / 4.0, l.height.abs() as f64 / 4.0);
+                return (0..16).map(|k| on(a * ((k % 4) as f64 - 1.5), b * ((k / 4) as f64 - 1.5))).collect();
+            }
+            LightShape::Disk => {
+                // A sector's centroid: 2/3 (R^3 - r^3) / (R^2 - r^2)
+                // sin(h) / h, h half its angle: the inner quarters' r = 0,
+                // R = 1/2, the ring's twelfths' r = 1/2, R = 1.
+                let r = l.radius as f64;
+                let centroid = |lo: f64, hi: f64, h: f64| 2.0 / 3.0 * (hi.powi(3) - lo.powi(3)) / (hi * hi - lo * lo) * h.sin() / h * r;
+                let (inner, outer) = (centroid(0.0, 0.5, std::f64::consts::FRAC_PI_4), centroid(0.5, 1.0, std::f64::consts::PI / 12.0));
+                let ring = |count: usize, c: f64| {
+                    (0..count).map(move |k| {
+                        let t = std::f64::consts::TAU * (k as f64 + 0.5) / count as f64;
+                        (c * t.cos(), c * t.sin())
+                    })
+                };
+                return ring(4, inner).chain(ring(12, outer)).map(|(a, b)| on(a, b)).collect();
+            }
+            _ => {}
+        }
+    }
+    if points == RECT_POINTS {
+        match l.shape {
+            LightShape::Rect => {
+                let (a, b) = (l.width.abs() as f64 / 3.0, l.height.abs() as f64 / 3.0);
+                return (0..9).map(|k| on(a * ((k % 3) as f64 - 1.0), b * ((k / 3) as f64 - 1.0))).collect();
+            }
+            LightShape::Disk => {
+                // The ring sector's centroid: 2/3 (R^3 - r^3) / (R^2 - r^2)
+                // sin(h) / h, r = R / 3, h half its angle.
+                let h = std::f64::consts::PI / 8.0;
+                let c = 2.0 / 3.0 * (1.0 - 1.0 / 27.0) / (1.0 - 1.0 / 9.0) * h.sin() / h * l.radius as f64;
+                return std::iter::once(at)
+                    .chain((0..8).map(|k| {
+                        let t = std::f64::consts::FRAC_PI_4 * k as f64;
+                        on(c * t.cos(), c * t.sin())
+                    }))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
     match l.shape {
         LightShape::Rect => {
             let (a, b) = (0.25 * l.width.abs() as f64, 0.25 * l.height.abs() as f64);
@@ -1161,13 +1307,23 @@ impl Lookup<'_> {
                     c += 1;
                 }
                 let view = &self.plan.views[s.first + c];
-                let mut v = self.sample(view, p, n, slope, DEPTH_BIAS[c], (c == 0).then_some(s.softness), false, rot);
+                let mut v = self.sample(view, p, n, slope, DEPTH_BIAS[c], (c == 0).then_some(s.softness), false, rot, POISSON.len());
                 if c + 1 < CASCADES {
                     let start = b[c + 1] - CASCADE_BLEND * (b[c + 1] - b[c]);
                     if depth > start {
                         let t = smoothstep(start, b[c + 1], depth);
                         if t >= 0.001 {
-                            let next = self.sample(&self.plan.views[s.first + c + 1], p, n, slope, DEPTH_BIAS[c + 1], None, false, rot);
+                            let next = self.sample(
+                                &self.plan.views[s.first + c + 1],
+                                p,
+                                n,
+                                slope,
+                                DEPTH_BIAS[c + 1],
+                                None,
+                                false,
+                                rot,
+                                POISSON.len(),
+                            );
                             v += (next - v) * t;
                         }
                     }
@@ -1178,9 +1334,10 @@ impl Lookup<'_> {
                 let stride = if s.kind == KIND_CUBE { 6 } else { RECT_FACES };
                 let view = |j: usize| Self::facing(&self.plan.views[s.first + j * stride..s.first + (j + 1) * stride], p);
                 if s.points <= 1 {
-                    return self.sample(view(0), p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot);
+                    return self.sample(view(0), p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot, POISSON.len());
                 }
                 // Each point's visibility, weighted by the light it gives.
+                let taps = if s.points > AREA_POINTS { NINTH_TAPS } else { POISSON.len() };
                 let (mut sum, mut total) = (0.0f32, 0.0f32);
                 for j in 0..s.points {
                     let v = view(j);
@@ -1200,7 +1357,7 @@ impl Lookup<'_> {
                         continue;
                     }
                     let slope = 1.0 / math::dot(n, lj).clamp(MIN_NL, 1.0);
-                    sum += w * self.sample(v, p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot);
+                    sum += w * self.sample(v, p, n, slope, DEPTH_BIAS[0], Some(s.softness), true, rot, taps);
                     total += w;
                 }
                 if total > 0.0 {
@@ -1232,15 +1389,29 @@ impl Lookup<'_> {
     pub fn cascade(&self, lamp: usize, c: usize, p: Vec3, n: Vec3, l: Vec3, rot: (f32, f32)) -> f32 {
         let s = &self.plan.lamps[lamp];
         let slope = 1.0 / math::dot(n, l).clamp(MIN_NL, 1.0);
-        self.sample(&self.plan.views[s.first + c], p, n, slope, DEPTH_BIAS[c], (c == 0).then_some(s.softness), false, rot)
+        self.sample(&self.plan.views[s.first + c], p, n, slope, DEPTH_BIAS[c], (c == 0).then_some(s.softness), false, rot, POISSON.len())
     }
 
     /// One map's filtered visibility at `p` (see the module): `bias` its
     /// depth bias in texels, `pcss` the light's softness when the filter is
     /// sized from it (`local`: a local light's width, else a distant
-    /// light's tan).
+    /// light's tan), `taps` the first of [`POISSON`] it filters with. A
+    /// local light's map whose blocker search finds nothing is lit there:
+    /// the filter (no wider than the search) skipped, as most of a frame is
+    /// (a 1080p frame's post pass 34 ms with it, 24 without).
     #[allow(clippy::too_many_arguments)]
-    fn sample(&self, v: &View, p: Vec3, n: Vec3, slope: f32, bias: f32, pcss: Option<f32>, local: bool, rot: (f32, f32)) -> f32 {
+    fn sample(
+        &self,
+        v: &View,
+        p: Vec3,
+        n: Vec3,
+        slope: f32,
+        bias: f32,
+        pcss: Option<f32>,
+        local: bool,
+        rot: (f32, f32),
+        taps: usize,
+    ) -> f32 {
         let at = v.clip(p);
         if at[3] <= 0.0 {
             return 1.0;
@@ -1281,7 +1452,8 @@ impl Lookup<'_> {
         };
 
         let turned = |o: [f32; 2], radius: f32| ((rot.0 * o[0] - rot.1 * o[1]) * radius, (rot.1 * o[0] + rot.0 * o[1]) * radius);
-        let widest = if local { local_widest(size) } else { PCSS_RADIUS.1 };
+        let k = self.plan.tuning;
+        let (least, widest) = if local { (k.least, k.widest(size)) } else { PCSS_RADIUS };
         let radius = match pcss {
             None => PCF_RADIUS,
             Some(softness) => {
@@ -1300,24 +1472,27 @@ impl Lookup<'_> {
                     }
                 }
                 if count < 0.5 {
-                    PCSS_RADIUS.0
+                    if local {
+                        return 1.0;
+                    }
+                    least
                 } else {
                     let blocker = sum / count;
                     let width = if local { (r - blocker) * softness / blocker.max(1e-6) } else { (r - blocker) * softness };
-                    (width / (2.0 * texel)).clamp(PCSS_RADIUS.0, widest)
+                    (width / (2.0 * texel)).clamp(least, widest)
                 }
             }
         };
         let (s, d) = tap(0.0, 0.0);
         let mut lit = if s >= d { 1.0f32 } else { 0.0 };
-        for o in POISSON {
+        for &o in &POISSON[..taps] {
             let (du, dv) = turned(o, radius);
             let (s, d) = tap(du, dv);
             if s >= d {
                 lit += 1.0;
             }
         }
-        lit * (1.0 / 25.0)
+        lit / (taps + 1) as f32
     }
 }
 
@@ -1347,7 +1522,7 @@ pub(crate) const GPU_VIEW: usize = 10;
 /// What `post.wgsl` looks shadows up with (its `Shadows`, vec4 by vec4): a
 /// head (map size, 1 = on, cascades, noise side), the constants (normal
 /// offset, least N.L, filter radius, cascade blend; PCSS's least and
-/// greatest radius, and a local light's greatest ([`local_widest`]); the
+/// greatest radius, a local light's greatest and least ([`Plan::tuning`]); the
 /// depth biases), each lamp's kind, first view,
 /// softness and points and its cascade boundaries, the Poisson disc and the blocker
 /// search (two taps a vec4), the blue noise (four values a vec4) and the
@@ -1358,7 +1533,12 @@ pub(crate) fn gpu_data(plan: Option<&Plan>) -> Vec<[f32; 4]> {
     let mut out = vec![
         [plan.map_or(1, |p| p.size) as f32, plan.is_some() as u32 as f32, CASCADES as f32, NOISE as f32],
         [NORMAL_OFFSET, MIN_NL, PCF_RADIUS, CASCADE_BLEND],
-        [PCSS_RADIUS.0, PCSS_RADIUS.1, local_widest(plan.map_or(1, |p| p.size)), 0.0],
+        [
+            PCSS_RADIUS.0,
+            PCSS_RADIUS.1,
+            plan.map_or(PCSS_RADIUS.1, |p| p.tuning.widest(p.size)),
+            plan.map_or(PCSS_RADIUS.0, |p| p.tuning.least),
+        ],
         [DEPTH_BIAS[0], DEPTH_BIAS[1], DEPTH_BIAS[2], 0.0],
     ];
     for i in 0..MAX_LIGHTS {

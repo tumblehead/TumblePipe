@@ -132,6 +132,10 @@ pub struct SceneLight {
     /// It casts shadows ([`crate::shadow`]): `inputs:shadow:enable`, on
     /// unless the light turns it off.
     pub shadow: bool,
+    /// How many points a rect or disk light asks to cast its shadow from
+    /// (`th:shadowPoints`, [`crate::shadow::Plan::new`]): 4, 9 or 16, or 0
+    /// (any other number too) for the default, 9 where the layers allow.
+    pub shadow_points: u32,
     /// Its cone and focus (none for a distant or dome light).
     pub shaping: Shaping,
     /// Its IES profile ([`crate::ies`]), none for a distant or dome light.
@@ -219,6 +223,7 @@ impl SceneLight {
         facing: [0.0, 0.0, -1.0],
         axis: [1.0, 0.0, 0.0],
         shadow: true,
+        shadow_points: 0,
         shaping: Shaping::NONE,
         ies: None,
         dome: None,
@@ -269,6 +274,7 @@ impl SceneLight {
             facing: math::normalize(math::scale(row(2), -1.0)),
             axis: math::normalize(row(0)),
             shadow: true,
+            shadow_points: 0,
             shaping: Shaping::NONE,
             ies: None,
             dome: None,

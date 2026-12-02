@@ -36,9 +36,11 @@
 //! layers through their own cameras: every layer then has its own instance
 //! transforms (at its moment of the shutter, through its camera), and a mesh
 //! whose points move is drawn by a second pipeline that also reads its
-//! closing positions and moves each corner to the layer's moment. Only those
-//! closing positions go up each frame; a mesh's corners stay cached as
-//! before. The chunks' pictures stay on the card and are averaged there
+//! closing positions and moves each corner to the layer's moment (a third,
+//! for points with keys between the opening and closing, reads the later
+//! keys and moves each corner along the key segment the layer's moment
+//! falls in). Only those positions go up each frame; a mesh's corners stay
+//! cached as before. The chunks' pictures stay on the card and are averaged there
 //! (`sum.wgsl`) in the order and with the operations the CPU path uses
 //! ([`blur::average`]), so the average is the CPU's bit for bit; only it is
 //! read back.
@@ -56,6 +58,9 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
+mod bokeh;
+#[cfg(windows)]
+pub(crate) mod interop;
 mod mesh_upload;
 use mesh_upload::Chunk;
 
@@ -95,6 +100,15 @@ struct Vertex {
     normal: [f32; 3],
     color: [f32; 3],
     uv: [f32; 2],
+}
+
+/// A corner's later point keys, for a mesh whose points have keys between
+/// the shutter's opening and closing (`vs_keyed`): keys 1, 2 and 3 (the
+/// last repeated when there are three keys); key 0 is the corner's `pos`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct KeyedCorner {
+    later: [[f32; 3]; 3],
 }
 
 #[repr(C)]
@@ -228,6 +242,8 @@ struct MeshParams {
     base: [f32; 4],
     mode: [i32; 4],
     layers: [[i32; 4]; 25],
+    /// x: its point keys over the shutter when more than two (`vs_keyed`).
+    keys: [u32; 4],
 }
 
 /// `post.wgsl`'s `Globals`, field for field.
@@ -307,12 +323,13 @@ macro_rules! pod_structs {
 
 pod_structs! {
     Vertex { [f32; 3], [f32; 3], [f32; 3], [f32; 2] }
+    KeyedCorner { [[f32; 3]; 3] }
     Instance { [[f32; 4]; 4], [[f32; 4]; 3], [[f32; 4]; 4] }
     Globals {
         [[f32; 4]; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4],
         [[f32; 4]; 5], [f32; 4], [u32; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
     }
-    MeshParams { [f32; 4], [i32; 4], [[i32; 4]; 25] }
+    MeshParams { [f32; 4], [i32; 4], [[i32; 4]; 25], [u32; 4] }
     PostGlobals {
         [u32; 4], [u32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4], [f32; 4],
         [[f32; 4]; 5], [f32; 4], [f32; 4], [[u32; 4]; 4], [[[f32; 4]; 7]; MAX_LIGHTS],
@@ -389,6 +406,40 @@ struct CachedTexture {
 /// Not the normals' address: cusp normals are made from points and
 /// triangles, which the version covers, and come anew whenever the
 /// delegate's normal cache ([`crate::normals`]) works them out again.
+///
+/// The contract a caller keeps (the Hydra delegate, the scene hook), per
+/// [`MeshKey`](crate::raster::MeshKey):
+///
+/// - `id` names one mesh for the life of the [`Cache`]. Never two different
+///   meshes under one id in a frame (the same mesh drawn twice, the same
+///   arrays under other transforms, is fine). An id may come back after
+///   its mesh went (a stage path drawn again) only with a `version` and a
+///   `topology` it never had before: hand both out from one counter.
+/// - `version` changes whenever any value the corners are made of changes:
+///   points, triangles, normals, colours, uvs. A frame whose signature is
+///   the last frame's draws the corners already on the card, unread.
+/// - `topology` (nonzero) is kept only while the triangles, colours and
+///   uvs are the same values at the same addresses: a new `version` then
+///   writes the vertices over in place ([`Signature::points_only`]), the
+///   points (any address; a new count builds it again) and normals (present or not as
+///   before; any values, [`mesh_upload::refresh`] checks they still share
+///   vertices as they did) read again. Changing triangles, colours or uvs
+///   *in place* (the same address) needs a new `topology`; so does a new
+///   array the allocator may have put where the old one was (the old freed
+///   first). A new array made while the old is still held has a new
+///   address, which alone builds the mesh again. 0 says nothing: every new
+///   version is a rebuild.
+/// - The base colour, and which of colours and uvs are drawn (an address or
+///   none), may change with neither (a material switching).
+/// - Motion (closing points, keys between) and transforms are read every
+///   frame and need neither.
+///
+/// What is not defended: a value changed at the same address under the same
+/// version (or under the same topology, for triangles, colours and uvs) is
+/// drawn stale. Catching that would mean hashing the arrays every frame,
+/// the cost the cache exists to save; their lengths are covered already
+/// (the points' and triangles' are in the signature, and the colours' and
+/// uvs' are the triangles' times three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Signature {
     version: u64,
@@ -528,13 +579,18 @@ struct Gpu {
     /// The same, for a blurred frame's meshes whose points move: a third
     /// vertex buffer holds each corner's closing position.
     scene_moving: Culled,
-    /// The same two drawing the picking ids (`fs_ids`).
+    /// The same, for points with keys between the opening and closing: the
+    /// third vertex buffer holds each corner's later keys ([`KeyedCorner`]).
+    scene_keyed: Culled,
+    /// The same three drawing the picking ids (`fs_ids`).
     ids: Culled,
     ids_moving: Culled,
-    /// The same two drawing see-through surfaces (`fs_glass`) into the
+    ids_keyed: Culled,
+    /// The same three drawing see-through surfaces (`fs_glass`) into the
     /// weighted sums ([`Targets::glass_pass`]).
     glass: Culled,
     glass_moving: Culled,
+    glass_keyed: Culled,
     globals_layout: wgpu::BindGroupLayout,
     mesh_layout: wgpu::BindGroupLayout,
     post_layout: wgpu::BindGroupLayout,
@@ -547,6 +603,8 @@ struct Gpu {
     /// post.wgsl `energy`).
     energy: wgpu::Buffer,
     limits: wgpu::Limits,
+    /// The bokeh kernel's depth of field (`bokeh.wgsl`, TP #135).
+    bokeh: bokeh::Bokeh,
     /// The last frame's targets, kept while the size and sample count do.
     targets: Option<Targets>,
 }
@@ -605,7 +663,7 @@ pub(crate) fn render_ids_with_stats(frame: &Frame, meshes: &[Mesh], cache: Optio
         gpu.prepare_shadows(plan.as_ref());
         if !blur::active(frame, meshes) {
             let mut stats = gpu.draw(frame, meshes, cache, None, ids, true)?;
-            Ok((gpu.read_back(ids, &mut stats)?, stats))
+            Ok((gpu.read_back_focused(frame, ids, &mut stats)?, stats))
         } else {
             let plan = blur::Plan::new(frame, composite::sample_offsets(frame.samples).len());
             let mut sum = Vec::new();
@@ -617,7 +675,7 @@ pub(crate) fn render_ids_with_stats(frame: &Frame, meshes: &[Mesh], cache: Optio
                 total.add(&stats);
             }
             total.chunks = plan.chunks.len();
-            Ok((gpu.sum_finish(sum, plan.chunks.len(), frame.alpha, ids, &mut total)?, total))
+            Ok((gpu.sum_finish(sum, plan.chunks.len(), frame, ids, &mut total)?, total))
         }
     })
 }
@@ -631,6 +689,59 @@ pub(crate) fn resolve(frame: &Frame, samples: &Samples) -> Result<Image, String>
         gpu.prepare_shadows(None);
         gpu.upload_samples(samples)?;
         gpu.post(frame, &mut stats)
+    })
+}
+
+/// Per layer and pixel, the albedo target (depth in w) and the normal
+/// target (octahedral normal, highlight, distance), as `gpu.wgsl`'s `fs`
+/// writes them.
+#[cfg(test)]
+pub(crate) type RenderBuffer = (Vec<[f32; 4]>, Vec<[f32; 4]>);
+
+/// The render buffer the GPU draws for an unblurred `frame`, read back.
+#[cfg(test)]
+pub(crate) fn buffer_of(frame: &Frame, meshes: &[Mesh]) -> Result<RenderBuffer, String> {
+    gpu()?.scoped(frame, |gpu| {
+        gpu.prepare_shadows(None);
+        gpu.draw(frame, meshes, None, None, false, false)?;
+        let targets = gpu.targets.as_ref().ok_or("no targets")?;
+        let (w, h, layers) = targets.size;
+        let row = align(w * 16, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+        let read = |texture: &wgpu::Texture| -> Result<Vec<[f32; 4]>, String> {
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read buffer"),
+                size: (row * h * layers) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(h as u32) },
+                },
+                wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: layers as u32 },
+            );
+            gpu.queue.submit([encoder.finish()]);
+            let slice = buffer.slice(..);
+            let (tx, rx) = mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+            rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            {
+                let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
+                for r in data.chunks_exact(row) {
+                    append_values(&mut out, &r[..w * 16]);
+                }
+            }
+            buffer.unmap();
+            Ok(out)
+        };
+        Ok((read(&targets.albedo)?, read(&targets.normal)?))
     })
 }
 
@@ -674,11 +785,29 @@ struct Draw {
     corners: Corners,
     vertices: u32,
     instances: std::ops::Range<u32>,
-    /// The corners' closing positions in the batch's `motion`, when the
-    /// mesh's points move: drawn by the moving pipeline.
-    motion: Option<usize>,
+    /// The corners' closing positions (or later keys) in the batch's
+    /// `motion`, when the mesh's points move: drawn by the moving pipeline.
+    motion: Option<Motion>,
     /// The side the instances' triangles are not drawn from.
     cull: Cull,
+}
+
+/// A moving draw's corners in the batch's `motion`: their closing
+/// positions (`vs_moving`), or their later point keys (`keyed`, `vs_keyed`).
+#[derive(Clone, Copy, PartialEq)]
+struct Motion {
+    buffer: usize,
+    keyed: bool,
+}
+
+/// Which pipeline of a set draws: the still one, the moving one or the
+/// keyed one.
+fn motion_kind(motion: Option<Motion>) -> usize {
+    match motion {
+        None => 0,
+        Some(Motion { keyed: false, .. }) => 1,
+        Some(Motion { keyed: true, .. }) => 2,
+    }
 }
 
 /// The render targets for one size and sample count, and the post pass's
@@ -850,7 +979,7 @@ struct Batch<'a> {
 impl Batch<'_> {
     /// Queue every instance of mesh `mesh` drawn from `corners`, in runs that
     /// keep a submission under the budget.
-    fn draw(&mut self, cache: &CacheInner, mesh: usize, corners: Corners, vertices: u32, motion: Option<usize>) {
+    fn draw(&mut self, cache: &CacheInner, mesh: usize, corners: Corners, vertices: u32, motion: Option<Motion>) {
         let res = self.resources[mesh].as_ref().expect("drawn meshes have resources");
         let tris = (vertices / 3).max(1) as u64;
         let per_run = (SUBMIT_TRIANGLES / tris).clamp(1, res.instance_count as u64) as u32;
@@ -897,8 +1026,11 @@ impl Batch<'_> {
         let started = Instant::now();
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         if !self.draws.is_empty() {
-            let (still, moved) =
-                if self.glass { (&self.gpu.glass, &self.gpu.glass_moving) } else { (&self.gpu.scene, &self.gpu.scene_moving) };
+            let sets = if self.glass {
+                [&self.gpu.glass, &self.gpu.glass_moving, &self.gpu.glass_keyed]
+            } else {
+                [&self.gpu.scene, &self.gpu.scene_moving, &self.gpu.scene_keyed]
+            };
             for (k, globals) in self.globals.iter().enumerate() {
                 let mut p =
                     if self.glass { self.targets.glass_pass(&mut encoder, false, k) } else { self.targets.pass(&mut encoder, false, k) };
@@ -907,17 +1039,17 @@ impl Batch<'_> {
                 for d in &self.draws {
                     let r = self.resources[d.mesh].as_ref().expect("drawn meshes have resources");
                     let chunk = self.chunk(cache, d.corners);
-                    let wanted = (d.motion.is_some(), d.cull);
+                    let wanted = (motion_kind(d.motion), d.cull);
                     if current != Some(wanted) {
                         current = Some(wanted);
-                        p.set_pipeline(&if wanted.0 { moved } else { still }[d.cull as usize]);
+                        p.set_pipeline(&sets[wanted.0][d.cull as usize]);
                     }
                     p.set_bind_group(1, &r.bind, &[]);
                     p.set_vertex_buffer(0, chunk.buffer.slice(..));
                     p.set_index_buffer(chunk.index.slice(..), wgpu::IndexFormat::Uint32);
                     p.set_vertex_buffer(1, r.instances.slice(..));
                     if let Some(m) = d.motion {
-                        p.set_vertex_buffer(2, self.motion[m].slice(..));
+                        p.set_vertex_buffer(2, self.motion[m.buffer].slice(..));
                     }
                     let base = k as u32 * r.layer_stride;
                     p.draw_indexed(0..d.vertices, 0, base + d.instances.start..base + d.instances.end);
@@ -966,10 +1098,10 @@ impl Batch<'_> {
                 for d in &self.draws {
                     let r = self.resources[d.mesh].as_ref().expect("drawn meshes have resources");
                     let chunk = self.chunk(cache, d.corners);
-                    let wanted = (d.motion.is_some(), d.cull);
+                    let wanted = (motion_kind(d.motion), d.cull);
                     if current != Some(wanted) {
                         current = Some(wanted);
-                        let set = if wanted.0 { &self.gpu.ids_moving } else { &self.gpu.ids };
+                        let set = [&self.gpu.ids, &self.gpu.ids_moving, &self.gpu.ids_keyed][wanted.0];
                         p.set_pipeline(&set[d.cull as usize]);
                     }
                     p.set_bind_group(1, &r.bind, &[]);
@@ -977,7 +1109,7 @@ impl Batch<'_> {
                     p.set_index_buffer(chunk.index.slice(..), wgpu::IndexFormat::Uint32);
                     p.set_vertex_buffer(1, r.instances.slice(..));
                     if let Some(m) = d.motion {
-                        p.set_vertex_buffer(2, self.motion[m].slice(..));
+                        p.set_vertex_buffer(2, self.motion[m.buffer].slice(..));
                     }
                     p.draw_indexed(0..d.vertices, 0, d.instances.clone());
                 }
@@ -1140,7 +1272,8 @@ impl Gpu {
         let mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh"),
             entries: &[
-                uniform(0, wgpu::ShaderStages::FRAGMENT, false),
+                // The vertex stage reads its point keys (`vs_keyed`).
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1187,6 +1320,7 @@ impl Gpu {
             immediate_size: 0,
         });
         let closing_attrs = wgpu::vertex_attr_array![15 => Float32x3];
+        let keyed_attrs = wgpu::vertex_attr_array![15 => Float32x3, 16 => Float32x3, 17 => Float32x3];
         let buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Vertex>() as u64,
@@ -1271,12 +1405,24 @@ impl Gpu {
          -> Culled {
             [Cull::Nothing, Cull::Back, Cull::Front].map(|cull| one(entry_point, buffers, fragment, targets, cull))
         };
+        let keyed_buffers = [
+            buffers[0].clone(),
+            buffers[1].clone(),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<KeyedCorner>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &keyed_attrs,
+            }),
+        ];
         let scene = pipeline("vs", &buffers[..2], "fs", &color_targets);
         let scene_moving = pipeline("vs_moving", &buffers, "fs", &color_targets);
+        let scene_keyed = pipeline("vs_keyed", &keyed_buffers, "fs", &color_targets);
         let ids = pipeline("vs", &buffers[..2], "fs_ids", &id_targets);
         let ids_moving = pipeline("vs_moving", &buffers, "fs_ids", &id_targets);
+        let ids_keyed = pipeline("vs_keyed", &keyed_buffers, "fs_ids", &id_targets);
         let glass = pipeline("vs", &buffers[..2], "fs_glass", &glass_targets);
         let glass_moving = pipeline("vs_moving", &buffers, "fs_glass", &glass_targets);
+        let glass_keyed = pipeline("vs_keyed", &keyed_buffers, "fs_glass", &glass_targets);
 
         // The shadow maps: corners' positions through each instance's
         // object-to-view clip matrix, depth only, nothing culled.
@@ -1473,6 +1619,7 @@ impl Gpu {
             contents: bytes(crate::energy::table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let bokeh = bokeh::Bokeh::new(&device);
         Ok(Gpu {
             device,
             queue,
@@ -1483,10 +1630,13 @@ impl Gpu {
             shadow_none,
             scene,
             scene_moving,
+            scene_keyed,
             ids,
             ids_moving,
+            ids_keyed,
             glass,
             glass_moving,
+            glass_keyed,
             globals_layout,
             mesh_layout,
             post_layout,
@@ -1496,6 +1646,7 @@ impl Gpu {
             sampler,
             energy,
             limits,
+            bokeh,
             targets: None,
         })
     }
@@ -1549,6 +1700,9 @@ impl Gpu {
         };
         let texture = |format, usage| sized(format, usage, (w, h));
         let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        // The tests read the render buffer back ([`buffer_of`]).
+        #[cfg(test)]
+        let read = read | wgpu::TextureUsages::COPY_SRC;
         let albedo = texture(COLOR_FORMAT, read);
         let normal = texture(COLOR_FORMAT, read);
         let depth_target = texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
@@ -1781,6 +1935,7 @@ impl Gpu {
             base: [mesh.base_color[0], mesh.base_color[1], mesh.base_color[2], mesh.opacity],
             mode: [textured as i32, plain as i32, index as i32, mesh.highlight.pack() as i32],
             layers,
+            keys: [blur::point_keys(mesh).map_or(0, |k| k.count() as u32), 0, 0, 0],
         };
         let tiles: &[(i32, &Texture)] = if textured { &mesh.tiles } else { &[] };
         let key: Vec<(i32, u64)> = tiles.iter().map(|(t, tex)| (*t, tex.id())).collect();
@@ -2034,23 +2189,32 @@ impl Gpu {
             }
             let signature = Signature::of(mesh);
             let id = mesh.key.filter(|_| caching).map(|k| k.id);
-            // A moving mesh's vertices' closing positions, of a chunk,
-            // queued for this submission.
-            let close = if motion { blur::closing_points(mesh) } else { None };
-            let closing = |batch: &mut Batch, stats: &mut Stats, chunk: &Chunk| -> Option<usize> {
-                let close = close?;
+            // A moving mesh's vertices' closing positions (or, with keys
+            // between, their later keys), of a chunk, queued for this
+            // submission.
+            let keys = if motion { blur::point_keys(mesh) } else { None };
+            let closing = |batch: &mut Batch, stats: &mut Stats, chunk: &Chunk| -> Option<Motion> {
+                let keys = keys?;
                 let started = Instant::now();
-                let corners = mesh_upload::closing(chunk, close);
-                let buffer = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("closing corners"),
-                    contents: bytes(&corners),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+                let keyed = !keys.between.is_empty();
+                let upload = |label, contents: &[u8]| {
+                    let buffer = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents,
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    (buffer, contents.len())
+                };
+                let (buffer, size) = if keyed {
+                    upload("keyed corners", bytes(&mesh_upload::keyed(chunk, &keys)))
+                } else {
+                    upload("closing corners", bytes(&mesh_upload::closing(chunk, keys.close)))
+                };
                 stats.upload += started.elapsed();
-                stats.uploaded_bytes += std::mem::size_of_val(corners.as_slice());
-                batch.pending_bytes += std::mem::size_of_val(corners.as_slice());
+                stats.uploaded_bytes += size;
+                batch.pending_bytes += size;
                 batch.motion.push(buffer);
-                Some(batch.motion.len() - 1)
+                Some(Motion { buffer: batch.motion.len() - 1, keyed })
             };
             // Its point normals when it has no corner normals, made once
             // something is to be written.
@@ -2302,6 +2466,7 @@ impl Gpu {
 
     /// The targets' finished image read back, with the picking ids the
     /// last [`Gpu::draw`] with ids made when `ids`.
+    #[cfg(test)]
     fn read_back(&self, ids: bool, stats: &mut Stats) -> Result<Image, String> {
         let targets = self.targets.as_ref().ok_or("no targets")?;
         self.read_back_from(&targets.color, &targets.depth, ids, stats)
@@ -2448,8 +2613,10 @@ impl Gpu {
     /// merged from the last slot down (a chunk count's bits, the larger
     /// sum on the left, as [`blur::average`]'s odd one out is), times one
     /// over the count; alpha too with `alpha` (a transparent background),
-    /// else 1. With `ids`, the ids the first chunk drew.
-    fn sum_finish(&mut self, mut sum: Vec<usize>, count: usize, alpha: bool, ids: bool, stats: &mut Stats) -> Result<Image, String> {
+    /// else 1. With `ids`, the ids the first chunk drew. The kernel's depth
+    /// of field, when `frame` asks for it, over the average.
+    fn sum_finish(&mut self, mut sum: Vec<usize>, count: usize, frame: &Frame, ids: bool, stats: &mut Stats) -> Result<Image, String> {
+        let alpha = frame.alpha;
         assert_eq!(sum.iter().sum::<usize>(), count, "every chunk on the sum");
         let started = Instant::now();
         let targets = self.targets.as_ref().ok_or("no targets")?;
@@ -2466,9 +2633,37 @@ impl Gpu {
         self.sum_pass(&mut encoder, &self.sum.scale, &targets.slots[0], [&targets.color, &targets.depth]);
         self.queue.submit([encoder.finish()]);
         let [color, depth] = &targets.slots[0];
+        let ran = self.bokeh.run(&self.device, &self.queue, frame, color, depth)?;
+        let color = if ran { self.bokeh.out().ok_or("no bokeh buffers")? } else { color };
         let image = self.read_back_from(color, depth, ids, stats)?;
         stats.read_back = started.elapsed();
         Ok(image)
+    }
+
+    /// The targets' finished image read back,
+    /// with the kernel's depth of field over it when `frame` asks for it.
+    fn read_back_focused(&mut self, frame: &Frame, ids: bool, stats: &mut Stats) -> Result<Image, String> {
+        let targets = self.targets.as_ref().ok_or("no targets")?;
+        let ran = self.bokeh.run(&self.device, &self.queue, frame, &targets.color, &targets.depth)?;
+        let color = if ran { self.bokeh.out().ok_or("no bokeh buffers")? } else { &targets.color };
+        self.read_back_from(color, &targets.depth, ids, stats)
+    }
+
+    /// The kernel alone over a picture made elsewhere: what the tests hold
+    /// against [`crate::bokeh::blur`].
+    #[cfg(test)]
+    pub(crate) fn bokeh_only(frame: &Frame, image: &Image) -> Result<Image, String> {
+        gpu()?.scoped(frame, |gpu| {
+            let (w, h) = (frame.width, frame.height);
+
+            // Targets of the frame's size, their colour and depth the picture.
+            gpu.targets(w, h, 1, false);
+            let targets = gpu.targets.as_ref().ok_or("no targets")?;
+            gpu.queue.write_buffer(&targets.color, 0, bytes(&image.color[..]));
+            gpu.queue.write_buffer(&targets.depth, 0, bytes(&image.depth[..]));
+            let mut stats = Stats::default();
+            gpu.read_back_focused(frame, false, &mut stats)
+        })
     }
 }
 
@@ -2636,6 +2831,7 @@ mod tests {
             transforms,
             key: None,
             points_close: None,
+            points_between: &[],
             transform_keys: &[],
             opacity: 1.0,
             cull: crate::raster::Cull::Nothing,
@@ -2658,7 +2854,7 @@ mod tests {
                     gpu.queue.write_buffer(&targets.depth, 0, bytes(depth));
                     gpu.sum_push(&mut sum);
                 }
-                gpu.sum_finish(sum, images.len(), alpha, false, &mut Stats::default())
+                gpu.sum_finish(sum, images.len(), &Frame { alpha, ..frame(pixels, 1, 1) }, false, &mut Stats::default())
             })
             .unwrap_or_else(|e| panic!("GPU average failed: {e}"))
     }
@@ -2817,7 +3013,7 @@ mod tests {
             },
         ];
         let made: Vec<_> = sets.iter().map(|s| expand(s, s.points, &IDENTITY, &cam, None).0).collect();
-        let meshes: Vec<Mesh> = made.iter().map(|m| mesh(m, None, [0.7, 0.7, 0.7])).collect();
+        let meshes: Vec<Mesh> = made.iter().map(|m| mesh(m, None, &[], [0.7, 0.7, 0.7])).collect();
         agrees(compare(&f, &meshes));
         let cpu = raster::render(&f, &meshes);
         let gpu = render(&f, &meshes, None, true).expect("GPU");
@@ -2849,7 +3045,7 @@ mod tests {
                 expand(&s, pts, &IDENTITY, &cam, None).0
             }).collect();
             let meshes: Vec<Mesh> = made.iter().enumerate()
-                .map(|(i, m)| mesh(m, None, [0.2 + 0.2 * i as f32, 0.7, 0.9 - 0.2 * i as f32])).collect();
+                .map(|(i, m)| mesh(m, None, &[], [0.2 + 0.2 * i as f32, 0.7, 0.9 - 0.2 * i as f32])).collect();
             let (color, depth) = compare(&f, &meshes);
             prop_assert!(color <= DIFFERING && depth <= DIFFERING, "color {}, depth {}", color, depth);
             let cpu = raster::render(&f, &meshes);
@@ -3208,7 +3404,17 @@ mod tests {
                 .collect();
             meshes.push(mesh(&floor, &floor_tris, &one));
             let f = Frame { shading, ao: false, shadows: true, lights, ..frame(w, h, samples) };
-            let (color, depth) = compare(&f, &meshes);
+            // The boxes turn about y only, so a side can land on a column of
+            // samples, which the two rasterisers then decide differently
+            // all the way down it (seed 1d0f5a: a box's left side 0.0016 of
+            // a pixel right of the first sample's column, under the card's
+            // 1/256 pixel snapping, four rows of one sample in four; with
+            // shadows off too). differences_but_columns allows two columns
+            // of such pixels, as material_highlights_match_the_cpu does.
+            let cpu = raster::render(&f, &meshes);
+            let gpu = render(&f, &meshes, None, false).map_err(|e| TestCaseError::fail(format!("GPU render failed: {e}")))?;
+            let share = 1.0 / crate::blur::layers(&f, &meshes) as f32 + 1e-4;
+            let (color, depth) = differences_but_columns(&cpu, &gpu, false, share, h);
             let allowed = DIFFERING.max(1.5 / (w * h) as f32);
             prop_assert!(depth <= allowed && color <= allowed, "{} of the pixels differ in colour, {} in depth ({}x{}, {} samples)",
                          color, depth, w, h, samples);
@@ -3541,13 +3747,17 @@ mod tests {
         assert!(wall_light > 0.1, "the wall is lit {wall_light}");
         // The share of a floor point's rays that reach the wall: u (the
         // squared sine off the normal, up to 1 - AO_BIAS^2) and the turn
-        // even over a grid, from the point lifted 2% of the reach, past the
-        // first 2% of it, the hit above the tangent plane by AO_BIAS.
+        // even over a grid, from the point lifted a pixel and a half (at
+        // most 2% of the reach), past the lift, the hit above the tangent
+        // plane by AO_BIAS.
         let (bias, reach) = (composite::AO_BIAS as f64, 6.0f64);
         let share = |p: [f64; 3]| -> f64 {
             let (nu, nt) = (48, 96);
             let mut hits = 0;
-            let lifted = [p[0], p[1] + 0.02 * reach, p[2]];
+            // Lifted by a pixel and a half, at most 2% of the reach.
+            let depth = -((p[0] - eye[0]) * m[8] + (p[1] - eye[1]) * m[9] + (p[2] - eye[2]) * m[10]);
+            let lift = (0.02 * reach).min(1.5 * depth / (zoom * h as f64 * 0.5));
+            let lifted = [p[0], p[1] + lift, p[2]];
             for i in 0..nu {
                 let u = (i as f64 + 0.5) / nu as f64 * (1.0 - bias * bias);
                 for j in 0..nt {
@@ -3560,7 +3770,7 @@ mod tests {
                     let q = [lifted[0] + d[0] * t, lifted[1] + d[1] * t, -1.0];
                     let v = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
                     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-                    if t > 0.02 * reach && t < reach && q[0].abs() < 2.0 && q[1] < 0.5 && v[1] > bias * len {
+                    if t > lift && t < reach && q[0].abs() < 2.0 && q[1] < 0.5 && v[1] > bias * len {
                         hits += 1;
                     }
                 }
@@ -3598,6 +3808,118 @@ mod tests {
             assert!(n > 20, "only {n} floor pixels {}..{} from the wall", edges[k], edges[k + 1]);
             assert!((took / want - 1.0).abs() <= 0.05, "{}..{} from the wall the floor took {took}, not {want}", edges[k], edges[k + 1]);
         }
+    }
+
+    /// The form factor from a point `gap` above or below a rectangle in a
+    /// parallel plane, facing it, to the rectangle (x0..x1, z0..z1, the
+    /// point at x, z): the corner formula summed over the four corners.
+    fn parallel_form_factor(x: f64, z: f64, gap: f64, [x0, x1, z0, z1]: [f64; 4]) -> f64 {
+        // A rectangle with a corner under the point, a by b, signed.
+        let corner = |a: f64, b: f64| -> f64 {
+            let (a, b) = (a / gap, b / gap);
+            let (ra, rb) = ((1.0 + a * a).sqrt(), (1.0 + b * b).sqrt());
+            (a / ra * (b / ra).atan() + b / rb * (a / rb).atan()) / std::f64::consts::TAU
+        };
+        corner(x1 - x, z1 - z) - corner(x0 - x, z1 - z) - corner(x1 - x, z0 - z) + corner(x0 - x, z0 - z)
+    }
+
+    /// Two parallel plates, a lit floor and a ceiling above it that the
+    /// lamp does not reach, seen from between them: the ceiling's one
+    /// bounce is the floor's light times the ceiling's colour times the
+    /// form factor from each ceiling point to the floor, the radiosity
+    /// closed form (Karma's diffuse limit 1). Both plates are wholly on
+    /// screen, so a screen-space gather can see everything it needs. The
+    /// probes counted every step behind the depth as a hit, so a ray that
+    /// passed beyond the floor's edge and under it took its light: 1.3 to
+    /// 1.8 times the closed form, more towards the far edge.
+    #[test]
+    fn the_bounce_between_parallel_plates_is_the_form_factor() {
+        use crate::lights::{LightShape, SceneLight, SceneLights};
+        let (w, h) = (256, 256);
+        let gap = 1.0f64;
+        let (x0, x1, z0, z1) = (-1.0f64, 1.0f64, -3.0f64, -1.0f64);
+        let plate = |y: f64| -> Vec<Vec3> {
+            [[x0, z1], [x1, z1], [x1, z0], [x0, z0]].iter().map(|&[x, z]| [x as f32, y as f32, z as f32]).collect()
+        };
+        let (floor_at, ceiling_at) = (plate(0.0), plate(gap));
+        let quad = vec![[0u32, 1, 2], [0, 2, 3]];
+        let one = [IDENTITY];
+        let matte = composite::Highlight::NONE;
+        let (floor_grey, ceiling_grey) = (0.8f32, 0.5f32);
+        let meshes = [
+            Mesh { base_color: [floor_grey; 3], highlight: matte, ..mesh(&floor_at, &quad, &one) },
+            Mesh { base_color: [ceiling_grey; 3], highlight: matte, ..mesh(&ceiling_at, &quad, &one) },
+        ];
+        // Straight down, casting no shadow: the floor evenly lit, the
+        // ceiling's underside not at all.
+        let mut down = IDENTITY;
+        (down[5], down[6], down[9], down[10]) = (0.0, -1.0, 1.0, 0.0);
+        let lamp = SceneLight::placed(LightShape::Distant, [1.0; 3], true, false, 0.53, [0.0, 1.0, 1.0, 1.0], &down);
+        let lights = SceneLights::new(&[SceneLight { specular: 0.0, ..lamp }]);
+        // Level, halfway up, a little in front of the plates' near edge,
+        // 90 degrees: the plates' far corners well inside the frame.
+        let zoom = 1.0;
+        let (world_to_clip, view_to_world) = pitched(0.0, gap * 0.5, 0.3, zoom, w, h);
+        let f = Frame { world_to_clip, view_to_world, lights, ao_cascades: true, ..frame(w, h, 1) };
+        let gpu = |f: &Frame| render(f, &meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
+        let (full, open) = (gpu(&f), gpu(&Frame { ao: false, ..f }));
+        let m = &view_to_world;
+        let eye = [m[12], m[13], m[14]];
+        let ray = |x: usize, y: usize| -> [f64; 3] {
+            let v = [((x as f64 + 0.5) / w as f64 * 2.0 - 1.0) / zoom, (1.0 - (y as f64 + 0.5) / h as f64 * 2.0) / zoom, -1.0];
+            std::array::from_fn(|c| v[0] * m[c] + v[1] * m[4 + c] + v[2] * m[8 + c])
+        };
+        // Where a pixel's ray meets the plane y = at, inside the plates
+        // by `margin`.
+        let on = |x: usize, y: usize, at: f64, margin: f64| -> Option<[f64; 2]> {
+            let d = ray(x, y);
+            let t = (at - eye[1]) / d[1];
+            let (px, pz) = (eye[0] + d[0] * t, eye[2] + d[2] * t);
+            (t > 0.0 && px > x0 + margin && px < x1 - margin && pz > z0 + margin && pz < z1 - margin).then_some([px, pz])
+        };
+        // The floor's light, as it sends it on: the mean of its pixels with
+        // the cascades off (no occlusion), evenly lit.
+        let (mut sent, mut n) = (0.0f64, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if on(x, y, 0.0, 0.05).is_some() {
+                    sent += open.color[y * w + x][0] as f64;
+                    n += 1;
+                }
+            }
+        }
+        let sent = sent / n as f64;
+        assert!(n > 1000 && sent > 0.1, "the floor is lit {sent} over {n} pixels");
+        // The ceiling: bands from its near edge back, each its mean against
+        // the closed form's. Not its last half unit: seen that edge-on, the
+        // bounce's blur (BOUNCE_BLUR_PX) spans a unit of it, and brings the
+        // middle's light (a fifth more) to its far edge.
+        let edges = [-1.1, -1.5, -2.0, -2.5];
+        let mut bands = [(0.0f64, 0.0f64, 0usize); 3];
+        for y in 0..h {
+            for x in 0..w {
+                let Some([px, pz]) = on(x, y, gap, 0.1) else { continue };
+                let Some(band) = (0..3).find(|&k| pz <= edges[k] && pz > edges[k + 1]) else { continue };
+                let want = ceiling_grey as f64 * sent * parallel_form_factor(px, pz, gap, [x0, x1, z0, z1]);
+                bands[band].0 += full.color[y * w + x][0] as f64;
+                bands[band].1 += want;
+                bands[band].2 += 1;
+            }
+        }
+        let mut worst = 0.0f64;
+        for (k, &(took, want, n)) in bands.iter().enumerate() {
+            assert!(n > 100, "only {n} ceiling pixels {}..{}", edges[k], edges[k + 1]);
+            let ratio = took / want;
+            eprintln!(
+                "ceiling z {}..{} ({n} pixels): took {:.4}, the form factor gives {:.4} ({ratio:.3})",
+                edges[k],
+                edges[k + 1],
+                took / n as f64,
+                want / n as f64
+            );
+            worst = worst.max((ratio - 1.0).abs());
+        }
+        assert!(worst <= 0.08, "the ceiling's bounce is {worst:.3} off the closed form at worst");
     }
 
     /// The cascades' occlusion is the sky's: a lamp whose shadow the frame
@@ -3750,12 +4072,14 @@ mod tests {
         /// A box standing on the floor darkens the floor at its foot: no
         /// floor pixel it leaves in view comes out lighter than with the
         /// floor alone (2% for the merge, whose probes the box now stands
-        /// some of), and somewhere the floor is darker by 15% (the smallest
-        /// box at the far end, a few pixels wide, reaches 18%: the finest
-        /// cascade fades out under a pixel there). Both are
+        /// some of), and somewhere the floor is darker by 15%. Both are
         /// turned 40 degrees towards the camera, as if looked down on: seen
         /// from the floor's own grazing angle a small box's foot gets a pixel
-        /// or two.
+        /// or two. At 320 x 240: at 160 x 120 the smallest box, square on,
+        /// stood 6 pixels tall and its foot's darkening a pixel or so deep,
+        /// under the probes' spacing (2 and 4 pixels, the finest cascade
+        /// fading out under a pixel), and came out 11% (the same before the
+        /// bounce had more than one; 15% and more at 320 x 240).
         #[test]
         fn the_probe_gather_darkens_the_floor_at_a_boxs_foot(
             (x, z) in (-1.5f32..1.5, -2.5f32..1.0),
@@ -3763,7 +4087,7 @@ mod tests {
             yaw in -1.5f32..1.5,
             samples in prop::sample::select(vec![1usize, 4]),
         ) {
-            let (w, h) = (160, 120);
+            let (w, h) = (320, 240);
             let (fp, ft) = floor();
             let (bp, bt) = boxed([x, -1.0 + size[1], z], size, yaw);
             let (sin, cos) = 40f32.to_radians().sin_cos();
@@ -4049,6 +4373,22 @@ mod tests {
                 for (top, v) in brightest.iter_mut().zip(open.color[i]) {
                     *top = top.max(v);
                 }
+            }
+            // The probes also see the sides a pixel hides (`post.wgsl`
+            // sent_hidden: a ray that goes behind an outline lands on the
+            // face behind it, lit as it would face the ray), and a lamp may
+            // light only those: none of them on screen, brightest 0, and
+            // still a bounce. So the brightest light is also the most any
+            // face can take of the ambient and the distant lamps, which
+            // light every face alike wherever it is (a local lamp's reach
+            // depends on where, and stays what the frame shows).
+            let rig = crate::lights::Lighting::new(&lit.lights, &lit.view_to_world);
+            for (c, top) in brightest.iter_mut().enumerate() {
+                let distant: f32 = rig.lamps[..rig.count].iter()
+                    .filter(|l| l.kind == crate::lights::LAMP_DIRECTIONAL)
+                    .map(|l| l.color[c] * l.diffuse)
+                    .sum();
+                *top = top.max(rig.sky[c].max(rig.ground[c]) + distant);
             }
             for i in (0..w * h).filter(|&i| full.depth[i] < 1.0) {
                 let o = occlusion.color[i][0];
@@ -4358,6 +4698,13 @@ mod tests {
         assert!(wgsl.contains(&format!("i < {}u; i = i + 1u) {{\n        let pair = sh.poisson", POISSON.len())), "the disc's loop");
         assert!(wgsl.contains(&format!("i < {}u; i = i + 1u) {{\n            let pair = sh.search", SEARCH.len())), "the search's loop");
         assert!(wgsl.contains(&format!("lit * (1.0 / {}.0)", POISSON.len() + 1)), "the average over the taps");
+        // A ninth's filter: the first NINTH_TAPS, for a light casting from more than AREA_POINTS.
+        assert!(
+            wgsl.contains(&format!("i < {}u; i = i + 1u) {{\n            let pair = sh.poisson", shadow::NINTH_TAPS)),
+            "a ninth's loop"
+        );
+        assert!(wgsl.contains(&format!("lit * (1.0 / {}.0)", shadow::NINTH_TAPS + 1)), "the average over a ninth's taps");
+        assert!(wgsl.contains(&format!("let ninth = points > {}u;", shadow::AREA_POINTS)), "which lights filter by ninths");
 
         let fixed = 4 + 2 * MAX_LIGHTS + POISSON.len() / 2 + SEARCH.len() / 2 + NOISE * NOISE / 4;
         assert_eq!(shadow::gpu_data(None).len(), fixed + GPU_VIEW, "without a plan: one empty view");
@@ -4376,11 +4723,11 @@ mod tests {
         ]);
         let f = Frame { shadows: true, lights, ..frame(64, 48, 1) };
         let plan = shadow::Plan::new(&f, &meshes).expect("the lights cast");
-        let n = shadow::AREA_POINTS;
+        let (n, r) = (shadow::AREA_POINTS, shadow::RECT_POINTS);
         assert_eq!(
             plan.views.len(),
-            shadow::CASCADES + 6 * n + shadow::RECT_FACES * n,
-            "a distant, a sphere and a rect light's views, from {n} points each"
+            shadow::CASCADES + 6 * n + shadow::RECT_FACES * r,
+            "a distant, a sphere from {n} points and a rect light from {r}: their views"
         );
         assert_eq!(shadow::gpu_data(Some(&plan)).len(), fixed + GPU_VIEW * plan.views.len());
     }
@@ -4430,6 +4777,8 @@ mod tests {
                         cameras: [view_to_world, moved, IDENTITY, IDENTITY],
                         camera_keys: 2,
                         lens: None,
+                        aperture: crate::bokeh::Aperture::ROUND,
+                        bokeh: None,
                     };
                 }
                 let unshadowed = raster::render(&Frame { shadows: false, ..f }, &meshes);
@@ -4523,7 +4872,8 @@ mod tests {
             let light = SceneLight::placed(shape, [6.0; 3], false, false, 0.0, [0.5, 2.4, 1.6, 0.0], &m);
             let f = Frame { ao: false, shadows: true, lights: SceneLights::new(&[light]), ..frame(160, 120, 4) };
             let plan = crate::shadow::Plan::new(&f, &meshes).expect("the light casts");
-            assert_eq!(plan.lamps[0].points, crate::shadow::AREA_POINTS, "{shape:?} casts from one point");
+            let most = if shape == LightShape::Sphere { crate::shadow::AREA_POINTS } else { crate::shadow::RECT_POINTS };
+            assert_eq!(plan.lamps[0].points, most, "{shape:?} casts from {} points", plan.lamps[0].points);
             let cpu = raster::render(&f, &meshes);
             let unshadowed = raster::render(&Frame { shadows: false, ..f }, &meshes);
             let gpu = render(&f, &meshes, None, false).unwrap_or_else(|e| panic!("GPU render failed: {e}"));
@@ -4729,16 +5079,20 @@ mod tests {
 
     /// How a box moves over the shutter: not at all, by its points, by its
     /// transform (rotating a little too), or by both.
+    /// How a box moves (0 still, 1 by its points, 2 by its transforms, 3
+    /// both, 4 and 5 by points with three and four keys, 6 four point keys
+    /// and its transforms), how far and how much it turns.
     fn motion() -> impl Strategy<Value = (u8, [f32; 3], f32)> {
-        (0u8..4, [-1.0f32..1.0, -0.5f32..0.5, -0.5f32..0.5], -0.4f32..0.4)
+        (0u8..7, [-1.0f32..1.0, -0.5f32..0.5, -0.5f32..0.5], -0.4f32..0.4)
     }
 
     proptest! {
         #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
 
         /// The GPU draws the CPU's blurred picture: boxes moving by their
-        /// points or their transforms, a moving camera, a lens, any sample
-        /// counts and shading, with and without the cache.
+        /// points (two keys, or three or four bending at the keys between)
+        /// or their transforms, a moving camera, a lens, any sample counts
+        /// and shading, with and without the cache.
         #[test]
         fn the_gpu_blurs_as_the_cpu_does(
             boxes in prop::collection::vec((a_box(), motion()), 1..4),
@@ -4746,25 +5100,38 @@ mod tests {
             blur_samples in prop::sample::select(vec![8usize, 16, 32]),
             camera_move in prop::option::of([-0.6f64..0.6, -0.3f64..0.3, -0.3f64..0.3]),
             lens in prop::option::of((0.05f32..0.4, 1.4f32..4.0, 2.0f32..9.0)),
+            aperture in (prop::sample::select(vec![0u32, 3, 5, 6, 9]), -180.0f32..180.0, -0.6f32..0.6),
             shading in shading(), ao: bool, cached: bool, alpha: bool,
         ) {
             let (w, h) = (64usize, 40usize);
             let made: Vec<_> = boxes.iter().map(|((centre, size, yaw, color), (how, shift, turn))| {
                 let (points, triangles) = boxed(*centre, *size, *yaw);
                 let close: Vec<Vec3> = points.iter().map(|p| math::add(*p, *shift)).collect();
+                // The keys between, off the straight line: up, then across.
+                let middle = match how { 4 => 1, 5 | 6 => 2, _ => 0 };
+                let between: Vec<Vec3> = (1..=middle).flat_map(|k| {
+                    let u = k as f32 / (middle + 1) as f32;
+                    let bend = [0.4 * turn, 0.3 * (k as f32 - 1.5).signum(), 0.0];
+                    points.iter().map(move |p| {
+                        let q = [p[0] + shift[0] * u, p[1] + shift[1] * u, p[2] + shift[2] * u];
+                        math::add(q, bend)
+                    }).collect::<Vec<_>>()
+                }).collect();
                 let (s, c) = (turn.sin() as f64, turn.cos() as f64);
                 let mut end = translation(shift[0] as f64 * 0.5, 0.0, shift[2] as f64);
                 end[0] = c; end[2] = -s; end[8] = s; end[10] = c;
-                (points, triangles, close, [IDENTITY, end], *how, *color)
+                (points, triangles, close, between, [IDENTITY, end], *how, *color)
             }).collect();
             let one = [IDENTITY];
-            let meshes: Vec<Mesh> = made.iter().map(|(points, triangles, close, keys, how, color)| {
+            let meshes: Vec<Mesh> = made.iter().map(|(points, triangles, close, between, keys, how, color)| {
                 let base = Mesh { base_color: *color, key: cached.then(|| MeshKey { id: new_id(), version: 1, topology: 0 }),
                                   ..mesh(points, triangles, &one) };
                 match how {
                     1 => Mesh { points_close: Some(close), ..base },
                     2 => Mesh { transform_keys: keys, ..base },
                     3 => Mesh { points_close: Some(close), transform_keys: keys, ..base },
+                    4 | 5 => Mesh { points_close: Some(close), points_between: between, ..base },
+                    6 => Mesh { points_close: Some(close), points_between: between, transform_keys: keys, ..base },
                     _ => base,
                 }
             }).collect();
@@ -4773,6 +5140,8 @@ mod tests {
                 samples: blur_samples,
                 motion: true,
                 lens: lens.and_then(|(focal, stop, focus)| crate::blur::Lens::of_camera(focal, stop, focus)),
+                // TP #140: the lens sampled over a polygon aperture, as on the CPU.
+                aperture: crate::bokeh::Aperture::new(aperture.0, aperture.1, aperture.2, 0.0),
                 ..crate::blur::Blur::OFF
             };
             if let Some([x, y, z]) = camera_move {

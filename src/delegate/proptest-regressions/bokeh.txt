@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5c4cc44393993360afd43ce62219f6d394d0956e5387d1fbd8dec95982205f42 # shrinks to seed = 0, a = Aperture { blades: 0, rotation: 0.0, anisotropy: 0.5477694, cat_eye: 0.5 }, c = -14.0, level = [0.01, 0.01, 0.01]
+cc 519986d448084780607e8494c12fe8c7b3dda1d2c78f357181d7f43956295d43 # shrinks to seed = 0, a = Aperture { blades: 0, rotation: 0.0, anisotropy: 0.0, cat_eye: 0.5 }, c = -14.0, level = [0.01, 0.01, 0.01]
+cc d111c4f513f62b12beed3bd50bb1ee51627ec0d9e5568b20746cb39ec2a7492f # shrinks to a = Aperture { blades: 9, rotation: 21.792274, anisotropy: 0.0, cat_eye: 0.0 }, c = -46.0, px = 40, py = 40, level = 0.05

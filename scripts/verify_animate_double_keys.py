@@ -56,8 +56,13 @@ import hou
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-SHAPE = 'Primitives'
+import verify_animate_keyed_scene as keyed  # noqa: E402  (render_shape)
+
+# The figure's render shape, read off it as installed in main()
+# (keyed.render_shape: Primitives up to figure 1.3, Base from 1.5).
+SHAPE = None
 CLIP = '/animation/default.clip'
 FAILED = []
 
@@ -379,6 +384,11 @@ def main():
     figure = newest_type('th::apex_rigExample_figure')
     if figure is None or newest_type('th::apex_copy_animation') is None:
         print('SKIP  TumbleRig is not installed: no rig or Copy Animation to build with')
+        return
+    global SHAPE
+    SHAPE = keyed.render_shape('figure')
+    check(f'the figure has a render shape, one of {keyed.RENDER_SHAPES}', SHAPE is not None, figure)
+    if SHAPE is None:
         return
     from tumblepipe.pipe.houdini.lops import animate_points
     announced = []

@@ -78,6 +78,8 @@ pub(crate) fn mesh_view(points: &[Vec3], triangles: &[[u32; 3]], transforms: &[M
         key: 0,
         version: 0,
         points_close: std::ptr::null(),
+        points_between: std::ptr::null(),
+        point_key_count: 0,
         transform_keys: std::ptr::null(),
         transform_key_count: 0,
         transparency: 0.0,
@@ -88,5 +90,27 @@ pub(crate) fn mesh_view(points: &[Vec3], triangles: &[[u32; 3]], transforms: &[M
         roughness: 0.0,
         metallic: 0.0,
         topology: 0,
+    }
+}
+
+/// A `width` x `height` frame through [`camera`], one sample a pixel, the
+/// headlight, every effect off: the bokeh tests' (TP #135).
+#[cfg(feature = "gpu")]
+pub(crate) fn plain_frame(width: usize, height: usize) -> crate::raster::Frame {
+    let (world_to_clip, view_to_world) = camera();
+    crate::raster::Frame {
+        width,
+        height,
+        world_to_clip,
+        view_to_world,
+        samples: 1,
+        shading: crate::composite::Shading::Lit,
+        ao: false,
+        ao_cascades: false,
+        shadows: false,
+        bounces: 1,
+        blur: crate::blur::Blur::OFF,
+        alpha: false,
+        lights: crate::lights::SceneLights::NONE,
     }
 }

@@ -306,11 +306,25 @@
             parmtag { "script_callback_language" "python" }
         }
         parm {
+            name    "dof_method"
+            label   "DOF Method"
+            type    string
+            default { "kernel" }
+            help    "How TumbleView draws the depth of field. Bokeh Kernel: a post-process blur shaped like the lens aperture, one pass, matches the farm. Accumulation: draws the frame again for points over the lens (exact, slower, noisy at few samples). The kernel ignores Blur Samples; accumulation uses them. TumbleView only."
+            disablewhen "{ depth_of_field == 0 }"
+            hidewhen "{ renderer != viewport }"
+            menu {
+                "kernel"        "Bokeh Kernel"
+                "accumulate"    "Accumulation"
+            }
+            parmtag { "script_callback_language" "python" }
+        }
+        parm {
             name    "blur_samples"
             label   "Blur Samples"
             type    integer
             default { "16" }
-            help    "Images averaged per frame for the blurs: more is smoother and slower."
+            help    "Images averaged per frame for the blurs: more is smoother and slower. TumbleView's Bokeh Kernel depth of field ignores it; motion blur and Accumulation use it."
             disablewhen "{ motion_blur == 0 depth_of_field == 0 }"
             range   { 2! 64 }
             parmtag { "script_callback_language" "python" }

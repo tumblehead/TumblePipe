@@ -30,6 +30,7 @@
 #![warn(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 pub mod blur;
+pub mod bokeh;
 mod cancel;
 pub mod composite;
 pub mod curves;
@@ -44,6 +45,7 @@ pub mod math;
 mod normals;
 mod pool;
 pub mod raster;
+pub mod schedule;
 mod shadow;
 pub mod texture;
 pub mod triangulate;
@@ -53,11 +55,15 @@ mod fixtures;
 #[cfg(test)]
 mod props;
 #[cfg(test)]
+mod props_bench;
+#[cfg(test)]
 mod props_colour;
 #[cfg(test)]
 mod props_curves;
 #[cfg(test)]
 mod props_highlight;
+#[cfg(test)]
+mod props_schedule;
 #[cfg(test)]
 mod props_shadow;
 
@@ -71,6 +77,9 @@ pub const TH_ERR_ARGS: i32 = 1;
 pub const TH_ERR_PANIC: i32 = 2;
 /// The caller cancelled the frame (`th_render_scene`); nothing was copied out.
 pub const TH_CANCELLED: i32 = 3;
+/// What was asked cannot be done this way (`th_render_scene_shared`: no
+/// Vulkan GPU, another GPU, a blurred frame); the caller falls back.
+pub const TH_UNSUPPORTED: i32 = 4;
 
 pub(crate) fn ffi_guard(body: impl FnOnce() -> i32) -> i32 {
     panic::catch_unwind(AssertUnwindSafe(body)).unwrap_or(TH_ERR_PANIC)
