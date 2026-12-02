@@ -4,7 +4,7 @@
 [package]
 path = "tumblehead/tumblepipe"
 name = "TumblePipe"
-version = "1.144.0"
+version = "1.145.0"
 description = "A small studio pipeline for animation and VFX projects in Houdini"
 readme = "README.md"
 documentation = "https://tumblepipe.readthedocs.io"
@@ -54,21 +54,14 @@ OCIO = { method = "set", value = "$TH_CONFIG_PATH/ocio/tumblehead.ocio" }
 # each Houdini picks its own resolver/houdini<major>/. The library-path
 # entries serve child processes (husk, hython, farm tasks); in-process
 # loading relies on the resolver's rpath.
-# The same variable registers hdThPlayblast, the Hydra render delegate farm
-# playblasts render with (husk -R HdThPlayblastRendererPlugin;
-# farm/workers/playblast.py). A var takes one value, so the two paths share
-# it, joined by the OS's path separator. The delegate needs no library-path
-# entry: its only dependencies are Houdini's own USD libs.
-PXR_PLUGINPATH_NAME = { method = "prepend", value = [
-    { when = { os = "windows" }, set = "$HPM_PACKAGE_ROOT/resolver/houdini$HOUDINI_MAJOR_RELEASE/tumbleResolver/resources;$HPM_PACKAGE_ROOT/plugins/houdini$HOUDINI_MAJOR_RELEASE/hdThPlayblast/resources" },
-    { set = "$HPM_PACKAGE_ROOT/resolver/houdini$HOUDINI_MAJOR_RELEASE/tumbleResolver/resources:$HPM_PACKAGE_ROOT/plugins/houdini$HOUDINI_MAJOR_RELEASE/hdThPlayblast/resources" },
-] }
+# TumbleView (a dependency) prepends its hdThPlayblast render delegate to the
+# same variable from its own package file; Houdini merges the two lists.
+PXR_PLUGINPATH_NAME = { method = "prepend", value = "$HPM_PACKAGE_ROOT/resolver/houdini$HOUDINI_MAJOR_RELEASE/tumbleResolver/resources" }
 PATH = { method = "prepend", value = "$HPM_PACKAGE_ROOT/resolver/houdini$HOUDINI_MAJOR_RELEASE/tumbleResolver/lib" }
 LD_LIBRARY_PATH = { method = "prepend", value = "$HPM_PACKAGE_ROOT/resolver/houdini$HOUDINI_MAJOR_RELEASE/tumbleResolver/lib" }
 DYLD_LIBRARY_PATH = { method = "prepend", value = "$HPM_PACKAGE_ROOT/resolver/houdini$HOUDINI_MAJOR_RELEASE/tumbleResolver/lib" }
-# The VRAM Inspector's viewport hook, and on Windows the TumbleView viewport
-# hook (off until TH_TUMBLEVIEW_VIEWPORT is set; docs/viewport.md). An HDK
-# DSO must match the Houdini major.minor it loads into, hence
+# The VRAM Inspector's viewport hook (TumbleView prepends its own dso/ for
+# its viewport hook). An HDK DSO must match the Houdini major.minor it loads into, hence
 # dso/<major>.<minor>/.
 HOUDINI_DSO_PATH = { method = "prepend", value = "$HPM_PACKAGE_ROOT/dso/$HOUDINI_MAJOR_RELEASE.$HOUDINI_MINOR_RELEASE" }
 
@@ -83,6 +76,11 @@ HOUDINI_DSO_PATH = { method = "prepend", value = "$HPM_PACKAGE_ROOT/dso/$HOUDINI
 # Mesh Lasso, Mesh Carver and Mesh Blender (th::mesh_*::1.0) moved to hModel
 # under the same type names; scenes holding them load because it comes along.
 "tumblehead/hmodel" = ">=0.3.1"
+# TumbleView: the hdThPlayblast render delegate farm and live playblasts
+# render with, its viewport hook, and the generic husk helpers (`tumbleview`)
+# TumblePipe's playblast code calls. Split out of TumblePipe after v1.144.0
+# under the same plugin name, so scenes and settings keep working.
+"tumblehead/tumbleview" = ">=0.1"
 
 [python_dependencies]
 dictdiffer = ">=0.9.0"
@@ -94,15 +92,11 @@ tomli-w = ">=1.2"
 # `hpm run <script>`) runs these; `hpm pack` does not. The outputs are
 # gitignored, so .hpmignore re-includes them.
 #   build-resolver — tumbleResolver USD plugin -> resolver/houdini<major>/
-#   build-delegate — hdThPlayblast render delegate -> plugins/houdini<major>/;
-#                    on Windows also the TumbleView viewport hook DSO ->
-#                    dso/<major>.<minor>/ (after build-vramhook, which
-#                    rebuilds that folder from scratch)
 #   build-wizard   — tt_setup + tt_prepare hook apps -> bin/<platform>/
 #   build-player   — cinedex sequence player + its FFmpeg -> bin/<platform>/
 #   build-vramhook — VRAM Inspector hook DSO -> dso/<major>.<minor>/
 #   compile-hdas   — expanded otls/<name>/ -> otls/<name>.hda
-prepack = ["build-resolver", "build-vramhook", "build-delegate", "build-wizard", "build-player", "compile-hdas"]
+prepack = ["build-resolver", "build-vramhook", "build-wizard", "build-player", "compile-hdas"]
 
 # Archive contents: an allowlist. It is also the public source mirror's list,
 # plus .ci/_packaging.py MIRROR_EXTRAS (src/ and repo metadata).
@@ -123,13 +117,6 @@ include = [
     "otls/**",
     "OPmenu.xml",                # the node right-click menu's TumblePipe entries
     "MainMenuCommon.xml",        # File > Recover Crashed Workfile [TumblePipe]
-    # hdThPlayblast in the Solaris viewer's renderer menu: label, place, and
-    # the purposes and procedurals a farm playblast draws. Houdini merges
-    # every UsdRenderers.json on HOUDINI_PATH, so Karma's and VK's stay.
-    "UsdRenderers.json",
-    # The TumbleView viewport hook's composite shader (dso/), found through
-    # the package root on HOUDINI_PATH (glsl/ is on HOUDINI_GLSL_PATH's @).
-    "glsl/**",
     "python/tumblepipe/**",
     "python3.13libs/**",
     "desktop/TumblePipe.desk",
@@ -137,7 +124,6 @@ include = [
     "resources/**",
     # Built native artifacts (prepack); their sources under src/ do not ship.
     "resolver/**",
-    "plugins/**",
     "bin/**",
     "dso/**",
 ]
@@ -160,14 +146,6 @@ cmd = [
     { when = { os = "windows" }, set = "python .ci/build_resolver.py --platform windows-x86_64" },
     { when = { os = "linux" }, set = "python .ci/build_resolver.py --platform linux-x86_64" },
     { when = { os = "macos" }, set = "python .ci/build_resolver.py --platform macos-aarch64" },
-]
-python = "3.11"
-
-[scripts.build-delegate]
-cmd = [
-    { when = { os = "windows" }, set = "python .ci/build_delegate.py --platform windows-x86_64" },
-    { when = { os = "linux" }, set = "python .ci/build_delegate.py --platform linux-x86_64" },
-    { when = { os = "macos" }, set = "python .ci/build_delegate.py --platform macos-aarch64" },
 ]
 python = "3.11"
 

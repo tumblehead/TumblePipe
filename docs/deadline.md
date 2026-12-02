@@ -120,7 +120,9 @@ Each worker needs the same environment as an artist workstation:
   Without matching drive letters, the job will fail to read project files.
 - **An NVIDIA GPU for the `karma` group** — final renders and playblasts
   both run there. A playblast with the default `viewport` renderer (TumbleView) draws on
-  the CPU with TumblePipe's own render delegate; husk still checks out a
+  the CPU with the TumbleView package's render delegate, which installs
+  with TumblePipe as its dependency (the job's packages bring it to the
+  worker); husk still checks out a
   Karma Renderer licence for it (without `--check-licenses` it would take a
   Houdini Engine/Core/FX seat first); with
   the `karma` renderer it renders with

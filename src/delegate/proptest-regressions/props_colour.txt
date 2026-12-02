@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 5caab072b192ae87ab4e52e190f5654f9f0d4d1f167bbd8b2f5b333953344a19 # shrinks to m = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], kelvin = 1667.0, color = [0.0, 1.9837358, 0.0], intensity = 0.1

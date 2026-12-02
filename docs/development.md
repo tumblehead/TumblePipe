@@ -65,10 +65,9 @@ migrator in `src/wizard` rewrites JSON byte for byte as `json.dump` wrote it.
 Each builds a small example from its crate on first use and drives it as a
 subprocess (`tests/_cargo.py`). Without cargo they fail rather than skip.
 The crates have their own tests, including `proptest` properties in the
-resolver, in the wizard's migrations and in the delegate: run `cargo test`
-in `src/resolver` and in `src/wizard`, and `cargo test --release` in
-`src/delegate` (add `--features gpu` on a machine with a GPU, to hold the
-GPU path to the CPU's pictures; the build workers do not run it). When
+resolver and in the wizard's migrations: run `cargo test` in `src/resolver`
+and in `src/wizard` (the playblast render delegate's are TumbleView's, in
+that repo). When
 you break code on purpose to check that a property catches it, delete
 the seed that run writes: it records a bug that never existed.
 
@@ -212,14 +211,13 @@ uv run --no-project python .ci/preflight.py --changed
 It compares your work tree with `origin/master` (`--changed <base>` for another
 base, `--dry-run` for the plan alone), prints which areas, Rust crates and test
 modules it selected and why, and runs just those: ruff on the changed files,
-fmt, clippy and test of the crates the change is in (the delegate tested only
-in release with its `gpu` feature, a superset of its slow debug run), and the
+fmt, clippy and test of the crates the change is in, and the
 minigun modules within two imports of the change (the near tier), with a
 budget of 4 + 2 seconds a module for the first 20, then the full suite's own
 0.7 s a module. The aim is about 30 seconds and the maximum is ten minutes.
 The plan also lists what it leaves to the release gate: the far tier of
-tests, and the slow stages (the delegate's native build and husk smokes, the
-`harness`, `qt` and `hython` harnesses) the change reaches. A foundation (the
+tests, and the slow stages (the `harness`, `qt` and `hython` harnesses) the
+change reaches. A foundation (the
 `util` or `config` layer, a `tests/_*.py` helper, the project template) runs
 the full suite and says so. A path that maps to nothing (no test or stage
 imports or names it, no crate) is a WARNING naming the rule to add in
@@ -239,9 +237,8 @@ It is `--changed <previous v* tag>` (the newest `v*` tag reachable from
 HEAD, not counting one on HEAD itself; `--release <tag>` names another) that
 also runs what a push leaves out, for the paths it selects: the far tier of
 tests (modules that reach the change only through three or more imports, a
-quarter second each, 10 to 60 s in their own minigun run), the `delegate`
-stage when `src/delegate/`, `glsl/` or anything `.ci/build_delegate.py` and
-`.ci/smoke_delegate.py` reach changed, and the `harness`, `qt` and `hython`
+quarter second each, 10 to 60 s in their own minigun run), and the
+`harness`, `qt` and `hython`
 harnesses the change reaches (its own change, a file within two imports of
 it, or for `hython` an HDA whose node type the harness creates), plus the
 whole tree's lint and the `reports` gate. `hpm.toml` selects nothing when only
@@ -261,7 +258,7 @@ window you changed that no `qt` harness imports needs `--only qt` by hand
 HDA no harness creates).
 
 The minigun suite runs no crate's `cargo test`, so a green suite says
-nothing about the wizard, the resolver, the delegate or the player. Work
+nothing about the wizard, the resolver or the player. Work
 that touches `src/`, or anything a crate reads (such as the packaged
 templates the wizard fingerprints), selects the crate in `--changed` and
 `--release`; `preflight.py --only rust` runs every crate.
@@ -280,13 +277,14 @@ uv run --no-project python .ci/preflight.py --full
 ```
 
 Stages: `lint` (ruff E9,F), `hdas`, `hdapy`, `hdapaths`, `reports`, `tests`,
-`rust`, `delegate`, `harness`, `qt`, `hython`.
+`rust`, `harness`, `qt`, `hython`. The playblast render delegate's
+native build, GPU clippy and husk smoke renders (the `delegate` stage up to
+v1.144.0) went to the TumbleView package with the delegate; its own
+preflight runs them.
 
 `rust` runs `cargo fmt --check`, clippy with `-D warnings` and
-`cargo test --locked` in `src/resolver`, `src/wizard` and `src/delegate` (on Windows inside vcvars64's environment,
-`_build_common.msvc_env`, which fails without Visual Studio), clippy again for
-`src/delegate` with its `gpu` feature (the GPU path the Windows release
-ships), then the player
+`cargo test --locked` in `src/resolver` and `src/wizard` (on Windows inside vcvars64's environment,
+`_build_common.msvc_env`, which fails without Visual Studio), then the player
 workspace's crates that link no FFmpeg (`th_pipe`, `th_edit`,
 `th_playlist`, `th_cleanup`, `th_window`) on their own, so they run even where the player
 build cannot (`th_pipe` pins every copy of the config layout version), then
@@ -296,7 +294,9 @@ build's FFmpeg and OpenColorIO environment. The first run in a fresh
 checkout builds FFmpeg into `build-ffmpeg-<platform>/`, which takes a while;
 a worktree can junction (or symlink) that folder from the main checkout.
 `.ci/test.sh`, which the CI workers run on a manual `RUN=tests` pipeline,
-runs these same stages: `preflight.py --ci --only rust delegate tests`.
+runs these same stages: `preflight.py --ci --only rust tests`, with the
+tumbletrove SDK, Radial and TumbleView laid out from the registry first
+(`.ci/fetch_hpm_packages.py`: the suite imports TumbleView's `tumbleview`).
 What that run needs from a worker, each found missing on one (CI #407-#410):
 
 - an open-file limit above Linux's default soft 1024: `cargo test` runs a
@@ -305,7 +305,7 @@ What that run needs from a worker, each found missing on one (CI #407-#410):
 - LF checkouts of the files tests compare byte for byte (the icon files,
   `*.golden`): `.gitattributes` pins them, and `test_byte_compared_files_lf`
   fails a new kind of file there without a rule;
-- the tests stage sets `HFS` to the Houdini the delegate stage found, for
+- the tests stage sets `HFS` to the newest installed Houdini, for
   the modules that run Houdini's bundled Python or `hoiiotool`
   (`tests/_houdini.py` knows each platform's layout, and the
   `QT_PLUGIN_PATH` a Linux or macOS Houdini Python needs for Qt);
@@ -315,18 +315,6 @@ What that run needs from a worker, each found missing on one (CI #407-#410):
   FFmpeg, which has no H.264 encoder;
 - AppKit only on the main thread: tests draw views from many threads, so
   the Dock icon (`th_window::app_icon`) is set from the main thread only.
-
-`delegate` builds the playblast delegate (`.ci/build_delegate.py`, into
-`plugins/houdini<major>/`) and renders `.ci/smoke_delegate.py`'s stages
-through it with husk: culling (left-handed, mirrored and subdivided meshes
-included), the transparency switch, subdivision, lights, motion, curves and points, on the CPU and,
-on Windows, the GPU. The C++ shim compiles only against a real Houdini and
-no `cargo test` reaches it, so `--release` runs it for work that touches
-`src/delegate/`, `glsl/` or the build and smoke scripts (`--only delegate`
-runs it by hand). Majors come from `$HPM_HOUDINI_MAJORS`,
-else 22; on a machine with no Houdini (husk) installed the stage prints
-SKIPPED and passes, and with `--ci` (the workers) it fails instead. It takes
-a few minutes.
 
 `hdapy` runs `.ci/quality_gates/check_hda_python.py`: the `PythonModule` and
 event-script sections of every expanded HDA under `otls/` are extensionless,
@@ -410,7 +398,7 @@ runs it).
 `verify_entity_editor_proxy_gc`, which imports none but pins a crash in
 Houdini's own PySide (`HYTHON_HARNESSES`, 42 of 78) under the newest
 installed Houdini's hython
-(22.x, or `$HPM_HOUDINI_MAJORS`; found as `delegate` finds husk), three at a
+(22.x, or `$HPM_HOUDINI_MAJORS`), three at a
 time since each takes a licence, and prints ok, FAILED (with the tail of
 its output) or SKIPPED per script. It first compiles every expanded HDA
 under `otls/` into a temp folder with `hotl` (the checkout is left alone;
@@ -2978,31 +2966,7 @@ ruff check --select E9,F python/tumblepipe/farm/
 
 `hpm build` produces the install image: it runs the `[stage].prepack`
 scripts (`build-resolver` cmake-builds the tumbleResolver USD plugin into
-`resolver/houdini<major>/`; `build-delegate` builds hdThPlayblast, the
-farm playblast's Hydra render delegate (`src/delegate`: a Rust rasteriser
-behind a C++ Hydra shim, plus an opt-in wgpu path, the `gpu` cargo feature
-and CMake's `TH_DELEGATE_GPU`, on by default on Windows only, which draws
-and runs the post pass on the card (`gpu.wgsl`, `post.wgsl`) and keeps
-unchanged meshes there between frames; `blur.rs` draws motion blur and
-accumulated depth of field as several layers averaged together, on either path (on
-the GPU the average is made on the card, `sum.wgsl`); `bokeh.rs` is the
-default depth of field, a gather kernel over the finished linear picture
-(TP #135), which the GPU runs as four compute passes (radii and tiles;
-the half and quarter resolution levels' texels; their gathers, for radii
-over 8 and 16 pixels; the full-resolution composite), `bokeh.wgsl` and
-`gpu/bokeh.rs`, before read-back. `TH_PLAYBLAST_TIMING=1` prints each
-pass's time. Its tests hold the kernel's properties (in focus unchanged,
-radius growing with `|1 - focus / distance|`, a flat field's level kept,
-a point blurred to the aperture's shape on the full-resolution gather,
-`blur_exact`, near and far layers, the levels held to `blur_exact`: a
-point's energy and size, a large bokeh's edge within about 3.5 pixels,
-a field of highlights' fill, a sharp subject showing through a blurred
-foreground's edge), and `gpu/bokeh.rs`'s hold the card to the CPU's
-picture;
-`cargo test --features gpu` holds it to the CPU path's picture on the
-machine's GPU, which the build workers do not run;
-`.ci/smoke_delegate.py` renders a test stage through a finished build with
-husk, synchronously and through the viewer's background path), into `plugins/houdini<major>/`; `build-wizard` cargo-builds both hook apps
+`resolver/houdini<major>/`; `build-wizard` cargo-builds both hook apps
 (`tt_setup` and `tt_prepare`) into `bin/<platform>/`; `build-player` builds the
 sequence player and its FFmpeg into the same place ([Sequence
 player](#cinedex-the-editor)); `compile-hdas` collapses the
@@ -3014,12 +2978,17 @@ Houdini install. (The hook apps are
 Houdini-independent — `build-wizard` needs only cargo, no HFS; `build-player`
 also needs MSYS2 on Windows for FFmpeg's configure.)
 
-The HDK builds (resolver, delegate, VRAM hook) configure from scratch each
-time: the cmake build dir (`build-delegate-<os>-houdini<major>/`, say) is
-deleted first. The resolver's and the delegate's cargo output is kept
+The HDK builds (resolver, VRAM hook) configure from scratch each
+time: the cmake build dir (`build-vramhook-<os>-houdini<major>/`, say) is
+deleted first. The resolver's cargo output is kept
 beside it, in the same name with `-rust` added (`TH_RUST_TARGET_DIR`), so a
-rebuild only compiles what changed: about 7 s for the delegate instead of
-90 s. Deleting a `-rust` dir forces a full Rust rebuild.
+rebuild only compiles what changed. Deleting a `-rust` dir forces a full
+Rust rebuild.
+
+The playblast render delegate (hdThPlayblast) and the TumbleView viewport
+hook are not built here: they are the TumbleView package's, which
+TumblePipe depends on (`[dependencies]` in `hpm.toml`), and hpm installs
+its build beside TumblePipe's.
 
 The resolver and VRAM hook build for the Houdini majors in
 `HPM_HOUDINI_MAJORS` (bare space-separated majors, e.g. `22`); without it
@@ -3034,1264 +3003,28 @@ from TumbleTrove Desktop (≥ 0.38, which sets the variable from the Houdini
 versions it discovers) do the same thing. Release CI always builds the
 full matrix — see `.woodpecker/build-*.yml`.
 
-### hdThPlayblast: motion blur transforms
-
-`blur.rs` draws a blurred frame as layers, each at its own moment of the
-shutter. A mesh's transform and the camera reach the core as 2 to 4 keys
-evenly spread over the shutter (`delegate.cpp` `_TransformKeys`,
-`ThCamera::Keys`); a layer's transform is `blur::between` of the two keys
-around its moment, and both rasterisers and the GPU path take it from
-`blur::transform_at`.
-
-The samples are taken where Karma takes them: `SampleTransform(id, open,
-close)` over the render camera's shutter (held to a frame either side).
-Houdini's scene delegate answers with samples at `open` and `close`,
-evaluated by USD there, and every authored sample strictly between (a
-zero-length interval gives the frame's sample alone). Karma 22.0.508
-draws that path, straight between samples (an orbiting cube under
--0.25..0.25 over samples at whole frames bends at the frame's sample);
-`karma:object:xformsamples` 1, 2 or 5 changed nothing. The shutter the
-prims sample over is `ThRenderParam::interval`: cameras sync before the
-rprims, and the render settings' camera (husk hands its `camera` relationship over
-as a setting) or the last frame's camera sets it; a frame through
-another camera or shutter samples the prims again before it draws
-(`ThRenderPass::_FollowShutter`; husk's `--camera` with no render
-settings takes this path). Each camera samples over its own shutter.
-`blur::key_count` picks the keys: the fewest of 2 to 4 that put a key on
-every sample inside the shutter (a centred shutter's frame sample takes
-the middle of three), else one more per sample inside, resampled.
-
-Deforming points are sampled the same way (`SamplePrimvar(id, points,
-open, close)`, or the skinning computation over that interval) and reach
-the core as 2 to 4 point keys picked by the same rule (`_PointMotion::KeyCount`,
-`th_transform_key_count`): `points` at the opening, `points_close` at
-the closing and `points_between` (`point_key_count` - 2 sets, key-major)
-between; the shim fills them in `_PointKeys::Fill` (`ThMesh::_Motion`,
-`ThStrokes::View`) and drops the keys between when they all lie on the
-straight line, so evenly moving points carry two keys. Both rasterisers
-move a point with `blur::PointKeys::at`: two keys as always
-(`open + (close - open) * s`), more straight along the key segment the
-layer's moment falls in, exactly the key on a key's moment. On the GPU a
-two-key mesh keeps `vs_moving` and its 12-byte closing corners; a keyed
-one is drawn by `vs_keyed`, which reads its later keys (36 bytes a
-corner, `KeyedCorner`, uploaded each frame like the closing corners)
-and its key count from `MeshParams::keys`. Shadow maps draw casters at
-the shutter's opening, keyed or not. Curves and points prims are made in
-world space at every key (as many as their point or transform keys,
-whichever are more) and drawn as meshes with keys (`ffi::make_strokes`).
-`.ci/smoke_delegate.py` `_check_baked_orbit` checks a cube orbiting by
-baked points against the path through its frame sample.
-
-`between` moves a transform rigidly, as Karma does (checked on Karma
-22.0.508 with a propeller, a tumbling cube and an orbiting cube turning
-170 degrees over the shutter): each key is split into a stretch, a turn
-and a translation (a polar decomposition `L = S R`, row-vector layout),
-the turn is slerped the shorter way round, the translation and the
-stretch (scale, shear) blended per element. A mirroring key's reflection
-goes into the stretch (`-S` with `-R`), so two mirrored keys turn as two
-plain ones; a key with an axis scaled to nothing keeps a turn (its lost
-axes completed at right angles), so nothing comes out NaN. The keys come
-back exactly at 0 and 1. The shim resamples its transform samples at the
-keys' moments with the same function (`th_transform_between`), not
-`HdTimeSampleArray::Resample`, which blends matrices per element and
-flattens a half turn.
-
-Like Karma's, an object's origin runs along a line between keys, so an
-object orbiting a point (a child of a turning parent) trails chords of
-its orbit between the samples (`.ci/smoke_delegate.py` `_check_orbit`
-checks its ends); and a camera turning while it slides is not exactly the world
-moving the other way (the world's keys' translations would have to turn
-too), which `props::a_moving_camera_sees_the_world_move_the_other_way`
-keeps small with `MAX_KEYS` keys on the camera's path. The rigidity,
-exact keys, continuity (half turns, mirrored and flattened keys) and the
-old per-element blend failing the rigidity check are in `blur.rs`'s
-tests.
-
-### hdThPlayblast: transparent background
-
-The delegate normally writes opaque frames: every pixel over the black
-backdrop (`composite::BACKDROP_TOP`/`_BOTTOM`, as Karma draws what nothing
-covers; Houdini's light-grey viewport gradient up to v1.136), alpha 1. `TH_PLAYBLAST_ALPHA` (`1`/`true`/`on`; unset,
-`0`, `false` or `off` is off, the default), or the render setting
-`th:alpha` (a bool or int on the render settings, which wins over the
-variable, as `th:samples`, `th:shading`, `th:lighting`, `th:cull`, `th:transparency` and the
-blur settings do), leaves
-the background transparent. `viewport_env(..., alpha=True)`
-(`apps/viewport_renderer.py`) sets the variable for husk.
-
-What the delegate hands husk, in the colour AOV (linear, float RGBA):
-
-- **Premultiplied by coverage.** A sample that hit nothing adds colour 0
-  and alpha 0, one that hit a surface its shaded colour and alpha 1, and
-  the pixel is their average: alpha is the pixel's coverage, through the
-  same anti-aliasing samples and the same motion blur / depth of field
-  layers as the colour. A pixel half covered by unlit white is
-  `0.5, 0.5, 0.5, 0.5`; background is `0, 0, 0, 0`. Shading and ambient
-  occlusion of the surfaces are unchanged, so an opaque pixel is the opaque
-  render's pixel exactly.
-- Off, the output is bit for bit what it was before the option existed
-  (measured through husk: PNG and EXR pixels identical to HEAD's build, on
-  the CPU and the GPU path).
-- Both paths do it: `composite.rs` / `blur::average` on the CPU,
-  `post.wgsl` (`accumulate` counts coverage into the sum's w, `finish`
-  divides it) and `sum.wgsl` (`scale` averages alpha across blur chunks) on
-  the GPU. The two agree on coverage the way they agree on depth: exactly
-  from the same render buffer, and to within one sample at an edge the
-  rasterisers decide differently.
-
-What husk writes (Houdini 22.0.368, its default `--ocio 1`), measured:
-
-- **EXR:** the AOV as it is: linear, **premultiplied** (associated) RGBA,
-  A = coverage. Composite with `out = rgb + (1 - a) * background`, in linear.
-- **PNG (8-bit RGBA, `sRGB` chunk):** husk converts the premultiplied
-  linear colour to sRGB first, and OIIO's PNG writer then un-premultiplies
-  the *encoded* values, as PNG's straight alpha requires, and clamps:
-  `png.rgb = min(1, srgb(rgb_premult) / a)`, `png.a = a` (linear coverage),
-  background `0, 0, 0, 0`. So it is **straight alpha in display space**:
-  the usual display-space "over", `out = png.rgb * png.a + bg * (1 - png.a)`
-  (all in sRGB-encoded values), gives `srgb(rgb_premult) + bg * (1 - a)`,
-  which is the premultiplied composite done in display space, wherever
-  `srgb(rgb_premult) <= a`. Where it is not -- bright anti-aliased edges and
-  motion-blur trails: on a lit grey sphere 360 of 578 edge pixels -- the
-  division passed 1 and was clamped, so such an edge composites with colour
-  `a` (`png.rgb` = 1) instead of `srgb(rgb_premult)`: a little darker than
-  the EXR's edge. Opaque pixels (`a = 1`) are the opaque render's exactly.
-  husk `--ocio 0` does not change this. (Do not read these PNGs through
-  OIIO's default reader to check them: it multiplies alpha back in linear;
-  open with `oiio:UnassociatedAlpha=1` to see the stored bytes.)
-
-husk and `PXR_PLUGINPATH_NAME`: husk processes the Houdini packages
-itself, so an installed tumblepipe package's `hdThPlayblast` registration
-comes ahead of the one `viewport_env` prepends. To render a local build of
-the delegate through husk while a tumblepipe package is installed, run husk
-with `HOUDINI_PACKAGE_SKIP=1` (or a dev-override launch, whose package is
-the working tree).
-
-### hdThPlayblast: scene lights
-
-The delegate syncs the Hydra light sprims (`distantLight`, `sphereLight`,
-`rectLight`, `diskLight`, `cylinderLight`, `domeLight`; `ThLightPrim` in
-`cpp/delegate.cpp`) and hands the visible ones over as authored
-(`ThFrame::lights`, `ThLight`): the transform, intensity x 2^exposure,
-colour, colour temperature (when enabled), normalize, treatAsPoint, angle,
-radius, width, height, length, the diffuse and specular multipliers, and
-the ShapingAPI's cone angle, cone softness, focus, focus tint and IES file
-(resolved; the job keeps the path), angle scale and normalize, and a dome's
-texture file (`TextureCache::Dome`: decoded once per file in full float,
-colour-managed as a material's texture is, and made its light by the core,
-`th_dome_create`). The
-frame's job keeps
-a copy, so a light edit counts as a change (`_Changed`), not an edit that
-stops the background render. The per-frame value only: motion-blur
-sub-samples do not move the lights. `src/lights.rs` turns them into camera
-space for the frame (`Lighting`), and `composite::light` lights each
-sample with them on both paths (`post.wgsl` and `gpu.wgsl`'s `light`,
-16 lamps in the uniform blocks); the GPU tests hold the two to the same
-picture for any light set (`scene_lights()` in `gpu.rs`).
-
-- **Shading.** Lambert's cosine from each light, scaled by how much of it
-  reaches the sample past the shadow maps (see "hdThPlayblast: shadows";
-  off, the picture is the one from before shadows, bit for bit). Distant lights are directional;
-  the others are worked out per sample from its rebuilt position. A
-  sphere light is the exact integral of the cosine over the part of the
-  sphere above the surface's horizon (Snyder's closed form,
-  `lights::lambert`, the shaders' `lambert`), its light falling off with
-  1/d^2, d^2 held above its own size; treatAsPoint is the plain cosine. A
-  rect or disk light (`Lamp::over_area`, the shaders' `over_area`) is its
-  face's vector irradiance: half of Lambert's sum over its edges of the
-  edge's angle times the unit normal of the plane through it and the
-  sample, the disk as the regular 12-gon of its area (`DISK_SIDES`). Its
-  length times the radiance is the light given, its direction the
-  highlight's; the same sum over the polygon clipped at the surface's
-  horizon (each edge cut where it crosses, and an edge along the horizon
-  closing the cut), dotted with the normal, is exactly the integral of
-  both cosines over the part of the face above the horizon, so a light
-  standing beside a box's side or half below a ball's equator lights them
-  as Karma does; nothing behind the light. On a ball and a floor under a
-  big rect, disk or sphere, without shadows, every case is within 1% of
-  Karma's (median; 3% at the 95th percentile). A cylinder light is a line
-  along its X (`LAMP_LINE`): Karma lights from its side only, each piece a
-  strip of Lambert surface 2r wide, its caps dark, so it lights broadside
-  and not past its ends; `Lamp::along_line` sums the pieces in closed form
-  (the vector irradiance, exact where the whole line is above the
-  surface's horizon). A light's diffuse scales its Lambert share (a dome's
-  ambient too) and its specular its highlight only, as in Karma. A shaped
-  light (ShapingAPI; `lights::Shaping`, the shaders' `shaped`) is scaled by
-  the angle theta between its -Z and the direction from its centre to the
-  sample, Karma's law as measured in 22.0.508: the cone by
-  `smoothstep(cos(a), cos(a (1 - min(s, 1))), cos theta)` (softness above
-  1 as 1, 0 a hard edge), the focus by `mix(focusTint, 1, cos(theta)^f)`,
-  the two multiplied; a cone of 90 degrees (UsdLux's default) is no cone,
-  Karma lighting all round then, even behind the light, where 89 and 91
-  cut, and neither is one of 180 and over. On a spot over a floor every
-  case is within 0.014 of Karma's but a hard edge's outermost degree, which
-  Karma's pixel filter blurs. An IES profile (`shaping:ies:file`;
-  `ies.rs`, the shaders' `ies_factor`) scales a light by its candela
-  towards the direction from its centre, again Karma's law in 22.0.508:
-  the raw candela times the file's candela multiplier (ballast and lumens
-  ignored), read linearly; the vertical angle from the light's -Z, the
-  horizontal from its -X towards its -Y; LM-63 symmetric files unfolded
-  (one angle, a quadrant, a half, 90 to 270); an angle scale `s` above 0
-  reads `v / s`, below 0 `180 - (180 - v) / |s|`, 0 none; Normalize
-  divides by the profile's mean over the sphere (exact, whatever the angle
-  scale). Karma drops the cone of a light with a profile and keeps its
-  focus, so here too; distant and dome lights take none, and a file that
-  cannot be read leaves the light as authored (said once on stderr). Each
-  profile is resampled once per file into a 128 x 24 table
-  (`IES_V` x `IES_H`, cached by path, size and mtime) the shaders read
-  from a storage buffer. Over a floor every case is within 0.04 of Karma's
-  but the bins on a profile's steps. Dome lights add an ambient in place
-  of the rig's sky and ground: colour x intensity, even, or times their
-  texture (`dome.rs`, the shaders' `dome_light`). Karma, measured in
-  22.0.508, reads every `texture:format` as latlong and ignores
-  `poleAxis`; in the dome's own frame direction `d` reads u =
-  atan2(d.x, -d.z) / 2 pi (its -Z on the seam, +X a quarter in) and v =
-  acos(d.y) / pi (the image's top row its +Y). A surface gets the
-  cosine-weighted mean of the map over its hemisphere: `Dome::new`
-  integrates it exactly, once per texture, for 64 x 32 normals from the
-  texture shrunk to at most 128 x 64, and a sample reads that bilinearly
-  by its normal turned into the dome's frame. A grey sphere under a smooth
-  map and under a sun is within 2% of Karma's (3% turned, tinted and
-  `angular`); nine spherical harmonics were 15% off under the sun. Up to
-  four textured domes are kept apart (`lights::MAX_DOMES`), any past them
-  joining the even dome as bright as their map's mean. A dome draws no
-  background (nor does Karma's unless its render light geometry is on);
-  a surface with a material reflects it, blurred (its map read along the
-  mirror direction, by its specular). Every light also adds a highlight
-  where it lights the sample: for a surface with a material its GGX lobe
-  (see "hdThPlayblast: material highlights"), else the fixed rig's Blinn,
-  `composite::SPECULAR` 0.5 x the light it gives the sample x
-  (n.h)^`SHININESS` 32, h half-way between the light and the view (the
-  rig's key peaks at 0.31). Clay is lit the same, with the rig's highlight
-  on every surface; albedo and occlusion are not lit.
-- **Brightness is Karma's**, measured with Karma CPU (Houdini 22.0.429; the
-  cylinder 22.0.508) on a 0.5 grey Lambert plane two units under each
-  light: the table in
-  `src/lights.rs`, held by `lights_are_as_bright_as_in_karma`. In short a
-  surface of colour `albedo` comes out `albedo x k`, with `k = L cos / pi`
-  for a normalized distant light (L = intensity x 2^exposure x colour), `L
-  Omega cos / pi` for one of angle `a` not normalized (Omega the solid
-  angle of a cone of angle `a`: a default Light LOP distant light,
-  0.53 degrees, is nearly black in Karma, so here too; husk's own
-  headlight is intensity 57225 for that reason), `L r^2 cos / d^2` for a
-  sphere (normalized `L cos / (4 pi d^2)`; treatAsPoint `L cos / (pi d^2)`),
-  `L w h cos cos_e / (pi d^2)` for a rect (normalized without `w h`), the
-  line integral of `2 L r sin_a cos / (pi d^2)` along a cylinder (`sin_a`
-  the sine of the angle from its axis; normalized `L sin_a cos / (pi^2 l
-  d^2)`; the version 1.135 table's `8 L r l cos / (pi^2 d^2)`, round and
-  1.5 times too bright, came from 22.0.429), and `L` for a dome. Colour temperature is the Planckian locus at luminance 1
-  (`lights::blackbody`, within 2% of Karma's tint from 3000 K to 9000 K),
-  made in linear Rec.709 and taken into the frame's colour space (see
-  "hdThPlayblast: colour spaces").
-- **Fallback.** No visible light of those kinds, or `th:lighting` =
-  `headlight` (`TH_PLAYBLAST_LIGHTING`, read as `th:shading` is), is the
-  fixed camera rig, bit for bit (`no_scene_lights_is_the_fixed_rig`).
-  husk adds a distant light `/husk_headlight/__the_headlight` (libHUSD's
-  default headlight) to a stage without lights; the delegate skips any
-  light named `__the_headlight`, so such a stage keeps the rig.
-- At most 16 lights (`lights::MAX_LIGHTS`): every even dome is summed into
-  one, up to four textured ones kept apart, and past that the brightest by
-  their strength are kept.
-- `TH_PLAYBLAST_LIGHTS=1` lists each frame's lights as read.
-  `.ci/smoke_delegate.py` (`_check_lights`) renders a grey wall through
-  husk under a distant and a sphere light on the CPU and the GPU and checks
-  its centre against the mapping, and that an invisible light and the
-  headlight setting give the rig.
-- Artists set it as **Lighting** in the farm dialog's playblast (the
-  look's `lighting`, `specs.playblast.PLAYBLAST_LIGHTINGS`, the entity
-  property `playblast.lighting`) and on the LOP and SOP th::playblast
-  (parm `viewport_lighting`; the LOP's `lighting` parm is Houdini GL's).
-  The farm worker and `tumbleview.husk_env` pass it as
-  `TH_PLAYBLAST_LIGHTING` (`viewport_env(..., lighting=)`). A look or node
-  from before it existed reads `scene`.
-- Not done: light linking, light filters, dome reflections and backgrounds,
-  mesh/portal/plugin lights, instanced lights.
-
-### hdThPlayblast: material highlights
-
-A surface shines by its material (`composite::Highlight::Material`, TP
-#112, made energy-conserving after it) when the shim knows the material's
-family, else as the fixed rig does (`Highlight::Rig`: the full albedo
-diffuse plus a Blinn highlight of 0.5, exponent 32). A surface with display
-colour alone, a material of another family, and every surface in clay
-shading keep the rig's, bit for bit the picture before materials were read.
-
-- **From the material** (`ThMaterial::_ReadHighlight` in
-  `cpp/delegate.cpp`): the dielectric layer's reflectance at normal
-  incidence (F0), the perceptual roughness and the metalness, read as
-  constants; an input left unauthored (Hydra does not pass it on) or wired
-  to a texture takes the family's default. UsdPreviewSurface: roughness
-  (0.5); in the specular workflow F0 is `specularColor`'s luminance (0) and
-  no metal, else F0 of `ior` (1.5: 0.04) and `metallic` (0).
-  MaterialX standard_surface: `specular_roughness` (0.2), F0 `specular` (1)
-  x `specular_color`'s luminance (1) x F0 of `specular_IOR` (1.5),
-  `metalness` (0). OpenPBR: the same with `specular_weight`,
-  `specular_ior`, `base_metalness` and roughness 0.3. The view carries them
-  as `ThMeshView::highlight` (0 the rig, 1 UsdPreviewSurface, 2 MaterialX:
-  whose metals are compensated), `specular` (F0), `roughness` and
-  `metallic`; a zeroed view is the rig's.
-- **The model** (`src/energy.rs`, `composite::Layers` and
-  `light_material`; measured against Karma 22.0.508 first, as the light
-  work was): a GGX lobe (alpha = roughness^2, held at roughness 0.3 or
-  more: a lamp is no point and a smoother lobe only flickers), the
-  height-correlated Smith masking and Schlick's Fresnel with F90 = clamp(50
-  F0). The diffuse is the base colour x (1 - metallic) x (1 - E(n.v)),
-  E the dielectric lobe's directional albedo toward the viewer, as Karma
-  scales it (albedo scaling toward the view only: Karma's diffuse does not
-  darken toward the light). A metal reflects its base colour and has no
-  diffuse; MaterialX metals are compensated for the light a single bounce
-  loses (x 1 / E_ss, uncoloured: a white metal stays white), a
-  UsdPreviewSurface metal is not (Karma's is not). A part-metal surface is
-  the two lobes mixed by metallic (F0 and F90 both: Schlick is linear in
-  them). The ambient and domes are reflected from the mirror direction by
-  E (their light there, not a sharp reflection: a dome's map is read as
-  its irradiance); each lamp adds its lobe by its `specular`. E comes from
-  a 32 x 32 table of n.v and roughness (A, B with E = F0 A + F90 B), built
-  once by importance sampling (`energy::table`) and bound to both GPU
-  passes.
-- **Against Karma** (husk `BRAY_HdKarma` against
-  `HdThPlayblastRendererPlugin` on the GPU, materials of roughness 0.3 to 1
-  on a sphere seen by a perspective camera, under a dome and a sun at 0, 60
-  and 120 degrees, blurred, relative gap, the median over materials and
-  the worst material's 95th percentile): MaterialX dielectrics 0.1 to 0.2 %
-  (worst 1.6 to 3.1 %) under the dome and at 0 and 60 degrees,
-  UsdPreviewSurface ones 0.9 to 2.0 % (13 to 18 %); metals 0.3 to 2.2 %
-  (9 to 18 %), standard_surface metals under a dome 4.5 % (Karma's
-  whitening edge); lit from behind (120 degrees) 2 to 12 % (36 to 42 %),
-  where Karma's lobe leaves GGX. v1.137.0 read a metal 190 to 500 % of
-  Karma's and a dielectric's highlight at 75 degrees 0.06 of it. The CPU
-  and GPU agree to 0.03 % (worst 95th percentile).
-- **Through the render buffer** the highlight is one number,
-  `Highlight::pack` (a 24-bit word, exact in an f32: bit 23 says material,
-  then metallic in 6 bits, the compensate bit, sqrt(F0) and roughness in 8
-  bits each; the rig packs as 0 and anything without bit 23, junk or the
-  old packing, reads as the rig): the CPU keeps it in the albedo sample's
-  w, the GPU in the normal target's z, the normal octahedral-encoded in xy
-  (`oct_encode` in `gpu.wgsl`, `oct_decode` in `post.wgsl`), distance in
-  w; wgpu allows no more than 32 bytes a sample across the colour targets,
-  so there is no target of its own. The scene pass takes the mesh's from
-  `MeshParams.mode.w`. The GPU's bounce takes and gives light by a
-  surface's diffuse layer: a metal neither takes nor gives any.
-- **Tests:** `src/props_highlight.rs`: packing exact and junk the rig's;
-  the table against brute-force integrals of the lobe; the white furnace
-  (no material gives back more than 1, a white dielectric and a white
-  compensated metal all of it); lamps from every direction giving what the
-  furnace does; more F0 never less highlight or more diffuse, more metal
-  never more diffuse, rougher never a brighter peak; the rig's light and
-  clay bit for bit v1.137.0's (`rig_reference`); through the ABI a matte
-  material taking the rig's highlight away and a metal all highlight of its
-  colour, compensated brighter. `gpu.rs`: `material_highlights_match_the_cpu`
-  (random, with shadows and without), `fixed_material_scenes_match_the_cpu`
-  (three material balls on a material floor under the rig, a sun, a
-  sphere, a rect, an even dome and a textured one, shadows on and off,
-  opaque and see-through, and the picture not the rig's),
-  `a_metal_takes_and_gives_no_bounce`, and
-  `the_post_pass_reads_any_normal_and_highlight_as_the_cpu` (any packed
-  highlight or junk); of 24 shader mutations tried (Fresnel, masking,
-  the table, compensation, the packing's bits, shadows, the dome's shine,
-  the bounce) 23 fail one of them, and the 24th (the table's bilinear
-  weights swapped in the see-through pass) moves no pixel an 8-bit step. `.ci/smoke_delegate.py`
-  `_check_material_highlights` (husk renders of a wall under a head-on sun,
-  on the CPU and the GPU).
-- **An orthographic camera** sees every point from along its axis, as
-  Karma does (`composite::is_orthographic`: clip w the same for every
-  point; `View::seen_by`, `Unproject::towards_eye`, `post.wgsl`
-  `towards_eye`, `gpu.wgsl` `to_eye_of` with the eye's w 0): the view
-  vector and the side a surface's normal is turned to, for the rig's
-  highlight too. It used to be the direction to the camera's position, so
-  an orthographic view's highlights sat off Karma's: on the orthographic
-  sphere bench metals went from 4 to 9 % off Karma to 0.9 to 2.0 %,
-  MaterialX dielectrics from 0.8 to 1.1 % to 0.1 to 0.2 %. Perspective
-  pictures are unchanged to the bit. Tests: `props_highlight.rs`
-  `an_orthographic_camera_sees_along_its_axis` (a wall facing the camera
-  under a sun from behind it is one colour across, any highlight, opaque
-  or see-through) and `fixed_material_scenes_match_the_cpu` through both
-  cameras; each of the four sites put back as it was fails one of them.
-- Not done: roughness, specular or metalness wired to a texture reads the
-  default; a reflection is the dome's light blurred, never sharp; Karma's
-  standard_surface metals brighten toward white at grazing more than
-  Schlick does; past 75 degrees from the view Karma's lobe falls below any
-  GGX; no multiple scattering in a dielectric (Karma has none either), no
-  coat, sheen or thin film; Karma's own material (the `kma` context),
-  other families, and curves and points keep the rig's highlight.
-
-### hdThPlayblast: colour spaces
-
-Houdini's viewer puts the OCIO display and view over a delegate's colour
-AOV, and husk converts it to an 8-bit file's colour space by the config's
-file rules (PNG and JPG: sRGB), both taking it to be OCIO's scene_linear:
-ACEScg under a project's config (`_config/ocio/`, the template's ACES CG
-config), Linear Rec.709 under Houdini's own. The delegate draws in that
-space, as Karma does:
-
-- **Authored colours** (displayColor, material constants, light colours)
-  are in it already and are used as they are.
-- **Textures** are taken from their file's colour space into scene_linear
-  (`_ReadTexture` in `cpp/delegate.cpp`, through `PXL_OCIO`): the
-  attribute's `colorSpace` metadata when it has one (Hydra hands it over
-  as the node parameter `colorSpace:file`), `sourceColorSpace` `raw` (and
-  a MaterialX image of a non-colour type) as data, untouched, `sRGB` as
-  the config's sRGB space, and `auto` by the config's file rules
-  (`OpenColorIO::Config::getColorSpaceFromFilepath`, Houdini's
-  `OpenColorIO_sidefx`, which `CMakeLists.txt` links on Windows). Where
-  only the Default rule matches, or OCIO has no processor, Hio's sRGB or
-  linear guess is decoded and taken from Rec.709 by the matrix below. The
-  texture cache keys a texture by its file and space.
-- **Colour temperature** is the one colour the core makes
-  (`lights::blackbody`, Rec.709). The shim works out linear Rec.709 to
-  scene_linear once (`_Rec709ToScene`: the three primaries through OCIO;
-  the identity where the two are one or there is no processor) and hands
-  it over as `ThFrame::rec709_to_scene`; `ffi::scene_lights` takes the tint
-  through it (`lights::in_space`), not the authored colour.
-
-Before, textures were decoded to linear Rec.709 and the tint was Rec.709,
-which the viewer and husk then read as ACEScg: under a project's config the
-picture came out redder and more saturated than Karma's, in the viewer and
-in farm and live playblasts alike. Now its colours are within a few percent
-of Karma's; under Houdini's config the picture is as before, bit for bit.
-`src/props_colour.rs` holds the core's half: only the tint goes through
-the frame's space, it keeps its luminance in ACEScg (within 1%), Rec.709
-hands a colour back bit for bit, and through the ABI a space that swaps red
-and blue swaps the picture. `.ci/smoke_delegate.py` `_check_colour_spaces`
-holds the shim's through husk under the template's config and Houdini's:
-sRGB texture patches come back out as themselves, raw ones as displayColor
-of their values, and a 3200 K light is the same warm light.
-
-### hdThPlayblast: shadows
-
-The scene lights cast shadows (TP #109 phase 1; `src/shadow.rs`). Each
-frame (a blurred frame once, its chunks share them) makes a `shadow::Plan`
-of light views and draws the opaque casters into their depth maps, one
-square layer of `map_size` texels (half the frame's longer side, a power
-of two, 256 to 2048) each, or `local_map_size` (twice the longer side, so
-2048 from 513 pixels on) when a rect, disk, sphere or cylinder light casts;
-`composite::light_seen` scales each lamp's light
-by `shadow::Lookup::visibility`. The GPU draws the same views
-(`shadow.wgsl`, depth only, the instances' object-to-view matrices composed
-in f64 on the CPU) and `post.wgsl` mirrors the lookup line for line, every
-constant, view, cascade boundary, Poisson tap and noise value read from the
-one storage buffer `shadow::gpu_data` lays out (pinned against the WGSL
-structs by `gpu_data_is_laid_out_as_post_wgsl_reads_it`).
-
-- **Distant lights:** 3 orthographic cascades split between the near and far
-  depth of what the camera sees (practical split, lambda 0.7), each a sphere
-  round its slice of the view (so its size does not change as the camera
-  turns) with a guard band for the filter, its centre snapped to whole
-  texels from the world origin so a moving camera does not make the shadows
-  crawl. The last 15% of a cascade fades into the next (smoothstep).
-- **Rect and disk lights:** `RECT_FACES` (5) perspective faces in one layer
-  per point it casts from (below): one along the light's facing, two thirds
-  of the layer each way, and the four beside it (right, left, up, down), a
-  third each, 90 degrees wide, so whatever the light lights is in one of
-  them (nothing behind it is lit: no back face). One map fitted to the
-  corners of what was seen went to 80 degrees off the axis under a ceiling
-  (texels of 46 mm on the floor 2 m down at 1K) and the boxes on the floor
-  hovered over their shadows. The CPU's depth pass sets up its triangles in
-  f64: a vertex clipped to the near plane lands far off the side faces, and
-  f32 barycentrics shadowed a floor with itself there by a centimetre.
-- **Sphere and cylinder lights:** six faces in one layer (a 3 x 2 grid of
-  tiles), for the 4 nearest the camera (`MAX_CUBES`); the rest cast none. A
-  treatAsPoint sphere is a point: its filter is not widened by its radius
-  (the shim's fallback, 0.5, made its shadows soft where Karma's are hard),
-  only the least PCSS width.
-- **Lights with a size** (rect, disk, sphere but treatAsPoint, cylinder)
-  cast from `AREA_POINTS` (4) points over them (`casting_points`: a rect's
-  or disk's quarters' centres, a cylinder's along its length, a sphere's
-  tetrahedron at 0.6 of its radius), a map or cube each, the PCSS width
-  each point's half of the light's. The lookup weighs each point's
-  visibility by the light it gives the surface (its cosine at the surface
-  over the squared distance, a rect's or disk's own cosine too), so a point
-  below the surface's horizon counts for nothing: a big light low over a
-  ball lights its lower half by the far side, as Karma does (cast from the
-  centre alone it was 30% dark there), and a ball's penumbra on the floor
-  under a rect or disk is within 2% of Karma's (it was 9 to 12% off; a
-  sphere light's 4%, was 6%). Every light that casts keeps a map from its
-  centre first; the layers left (of 16) go 3 more at a time to the lights
-  with a size nearest the camera, ties by the lights themselves, so the
-  order of the scene's lights changes nothing.
-- **Lookup:** the point pushed along its normal by `NORMAL_OFFSET` texels x
-  1/max(N.L, 0.1), the depth compared on the receiver's plane (exact for
-  perspective maps) less a per-cascade bias and a slope bias (at most a
-  texel); 25 Poisson taps turned per pixel by a 64 x 64 void-and-cluster
-  blue noise; the filter widened by a blocker search (PCSS) on cascade 0 and
-  for local lights, a local light's up to `local_widest` texels (6 for each
-  512 of the layer: its penumbra is the light's size, and capped at 6 texels
-  of a 2048 layer each casting point's hard edge showed, four steps across
-  one wide penumbra). An empty texel is infinitely far: comparing against a
-  plane beyond the map's far end is what speckled grazing surfaces.
-- **Who casts:** a mesh or curve drawn opaque (see-through ones cast
-  nothing) whose Karma render visibility (`primvars:karma:object:rendervisibility`,
-  a category rule: terms joined by space or `|`, `&`, `-`/`^`/`!` for not,
-  `*` all) takes in `shadow` (`ThMeshView::no_shadow`, `ThCurvesView::no_shadow`);
-  a light whose `shadow:enable` is on (`ThLight::no_shadow`). The headlight
-  rig casts none, nor any light under `th:lighting` = `headlight`.
-- **Switch:** `th:shadows` / `TH_PLAYBLAST_SHADOWS` (`_SettingOr`, on by
-  default; `ThFrame::shadows`). The viewer's drafts keep the shadows unless
-  a look-keeping draft took over 40 ms (`th_draft_frame`, `schedule.rs`).
-  Artists set it as **Shadows** in the farm dialog's playblast (the look's
-  `shadows`, `playblast.shadows`) and on the LOP and SOP th::playblast (parm
-  `shadows`); the worker's `look_env` and `tumbleview.husk_env` pass it.
-- **Tests:** `src/props_shadow.rs` (CPU, below), the GPU-against-CPU tests in
-  `gpu.rs` (`shadows_match_the_cpu`, `shadows_of_each_kind_of_light_match_the_cpu`,
-  `instanced_and_see_through_casters_shadow_as_on_the_cpu`), and
-  `.ci/smoke_delegate.py` `_check_shadows` through husk.
-
-### hdThPlayblast: radiance cascade occlusion
-
-The GPU path can draw its ambient occlusion, and one bounce of light, from
-a multi-resolution probe gather instead of the screen-space taps (TP #109
-phase 2; `post.wgsl` `radiance`, `probes`, `occlude_cascades` and
-`blur_bounce_*`): screen-space radiance cascades as
-Soren's azeroth runs them (the reference comment on #109), every cascade
-marching from its probe out to its full reach rather than Sannikov's
-interval split, which azeroth found loses thin occluders.
-
-- **Cascades:** a probe every 2, 4 and 8 pixels, standing on its block's
-  middle pixel, looking in 4, 16 and 64 cosine-weighted directions over the
-  hemisphere about its normal (none within `AO_BIAS` of the tangent plane),
-  turned per probe by the shadows' blue noise, 8, 12 and 16 steps out to
-  `RC_RADII` 0.15, 0.6 and 6 scene units (at most `RC_MAX_SCREEN`, 1.5
-  times the frame's height, faded in past a pixel as the tiers are), from
-  the probe lifted off its surface by a pixel and a half (at most 2% of
-  the reach; 2% of it, through 1.143, brought a 6 unit room's ceiling 0.12
-  nearer the floor). A step hits where the depth holds a surface in front
-  of it (less than the reach behind) whose point lies above the probe's
-  tangent plane: a convex surface's own never does, however steeply one
-  pixel's depth stands for the place the step landed on. The steps grow
-  apart with the square of the distance (the last a sixth of the reach and
-  more). Where one first lands behind the depth, the gap since the last
-  step not behind is halved `RC_REFINE` (5) times towards where it went
-  behind (`rc_refine_in`), and that is the hit: through the surface, or
-  behind an outline from in front of what lies past it (a solid's hidden
-  side); from over nothing drawn only through the surface (`rc_pierces`:
-  within the last refined gap of its plane, and `RC_PIERCE`, 0.5% of its
-  distance). Further steps behind are no new hit: through 1.143 every step
-  behind counted, so a ray past a plate's edge, under it, took the plate's
-  light (two plates facing each other: 1.3 to 1.8 times the closed form,
-  `the_bounce_between_parallel_plates_is_the_form_factor`; within 7% now).
-  Where a step from in front lands on nothing drawn or off the screen, the
-  gap is halved towards what the ray crossed (`rc_refine`). Without that the step past a
-  surface near the frame's edge or a model's outline landed off the screen
-  or on nothing drawn and counted as open sky: on a Cornell box framed whole
-  the ceiling took a third of the light the floor and walls send it. A
-  probe's occlusion is the mean over its directions of 1 - t / reach at the
-  first hit; the probes sit in the `across` buffer (free until the blur).
-  (The reach was held to 70% of the frame's height through 1.138: the
-  Cornell ceiling could not reach the floor it is lit from, a fifth darker;
-  past 1.5 nothing changed.)
-- **Merge:** `occlude_cascades` takes each cascade's four nearest probes
-  bilinearly, weighted by how well their depth and normal agree with the
-  pixel's (the blur's weights), and the pixel's occlusion is the most any
-  cascade saw: every cascade marched its full reach, so each sees the
-  nearer ones' occluders too and a product would count them twice. The
-  blur and the lighting are the screen-space path's.
-- **Bounce:** in lit and clay shading the probes also gather light
-  (`PostGlobals::tier2` z). `radiance` first writes the light each pixel
-  sends on into `color` (free until the first sample's `accumulate`): its
-  colour under the ambient and the lamps, shadowed, without the highlight
-  (a material surface's diffuse layer: none from a metal; a material
-  surface also takes the bounce by its diffuse layer).
-  A ray that hits adds the hit pixel's light (one behind an outline, the
-  light of the hidden side it met: `sent_hidden`, below), and a probe keeps the mean
-  over its directions in the `bounce` buffer (the pixels' bounce, then the
-  probes', then a plane for the blur). The merge takes the bounce of the
-  cascade whose occlusion it keeps, from probes on the pixel's own surface
-  only (within 2% of the pixel's distance off its tangent plane, facing as
-  it does, without the occlusion's fallback): a parallel surface, such as
-  the floor behind a box's top or at its foot, holds the light that came
-  off this one, and the box would bounce its own colour onto itself. Not
-  by depth alone: a coarse cascade's probe on the floor a dozen pixels
-  below a box's top faced as the top does and stood as deep, so the top
-  took its own light back (version 1.136's bounce before release).
-  `blur_bounce_across` / `blur_bounce_down` smooth it over 16 pixels (every
-  other one, the same surface by the same test), since a probe's few directions show as blotches a probe
-  wide; `accumulate` adds it times the surface's colour. A ray's mean is
-  cosine-weighted, so it is the light the surface takes in the units
-  `accumulate` multiplies by its colour (no factor of pi). Albedo and
-  occlusion shading have no lighting to bounce.
-- **More bounces (TP #128, v1.142.0):** `Frame::bounces` (`ThFrame::bounces`,
-  `th:bounces` / `TH_PLAYBLAST_BOUNCES`, 1 to `raster::MAX_BOUNCES` = 8, 0
-  read as 1), as Karma's diffuse limit. After the first gather and its
-  blur, each extra bounce runs `radiance_bounced` (the light sent on again
-  plus the bounce the pixel took times the colour it takes it by, as
-  `accumulate` adds it), `probes`, `occlude_cascades_light` (the light
-  alone: the occlusion stays the first merge's, and since the probes march
-  the same rays every time, so does the cascade each pixel keeps) and
-  `blur_bounce_*` again, all within the frame and from the first sample, so
-  a farm frame is the viewer's with nothing carried over between frames. A
-  metal sends on and takes none (its diffuse layer is black). Each gather
-  is a weighted mean of what its rays hit, so each bounce adds at most the
-  albedo times what the last one did and never takes light away
-  (`more_bounces_only_add_light_and_less_each_time`). 1 dispatches nothing
-  new. On a Cornell box at 1K (whole / ceiling / short box front), since
-  1.144: 1 bounce 0.0346 / 0.0299 / 0.0072, 2 0.0387 / 0.0331 / 0.0080, 4
-  0.0408 / 0.0360 / 0.0091; Karma at diffuse limit 1, 2 and 4 with its
-  glossy reflections taken out (reflect limit 0: TumbleView traces none):
-  0.0352 / 0.0295 / 0.0076, 0.0399 / 0.0331 / 0.0086, 0.0430 / 0.0374 /
-  0.0099 (with them, the ceiling 0.0370, 0.0413, 0.0460: Karma's
-  reflections of the lit floor are a sixth of its ceiling). Through 1.143
-  the ceiling was 0.0235, 0.0270 and 0.0297. At 1920 x 1080 with 8 samples
-  on an RTX 3070 the post pass takes 25 ms at 1 bounce (24 through 1.143),
-  32 at 2, 46 at 4 and 74 at 8: 7 ms a bounce.
-- **The sky's occlusion:** the occlusion scales the ambient, the domes and
-  each lamp that casts no shadow (the headlight rig's, one with
-  `inputs:shadow:enable` off, any with shadows off), while a lamp whose
-  shadow the frame draws takes its shadow alone (`post.wgsl`
-  `lamp_occlusion`, `light`'s `occ`). So the picture is the sky's light
-  times the occlusion, the shadowed lamps' light, and one bounce of both.
-  Taken by every light, as the screen-space occlusion still is, it darkened
-  a Cornell box's lamp-lit back wall to 0.54 of its light on top of its
-  shadows (Karma: no darker than the shadows).
-- **Once a frame:** gathered from the first sample only (`post_pass`): per
-  sample it came out no closer to Karma's at eight times the cost. Every
-  other sample takes it in `accumulate` from the first sample's on its own
-  surface (`cascades_on`): over the pixel and its eight neighbours, those
-  whose first sample lay within 2% of the sample's distance off its plane
-  and faced as it does, weighted by how well; where none does, the nearest
-  to doing so; where nothing was drawn about it, none. Taken from the
-  pixel's own first sample, a sample across an outline took the other
-  surface's occlusion and bounce, and with 8 samples the outline came out
-  stepped where the screen-space occlusion and none draw it smooth (a
-  Cornell box at 1K: 0.028 off the samples gathered each on their own along
-  its outlines, 0.0056 now, against 0.0024 off them). At 1920 x 1080 with 8
-  samples on an RTX 3070 the post pass took 12 ms with the bounce, against
-  13 ms with screen-space occlusion, on a room with a sun and a dome (1.136).
-  The Cornell box (a rect light) at 1 bounce takes 25 ms, 17 of them
-  without the cascades (the occlusion off): the lights. Its post pass by
-  release, 7 samples each: 7 ms when the bounce came (337eaf35, the rect
-  light then lit as a point), 14 with area lights and their soft shadows
-  (1368065a), 17 with energy-conserving materials (4eed838e), 20 with each
-  sample shading its own surface (cd22679d), 24 with rect and disk shadows
-  reaching their casters' feet (3fcb100a), 25 with the hidden sides lit
-  (1.144).
-- **Against Karma:** on a corner, spheres and stacked boxes under a dome
-  the occlusion follows a Karma render with no bounces with correlation
-  0.83 over 16-pixel blocks (0.69 with the last cascade at 2.4 units and
-  40% of the frame, as first released; screen-space 0.31). Karma's bounce
-  limit is per object (`primvars:karma:object:diffuselimit`); a render
-  setting `karma:global:diffuselimit` does nothing, which the first
-  published figure (0.76) was measured with, so its reference had bounces.
-  On a red and green room with a sun and a dome, the bounce (one bounce
-  less none) follows Karma's with correlation 0.84 / 0.73 / 0.76 per
-  channel, at about four fifths of its strength. On a Cornell box framed
-  whole (512 px, a rect light under the ceiling, Karma at diffuse limit 1
-  less its glossy reflections, which TumbleView does not trace): the whole
-  frame 0.034 to Karma's 0.0375 (0.021 through 1.138), the back wall and
-  the short box's front within 3% (the wall 0.054 before), the ceiling,
-  lit by the bounce alone, 0.0235 to 0.0304 (0.0101 before). Since 1.144,
-  at 1K, the bounce alone (TumbleView's 1 bounce less its picture with the
-  occlusion off, Karma's diffuse limit 1 less 0, reflect limit 0): the
-  whole frame 1.00 of Karma's, the ceiling 1.03 (0.86 through 1.143); the
-  tall box lowered into view, its top no longer hidden, 1.10 and 1.09
-  (1.30 and 1.22); the room without the boxes 0.99 and 1.01, before and
-  after. The ceiling takes much of its light from the tall box's top,
-  which the camera does not see.
-- **Not seen:** what the depth does not hold (the floor under a sphere,
-  behind its silhouette, a box's top above the camera, and anything off
-  screen) and what lies past 6 units: lighter occlusion and a weaker
-  bounce than Karma's there. A ray that went behind an outline met a side
-  the depth does not hold: through 1.143 it took the light of the face in
-  front (the box's dim front for its lit top, its lit top for its dark
-  back, the back wall above it twice Karma's). Since 1.144 that side is
-  lit where the ray went behind, facing back along the ray across the face
-  in front (a box's top met past its front's outline, its back past its
-  top's), in that face's colours and unshadowed (`sent_hidden`; with the
-  shadow maps inside the march the post pass took 42 ms, not 25); at a
-  later bounce plus the bounce the face in front took.
-- **No switch (TP #127, v1.140.0):** with `th:ao` on the shim always sends
-  `ThFrame::ao` = 2 (0 none, 1 screen-space, others as 1, so callers from
-  before draw as before), `Frame::ao_cascades`, so the GPU always draws the
-  probe gather. The CPU path has no probe gather and draws screen-space
-  occlusion: husk and the farm's CPU workers, and the reference the GPU
-  parity tests compare against, which is why the core keeps the
-  screen-space code and the word's values 1 and 2. `th:aoMethod` /
-  `TH_PLAYBLAST_AO_METHOD` (and the Render tab's toggle) picked screen
-  space on the GPU until v1.139.0 and are not read any more; the farm
-  look's `ao_method` is a retired key (`RETIRED_LOOK_KEYS`), accepted with
-  any value and ignored, and the th::playblast nodes keep their
-  **Occlusion Method** parm hidden for older scenes.
-- **A probe's own pixel never occludes it.** A step that lands back in it
-  unprojected a rounding error off the probe, in a direction of its own,
-  which passed the tangent-plane test about half the time: horizontal rows
-  of false occlusion down to 0.6 on a big floor seen from eye height
-  through a 60-degree lens (version 1.135; the tests' 90-degree camera
-  hid it, the finer cascades spanning more pixels there).
-- **Tests:** `gpu.rs` `the_probe_gather_leaves_a_convex_box_open` (a lone
-  flat-faced box within 2% of open), `the_probe_gather_leaves_an_open_floor_open`
-  (a lone floor within 2% of open under any pitched, zoomed camera),
-  `the_probe_gather_darkens_the_floor_at_a_boxs_foot`
-  (adding a box only darkens the floor, by 15% at its foot),
-  `the_probe_gather_repeats_and_stays_out_of_the_way` (bit-for-bit repeats;
-  nothing changes with the occlusion off or on the CPU),
-  `the_bounce_carries_the_colour_of_what_is_about` (no shadows: lit =
-  unoccluded light x occlusion + a bounce that never takes light away; a black box bounces
-  next to nothing, a coloured one its own hue and k times the light at k
-  times the colour), `a_box_never_bounces_its_own_light_onto_itself` (on a
-  black floor, wherever the box stands and however turned, its pixels get
-  none of its own light; its inside culled, which its outline would show
-  where a sample falls on an edge its front and back share),
-  `the_bounce_never_brings_more_than_it_sees` (under any
-  scene lights, shadows, clay and frame size, at most the surface's colour
-  times the frame's brightest light), `only_lit_and_clay_shading_bounce`,
-  `each_sample_takes_the_cascades_of_its_own_surface` (8 samples: an
-  outline pixel is the mean of its samples each gathered on its own, a
-  third as far off as with the first sample's for all),
-  `the_bounce_onto_a_floor_is_the_wall_light_its_rays_reach` (a floor
-  before a lit wall, framed to its top edge, takes the wall's light times
-  the share of the probes' rays that reach it, worked out ray by ray,
-  within 5%; the march without `rc_refine` took 83 to 93%),
-  `a_shadowed_lamp_takes_its_shadow_not_the_cascades_occlusion` (under a
-  distant light casting, no pixel darker than with the occlusion off);
-  `composite.rs` `a_normal_turns_to_the_side_of_its_face_the_camera_sees`
-  (a smooth normal is turned to its own triangle's seen side, not to the
-  camera: one flipped into its box sent the cascades' rays inside it, the
-  seed in `proptest-regressions/gpu.txt`);
-  `ffi.rs`
-  `the_occlusion_word_is_read_as_the_header_says`; `.ci/smoke_delegate.py`
-  `_check_ao_method` through husk (no `th:aoMethod` on the Render tab;
-  neither it nor `TH_PLAYBLAST_AO_METHOD` moves a pixel; the GPU's
-  occlusion apart from the CPU's).
-
-### hdThPlayblast: see-through surfaces
-
-Each mesh carries one opacity (`ThMeshView::transparency`, one minus it,
-so a zeroed view is opaque; `raster::Mesh::opacity` in the core).
-
-Where it comes from (the shim, `cpp/delegate.cpp`): the bound material's
-surface shader when it says something about it, else the mesh's
-`displayOpacity` primvar (its mean, whatever its interpolation; 1 when
-unauthored). `ThMaterial::_ReadOpacity` reads, in the render context the
-material colour comes from (`kma`, then `mtlx`, then the universal one):
-
-- `opacity` (UsdPreviewSurface float; MaterialX standard_surface color3,
-  taken as its mean) or OpenPBR `geometry_opacity`;
-- `transmission` (standard_surface, what Karma's material builder writes)
-  or OpenPBR `transmission_weight`, as see-through: the opacity times
-  `1 - transmission` (clamped to [0, 1]);
-- UsdPreviewSurface `opacityThreshold` above 0, a cut-out: an opacity under
-  it draws nothing, at or over it opaque.
-
-An `opacity` wired to a primvar reader of `displayOpacity` uses the
-primvar (times the transmission factor). Wired to anything else (a
-texture's alpha, a procedural) it is not evaluated and the surface stays
-opaque, as before; so does a texture's own alpha channel.
-
-How it is drawn (`raster.rs` `Surface`, `composite.rs` "See-through
-surfaces", `gpu.wgsl` `fs_glass`, `post.wgsl` `accumulate`): opacity 1 (or
-more, or NaN) is opaque and drawn exactly as before (the output of a scene
-without see-through meshes is unchanged to the bit, and the GPU path then
-allocates nothing more). Opacity 0 or less is not drawn and cannot be
-picked. In between, after all the opaque surfaces, each sample a
-see-through surface reaches in front of the opaque depth is lit there (the
-same lights and shading mode as the post pass, with no ambient occlusion)
-and added to that sample's **weighted blended order-independent
-transparency** sums with every weight 1: `sum(a * colour)`, `sum(a)` and
-the revealage `prod(1 - a)`. The post pass then makes the sample
-`behind * reveal + sum(a * colour) / sum(a) * (1 - reveal)`, where behind
-is the opaque surface's lit, occluded colour or the backdrop. One layer is
-exact (`a * colour + (1 - a) * behind`); several are order independent
-(the sums commute, so only rounding depends on the order), and the
-revealage, so how much of what is behind shows, is exact. Limits of that
-choice:
-
-- Stacked layers of different colours blend to their opacity-weighted
-  mean colour, not front-over-back: a red pane in front of a blue one looks
-  the same as blue in front of red. For a cornea over an iris (one layer
-  over an opaque surface) this does not arise.
-- See-through surfaces write no depth, receive no ambient occlusion and
-  cast none, and the depth AOV is the opaque surfaces' (Houdini's viewer
-  composites its grid and handles by it).
-- A mesh's front and back faces both blend (unless its cull style culls
-  one, see backface culling below), so a closed see-through shell shows
-  twice its opacity's worth.
-
-**`th:transparency`** (a string render setting; unset,
-`TH_PLAYBLAST_TRANSPARENCY`, read as `th:shading` is): `off` draws every
-mesh opaque, whatever its material's opacity or transmission or its
-`displayOpacity` (`_PassSettings::opaque`, handed to the core as
-`ThFrame::opaque`; `ffi::opacity_of` then gives every view opacity 1, so
-an opacity-0 view is drawn too); anything else, `on` by default, is the
-blending above. A zeroed `ThFrame` is `on`, so the ABI's old callers draw
-as before. It is part of the pass settings, so the viewer's frame key
-changes with it. Artists set it as **Transparency** in the farm dialog's
-playblast (the look's `transparency`,
-`specs.playblast.PLAYBLAST_TRANSPARENCIES`, entity property
-`playblast.transparency`) and on the LOP and SOP th::playblast (parm
-`transparency`, read with Lighting and Backface Culling by
-`tumbleview.node_look_settings`); `viewport_env(..., transparency=)`
-passes it to husk. A look or node from before it existed reads `on`
-(Discord, Martin 2026-11-12: the corneas are not needed once back faces
-are culled). `props.rs`
-(`the_abi_opaque_switch_draws_every_view_opaque`) holds `off` to the
-picture of an opaque pane for any transparency (NaN, infinite and out of
-range included) and `on` to the old `1 - transparency`;
-`.ci/smoke_delegate.py` (`_check_transparency`) renders a display-opacity
-and a material-opacity pane over a wall on the CPU and the GPU: see-through
-by default and with `on`, the opaque pane's picture to the pixel with
-`off`.
-
-Alpha (`th:alpha`, a transparent background): a sample nothing opaque
-covers gets coverage `1 - reveal`, so see-through surfaces add partial
-alpha and the colour stays premultiplied.
-
-Picking (`th_render_scene` ids, the viewer's selection): the nearest surface a
-pixel's first sample sees, see-through or not, so clicking a window selects
-the glass, as in Houdini's GL viewer. The CPU path keeps the nearest
-see-through depth per pixel (`Samples::near`) for it; the GPU path draws
-see-through meshes in its id pass too, after the opaque ones, with the id
-pass's own depth.
-
-Motion blur and depth of field need nothing more: each layer blends its own
-samples, and the layers average as before.
-
-Exactness: see-through surfaces are not depth-tested against each other,
-so a sample on an edge two triangles share must be blended once, not
-twice. The CPU rasteriser's coverage test for opaque surfaces (barycentric
-weights stepped per sample, inclusive) can give such a sample to both
-triangles (the depth test then keeps one) or, rarely, to neither (a
-sub-sample crack, seen at 16 samples); see-through surfaces take an exact
-edge test instead (`raster.rs` `Edges`: each edge evaluated in one fixed
-corner order, with a tie rule), so every sample goes to exactly one
-triangle. The GPU's rasteriser does that by itself. On the card the sums
-are half floats (`Rgba16Float` / `R16Float`, the formats every adapter can
-blend into), which keeps the GPU's picture within 2e-3 of the CPU's.
-
-### hdThPlayblast: materials on faces (GeomSubsets)
-
-A mesh whose faces are bound to materials of their own (a `GeomSubset` of
-the `materialBind` family with a `material:binding`, which Hydra hands over
-in the mesh topology, `HdGeomSubset::materialId`) is drawn in **parts**,
-one `ThMeshView` per material (`ThMesh::_SplitBySubsets`, "Subsets" in
-`cpp/delegate.cpp`). Each part is painted exactly as a whole mesh is
-(`ThMesh::_Paint`): the material's base colour or texture wins, else the
-mesh's display colour, else grey; its opacity the material's, else the
-display opacity, so a subset can be see-through while the rest is opaque.
-Faces in no subset, or in a subset bound to nothing, keep the mesh's own
-material.
-
-The design, and why:
-
-- **Parts are runs of the triangles.** Once every per-corner value is made
-  (normals, display colour, uvs), the triangles are sorted by material
-  (stable), and each part is a run of them: a pointer and a count into the
-  same arrays, so the points are shared and nothing is copied per part. The
-  face each triangle came from decides its part, so triangulation (fan or
-  ear clipping) and holes change nothing; a refined subdivision surface's
-  faces carry their cage face (a uniform value carried down the refiner's
-  levels, `_Refine` with `_Rate::Uniform`).
-- **One mechanism for colour, texture and opacity.** A per-face colour
-  through the corner colours would have covered constant colours only; a
-  textured or see-through subset needs a view of its own anyway (a view has
-  one texture set and one opacity), so every subset material gets one.
-- **No crease where parts meet.** Normals worked out per part would smooth
-  each over its own faces only, a visible seam along every material border
-  on a smooth surface. So a mesh without normals of its own that is drawn in
-  two or more parts gets the whole mesh's normals from the core,
-  `th_mesh_normals` (cusp normals for a polygonal mesh, smooth point normals
-  at each corner for a subdivision surface, the same functions the core
-  uses), as explicit corner normals, remade whenever its points move
-  (`_UpdatePoints`). `props.rs`
-  (`a_mesh_drawn_in_parts_is_the_whole_mesh_coloured_by_part`) holds a mesh
-  in parts to the bit to the whole mesh drawn once with each corner coloured
-  by its part, cusp or smooth; without the whole mesh's normals it fails.
-  `gpu.rs` (`a_mesh_in_parts_matches_the_cpu`) holds the GPU to the CPU.
-- **Keys:** part 0 keeps the mesh's key, the others get keys of their own
-  (`_partKeys`, never reused), so the GPU cache keeps each part's corners.
-  Every part is picked as the mesh (its primId).
-- A mesh whose subsets bind no material, or whose every face keeps the
-  mesh's material, is one view exactly as before: a scene without subset
-  materials renders bit for bit as before.
-
-Limits: a moving mesh drawn in parts with motion blur takes the normals of
-the frame's points at every moment of the shutter (a whole mesh's are
-worked out from the shutter's opening); overlapping subsets (invalid USD)
-give a face its first subset's material.
-
-### hdThPlayblast: backface culling
-
-Hydra's cull style is resolved as Storm resolves it (`ThMesh::_CullCode`):
-the prim's style (`delegate->GetCullStyle`, synced on `DirtyCullStyle`), or
-the render pass state's when the prim's is DontCare; `BackUnlessDoubleSided`
-and `FrontUnlessDoubleSided` cull only a mesh that is not `doubleSided`
-(`DirtyDoubleSided`). The result goes to the core as `ThMeshView::cull` (0
-nothing, 1 back, 2 front; `raster::Cull`). The pass's style is part of the
-viewer's frame key, so changing it redraws.
-
-- **Front:** counter-clockwise triangles (the shim winds a left-handed
-  mesh's the other way), seen through the instance's transform: a
-  mirroring transform (negative determinant, `math::det3`) swaps front and
-  back (`Cull::through`), so the front stays outside, as in Storm.
-- **CPU:** `Raster::draw` drops a triangle by the sign of its screen area
-  before any sample is touched; a culled triangle writes nothing, picking
-  ids included. Per instance the side is worked out once (`job_culls`).
-- **GPU:** the hardware culls (`cull_mode`, `FrontFace::Ccw`): every scene,
-  id and see-through pipeline exists per side (`Culled`), and each mesh's
-  instances are drawn in runs culling the same side (`cull_runs`), so a
-  mirrored instance gets the other pipeline. No discard in the shader, so
-  early depth testing stays.
-- **What culls:** husk's pass says Nothing and USD prims DontCare, so
-  playblasts and the farm cull nothing unless asked (below). A draw
-  mode's cards ask for Back. What the Houdini viewer's pass asks for (its
-  backface culling display option) has not been checked in the GUI.
-- **`th:cull`** (a string render setting; unset, `TH_PLAYBLAST_CULL`, read
-  as `th:shading` is): `back` gives every mesh view cull 1 (back) whatever
-  Hydra's styles or `doubleSided` say (`_PassSettings::cullBack`, passed
-  through `_Gather` to `ThMesh::Views`); anything else, `off` by default,
-  is the resolution above. It is part of the pass settings, so the
-  viewer's frame key changes with it. Artists set it as **Culling** in
-  the farm dialog's playblast (the look's `cull`,
-  `specs.playblast.PLAYBLAST_CULLS`, entity property `playblast.cull`)
-  and **Backface Culling** on the LOP and SOP th::playblast (parm
-  `cull`); `viewport_env(..., cull=)` passes it to husk. A look or node
-  from before it existed reads `off`. `.ci/smoke_delegate.py`
-  (`_check_cull`) renders a single-sided quad from the front and from
-  behind on the CPU and the GPU: with `back` the one seen from behind is
-  gone and the one seen from the front is the unculled picture to the
-  pixel.
-
-`props.rs` (`culling_drops_exactly_the_instances_showing_the_culled_side`)
-holds the picture to the bit to the instances left drawn with nothing
-culled, for turned, mirrored and reversed quads, which side faces the
-camera judged from the normal carried through the transform (not from
-screen winding); it fails with the winding rule inverted or without the
-mirror swap. `cull_through_the_abi` holds the codes. `gpu.rs`
-(`culling_matches_the_cpu`) holds the card to the CPU, ids included; it
-fails with the faces swapped or without the per-instance runs.
-
-### hdThPlayblast in Solaris's viewer
-
-`UsdRenderers.json` (repo root, staged by `[stage] include`) puts the
-delegate in the scene viewer's renderer menu as **TumbleView**. The name is
-spelled three times and the three must agree: the entry's `menulabel`,
-`displayName` in `src/delegate/cpp/plugInfo.json.in`, and the name
-`delegate.cpp` registers the implicit-surface scene index under (Hydra
-matches scene-index plugins by display name, so a mismatch silently drops
-cubes and spheres from the frame). The plugin type,
-`HdThPlayblastRendererPlugin`, is what husk's `-R` and farm jobs name and
-does not change with it. `tests/test_viewport_renderer.py` holds the three
-together. Houdini merges every
-`UsdRenderers.json` on `HOUDINI_PATH`; the keys it reads (libHUSD) are
-`valid`, `menulabel`, `menupriority`, `needsdepth`, `needsselection`,
-`depthstyle`, `defaultpurposes`, `allowbackgroundupdate`, `pauseonupdate`,
-`aovsupport`, `drawmodesupport`, `showhydraprocedurals`,
-`showinviewportmenu`, `destroyifdeactivated` and `preloadlibraries`. Ours:
-`depthstyle "linear"`: in the viewer (`houdini:viewport`) the shim sets
-`ThFrame::linear_depth` and the core writes depth as distance along the
-camera's view axis (`ffi::linear_depth`; nothing drawn is `FLT_MAX`), while
-husk and the farm keep Hydra's window depth. `props.rs`
-(`linear_depth_is_the_distance_along_the_view_axis`) holds it for any
-camera, near and far plane (at infinity too) and orthographic views, on
-both rasterisers (the viewer draws on the GPU by default);
-`linear_depth_undoes_the_projection_and_keeps_the_order` holds the
-conversion over the whole depth range, out to what f32 window depth can
-still tell apart, and keeps near before far for what Houdini composites
-over the scene. Houdini 22 decodes `"opengl"`
-depth as near / d rather than through the projection it hands the delegate
-(near 1, far at infinity), so every surface read as about one unit away and
-the View tool's Set Pivot tumble pivoted on the camera; measured live, the
-pivot sat at 1 / d of the depth written. `"linear"` is Karma's style and
-leaves nothing to decode. A new depth buffer is cleared to nothing drawn
-when bound, not left at zeros, so a pivot picked before the first frame is
-published is not at the camera either. The rest:
-`needsselection` (Houdini draws the outline from the primId/instanceId
-AOVs, over a transparent background), guides and proxies by default.
-
-`drawmodesupport true`: models with `model:drawMode` (bounds, origin,
-cards) and `model:applyDrawMode` draw as their stand-ins in the viewer, as
-in Storm, rather than as full geometry. The flag only asks Houdini's viewer
-(libHUSD) to switch the draw mode scene index on; husk never does (no flag,
-whatever the json says), so playblasts and the farm draw full geometry as
-before. UsdImaging builds the stand-ins and the delegate draws what it is
-handed: bounds and origin are linear basis curves named `boundsCurves` and
-`originCurves` under the model, width 1 and meant as one-pixel lines, so
-`ThStrokes` drops their widths (`_DrawModeStandin`) and draws them at the
-minimum pixel width; drawn with their width they were a solid block. Cards
-are a mesh `cardsMesh` with a GeomSubset per side, each bound to a
-UsdPreviewSurface reading its `model:cardTexture<Side>` through the primvar
-`cardsUv` (no texture-coordinate role), which is why `ThMesh` also reads
-whatever uv primvar the mesh's or its subsets' materials name, and why cards
-rely on materials on faces. They need the model's `extentsHint`; without it
-UsdImaging makes every point zero. Checked with `usdrecord --renderer
-TumbleView` (UsdImagingGL applies draw modes; husk does not): bounds a
-one-pixel wire box, cards one texture per side. Not driven in the Houdini
-GUI. Known gaps: a card texture given as a relative path is used unresolved;
-a material whose uv primvar name changes does not rebuild the meshes using it.
-
-The viewer reads the AOVs through `HUSD_RenderBuffer::map()`, CPU memory, so
-the buffers stay host buffers. It sets `houdini:viewport` (bool) among the
-render settings; husk does not (`TH_PLAYBLAST_SETTINGS=1` prints what a host
-set). That decides `th:interactive`'s default:
-
-- **Off (husk, farm):** `ThRenderPass::_ExecuteNow`, synchronous as before.
-- **On (viewer):** `_ExecuteInBackground`. The pass keys a frame on size,
-  view, projection, settings, render tags, the delegate's edit count and the
-  buffers' identity and allocation generation. A changed key gathers a
-  `_Job` (views plus owned copies of what they point to) and hands it to the
-  pass's thread (`ThRenderThread::Request`): a draft when the last full
-  frame took over 20 ms, then the full frame. A draft (`th_draft_frame`)
-  takes one sample and no blur (motion, camera keys, the bokeh kernel) but
-  keeps the occlusion, bounces and shadows, so tumbling shows the finished
-  look; once a look-keeping draft takes over 40 ms, drafts go flat (no
-  occlusion or shadows) until a full frame is published. A frame of one
-  sample and no blur gets no draft. The new request replaces the frames
-  still queued, but the frame being drawn is finished, not cancelled, unless
-  it is a full frame and the new request starts with a draft (or the size
-  changed). Cancelling whatever was drawing starved the viewer: each camera
-  move cancelled a draft that was nearly done, and nothing showed until the
-  camera stopped. `IsConverged` is false until the newest request's full
-  frame is published. These decisions (plan, cancel, next frame, publish,
-  converged, the 40 ms valve) are the core's `Schedule` (`src/schedule.rs`,
-  `th_schedule_*`); `ThRenderThread` keeps only the thread, the lock and the
-  images, and the TP #133 scene hook (`cpp/scene_hook.cpp`,
-  docs/viewport.md) uses the same valve (`th_schedule_look`). Tests:
-  `props_schedule.rs` simulates the thread and the pass around the C
-  functions (liveness, order, valve, size, convergence). A mesh or material `Sync` and every `Destroy*` call
-  `_Workers::Edited()` first, which bumps the edit count and stops all
-  background frames, so no frame reads a prim while Hydra changes it
-  (HdEmbree's rule). A camera or instancer `Sync` only bumps the count
-  (`_Workers::Changed()`): a frame copies the camera (`_MakeFrame`) and the
-  instance transforms (`_Gather`), so gathering the next frame while one
-  draws is safe, except across a shutter change, where gathering rewrites a
-  moving mesh's shutter points (`ThMesh::_Motion`) and the pass stops the
-  thread first. Frames serialise on the shared geometry cache through
-  `cacheMutex`. The thread draws into its own image and swaps it with the
-  newest finished one, and `Take` swaps that into the pass, so the buffers
-  are allocated once; `_Publish` copies whole rows into the delegate's own
-  AOV formats (Float32Vec4, Float32, Int32), flipping them.
-- **GPU in the viewer:** `th:gpu` (bool; unset, `TH_PLAYBLAST_GPU`, else on
-  for an interactive pass and off for husk) sets `ThFrame::gpu` on every
-  frame, and the core draws on the GPU where it was built with it and an
-  adapter works (CPU otherwise). husk and the farm stay on the CPU unless
-  asked, so their frames match a worker with no GPU.
-- **Cancellation** goes through `th_render_scene(..., cancel, ...)`: the Rust side
-  installs a thread-local `cancel::Token` for the call, the rasteriser
-  checks it between band batches and inside the pool, the post pass skips
-  occlusion, and a cancelled call returns `TH_CANCELLED` (3) without
-  writing the caller's buffers.
-- **Ids:** `th_render_scene` also writes, per pixel, the index of the caller's
-  mesh and the instance seen by sample 0 of the first layer (-1 for none),
-  remapped past the views the core skips; the shim maps them to Hydra's
-  primId and (for instanced meshes) instanceId. The shim asks for ids only
-  when a primId or instanceId buffer is bound (the viewer's picking), so a
-  husk or farm frame does not pay for them. The GPU path makes them too: a
-  second pass over the first layer's draws writes mesh and
-  instance into an `Rg32Sint` target with its own depth test, in the same
-  order as the scene pass, so it keeps the same surface. (A third target
-  on the scene pass would exceed the 32 bytes a sample wgpu allows.)
-- **Cusp and smooth normals** are kept in the delegate's `ThCache`
-  (`normals.rs`) for meshes with a key, while the key's version and the
-  point and triangle arrays stay the same: cusp normals (per corner) for a
-  polygonal mesh, smooth ones (per point) for a subdivision surface, either
-  only where the mesh has no normals of its own. The misses are worked out a
-  mesh at a time across the pool's threads, and meshes a call does not draw
-  are let go. A draft of a still scene then no longer pays for them.
-- **The CPU path's memory** is kept in `ThCache` too (`raster::Scratch`):
-  the render buffers of the last two frame shapes (draft and full) and an
-  `Arena` of the instances' transformed vertices, grown but never freed or
-  cleared. A reused buffer clears only depth and ids (depth says what was
-  drawn, and the occlusion blur tests drawn samples by their distance, not
-  by a normal left from an earlier frame). Per-frame allocations, their
-  page faults and their frees had been a quarter of a draft.
-- **Culling:** an instance whose bounding box lies wholly beyond one plane
-  of an unblurred pass's view is neither transformed nor binned. That is
-  only a shortcut: the far plane is kept per sample on both paths (the
-  CPU's depth test takes only `0 <= z < 1` against a buffer cleared to 1,
-  the GPU's hardware clips at w and tests Less against 1), so of a
-  triangle crossing it, the part beyond shows the backdrop and is never
-  picked (`props.rs` `what_is_past_the_far_plane_is_not_drawn`, `gpu.rs`
-  `the_far_plane_cuts_as_on_the_cpu`). The rasteriser fetches a triangle's corner attributes only once one of its
-  samples passes the depth test, and clips on the stack.
-- **The GPU path** reads colour, depth and ids back in one submission and
-  one wait, each copied once out of the mapped buffer.
-- **The GPU mesh cache** knows a mesh by its key's version and topology and
-  by its arrays' addresses (`gpu.rs` `Signature`, whose doc comment is the
-  caller's contract: what a caller must change for the cache to rebuild a
-  mesh or only rewrite its points). `mesh_upload.rs`
-  `edit_sequences_draw_as_from_scratch` checks, over random sequences of
-  edits (points, topology, colours, uvs, normals, motion, freed arrays
-  reused), that every cached frame equals a fresh render to the bit.
-
-`TH_PLAYBLAST_TIMING=1` logs each viewer frame (`viewport draft|frame WxH,
-N samples + AO, M meshes: X ms (core Y)`), each Execute that started or
-published a frame (`execute WxH started published draft: X ms on the
-viewer's thread (refine, stop, gather, take, publish), shown N ms after the
-request; M ms since the last execute`) and the core's normals (`N meshes
-worked out, M kept`).
-
-`cargo run --release --example viewport_bench [--features gpu] -- --size
-1065x599 --scene medium --only draft [--gpu] [--no-ids]` in `src/delegate`
-times the core through the C ABI as the viewer calls it (kept cache, ids,
-transparent background) on a generated set orbited by the camera (`small`,
-`medium` with 4.5M triangles, 6.6M drawn, `large`). On an RTX workstation
-at the viewer's 1065x599, medium: a draft takes 40 ms on the CPU (150 ms
-before this pass) and 14.5 ms on the GPU (40 ms), a full frame 173 ms on
-the CPU (480 ms).
-
-To drive the viewer itself: orbit a Camera LOP the viewport looks through
-(`vp.setCamera(path)`) from a `hou.ui.addEventLoopCallback`. A default
-camera moved through HOM never reaches Hydra.
-
-The viewer's render stats (Display Options) come from
-`ThRenderDelegate::GetRenderStats`: `rendererName` (TumbleView), and as
-`rendererStage` one line about the last frame put in the buffers (full or
-draft, samples, meshes, triangles, and for subdivision surfaces the refine
-level asked and drawn), with each value under its own key too.
-
-The Display Options' Render tab lists the delegate's
-`GetRenderSettingDescriptors`: Shading (`th:shading`, a word: lit, clay,
-albedo or occlusion), Headlight Only (`th:lighting`), Ambient Occlusion
-(`th:ao`), Shadows (`th:shadows`), See-Through Surfaces
-(`th:transparency`), Cull Back Faces (`th:cull`), Samples per Pixel
-(`th:samples`), Motion Blur, Depth of Field (`th:dof`, a word: off,
-kernel or accumulate), Bokeh Cat Eye (`th:bokehCatEye`, a float), Blur
-Samples, Transparent
-Background (`th:alpha`) and Draw on the GPU (`th:gpu`). Lighting,
-transparency and culling are toggles there and words everywhere else
-(`headlight`, `off`, `back`); `_ReadSettings` takes either, and a
-`th:dof` toggle or the older bool `th:depthOfField` as off or the kernel.
-`.ci/smoke_delegate.py` checks the tab's names and kinds, and that the
-kernel blurs a defocused stage alike on the CPU and the GPU. Each default is
-what the session draws with the setting unset: the `TH_PLAYBLAST_*`
-variable when set, else the built-in default, so Revert to Renderer
-Defaults never undoes a machine's own choice (`TH_PLAYBLAST_GPU=0` where a
-card misdraws). The delegate does not fill them in itself (no
-`_PopulateDefaultSettings`), so unset, husk and the farm keep reading the
-variables. `th:interactive` (the viewer's) and `th:fps` (the scene's) are
-not listed. `TH_PLAYBLAST_SETTINGS=1` prints the list after what the host
-set (`render tab <key> = <default> (<type>) "<label>"`).
-`.ci/smoke_delegate.py` `_check_render_settings` reads it through husk:
-the twelve settings, their defaults authored on a RenderSettings prim are
-the unset picture to the pixel, and each `TH_PLAYBLAST_*` word moves its
-own default alone and, authored, draws what the word does. Not yet looked
-at in the Houdini GUI.
-
-### hdThPlayblast: subdivision surfaces
-
-A mesh whose scheme is `catmullClark` or `loop` (USD's fallback is
-`catmullClark`) is drawn refined; `none` and `bilinear` (what implicit
-cubes become) are polygonal and drawn as authored. `delegate.cpp`
-(Subdivision) refines uniformly with OpenSubdiv 3.7 through USD's
-`PxOsdRefinerFactory`, which reads the scheme, creases, corners, holes and
-boundary rules from the topology as Storm does, and draws the last level's
-faces. Display colour and uvs are carried down at their own rate (uniform,
-vertex, varying; each face-varying primvar is a channel of its own, its
-indices the channel's topology). Authored normals are the cage's, so a
-refined mesh drops them and the core smooths its own. The Windows build
-links OpenSubdiv's static `libosdCPU_md.lib` from Houdini's dsolib; Linux
-and macOS take its symbols from the shared library Houdini has loaded.
-
-How far it is refined:
-
-- **Asked:** `HdDisplayStyle::refineLevel`. The viewer's Level of Detail
-  sets it (Level of Detail 1 asks for 0, the cage), and husk's
-  `--complexity` (measured on 22.0.368: `low` 0, `medium` 2, `high` 4,
-  `veryhigh`, the default, 8). `_kMostRefinedFaces` (16 M faces a mesh)
-  lowers it for a dense cage.
-- **Drawn, in Houdini's viewer** (`houdini:viewport`): the level asked, as
-  Storm draws it.
-- **Drawn, in husk:** no further than the frame shows,
-  `ThMesh::ScreenLevel`: the levels that bring the cage's mean edge length
-  down to `_kRefinedEdgePixels` (2) at the view depth of its bounds'
-  nearest corner (the near plane where it crosses it), through the pass's
-  projection and buffer size; 0 when every corner of its bounds is beyond
-  one side of the frame (with a 25 % margin for blur) or in front of the
-  near plane; for an instanced mesh, its nearest instance in view. Never
-  past the level asked. Level 8 refined a 10-face grid into 1.2 M triangles
-  and a 50 k-face character to the face cap; screen-sized, the smoke's cube
-  draws at level 6, lit, 3 of 19,200 pixels more than 8/255 apart from it
-  at level 8.
-
-The level depends on the camera, and a still mesh is not synced again when
-only the camera moves, so the pass picks it as it draws:
-`ThRenderPass::_SizeRefinement` runs before gathering on both paths,
-works out each drawn subdivision surface's level, and rebuilds the ones
-whose level changed (`ThMesh::Resize`) through
-`HdRenderIndex::GetSceneDelegateForRprim`, several at once
-(`WorkParallelForN`, as Hydra syncs them), after `_Workers::Edited()`.
-`Sync` itself rebuilds a mesh at the level last picked for it (the cage
-until a pass has picked one), and a new refine level asked only records
-it. A points-only update refines the new points at the mesh's level and
-measures its cage again. `TH_PLAYBLAST_TIMING=1` ends each husk frame's
-line with `refine level N, drawn at M` (the highest drawn).
-
-`.ci/smoke_delegate.py` checks it through husk: the Catmull-Clark cube
-refined at the default complexity and drawn as its cage at `low`; random
-grids that refining must not change (flat Catmull-Clark lattices, uniform
-and face-varying colours, holes; polygonal schemes never refined); random
-cubes whose drawn level follows the frame (lit, the picture the full
-level draws but for a few edge pixels; four times the focal length,
-two levels more; four times as deep, two less; scene units scaled with the
-camera, the same; out of view, none; an instancer, its nearest copy in
-view; square to the camera, edges of at most two pixels); and, with a
-RenderSettings prim setting `houdini:viewport`, the level asked on either
-path. Mutation-checked: each of the sizing's parts, broken, fails one.
-
-### hdThPlayblast: curves and points
-
-`BasisCurves` and `Points` are drawn as the GL viewport draws them, so a
-SOP or APEX playblast through TumbleView shows ropes, whiskers, rig curves
-and particles. `delegate.cpp` (`ThStrokes`, as `ThCurves` and `ThPoints`)
-hands them to the core as authored, in a `ThCurvesView` each: vertices
-(curve indices applied), curve vertex counts, type, basis (`bezier`,
-`bspline`, `catmullRom`; `centripetalCatmullRom` as `catmullRom`) and wrap
-(`nonperiodic`, `periodic`, `pinned`), `widths` and `displayColor` with
-their interpolation (constant, uniform, varying, vertex), the material's
-colour in place of display colour as for a mesh, instances, and motion
-(points at the shutter's opening and closing from sampled points or
-velocities, transforms at keys across it). `th_render_scene` takes them
-after the meshes; in its ids curves view `j` is `mesh_count + j`, so
-picking and the viewer's highlight name the curves prim and instance.
-
-The core (`src/curves.rs`) makes their geometry for each frame, because it
-faces the camera and its thinnest size is in pixels: a curve is a ribbon
-of its authored width, never under `MIN_CURVE_PIXELS` (1) across at its
-depth; a point a disc of its width, never under `MIN_POINT_PIXELS` (2)
-across; so a curve or point with no width is a line or a dot. A ribbon
-runs on past each open end by half its width, and by at least
-`CAP_PIXELS` / 2 (0.75 px) across the view: a line a pixel wide and about a
-pixel long (a fine hair, a short rig curve) could otherwise sit between
-pixel centres and draw nothing. A line pointing at the camera, a dot on
-screen however long, makes up its cap across the view. It is mitred at
-bends and broken at bends sharper than `BREAK_DEGREES` (90) as seen (a
-line turning gently in depth can fold right back on screen), each side
-capped past the bend; every point makes four vertices either way, so a
-shutter's opening and closing line up even when a bend sharpens between
-them. The pixel floor is taken where each vertex ends up, so a cap running
-deeper into the picture does not thin out. Normals face
-the camera, bent across a ribbon and out to a disc's rim like a tube's or
-a sphere's, so lit and clay shading round them off and albedo is the flat
-display colour. Cubic curves are evaluated to polylines (USD's basis
-matrices; a pinned bspline or catmullRom gets USD's phantom end vertices,
-`2 P0 - P1`), each span cut into one segment per `SEGMENT_PIXELS` (4) of
-its control polygon on screen, at most `MOST_STEPS` (64); vertex widths
-and colours follow the basis, varying ones run linearly per segment. The
-geometry is world space, one mesh per instance, with no key: every frame
-uploads it afresh on the GPU path rather than keeping view-dependent
-geometry on the card. With motion blur an instance's geometry at the
-shutter's closing (its closing points through its last transform key) is
-cut as its opening was (`curves::Plan`), so the two line up vertex for
-vertex and blur like a mesh's points. Everything after that (both
-rasterisers, ids, cancel, alpha, both depth styles, blur and depth-of-field
-layers) is the mesh path. Not drawn: authored curve `normals` (oriented
-ribbons are drawn camera-facing), and hair a Houdini procedural would make
-(husk does not run procedurals for the delegate).
-
-`props_curves.rs` holds it: the bases' end and pass-through points, span
-counts, unbroken, closed and pinned curves; a width-less curve an unbroken
-line no more than about a pixel wide at any depth and direction (bent,
-sub-pixel or of no length included), authored
-widths drawn to size, discs covering their centres and nothing outside
-their radius, display colours under albedo, ids naming the curves view and
-instance through the ABI, a moving point smearing along its path, and a
-closing cut as its opening. `gpu.rs`'s `curves_and_points_match_the_cpu`
-and `random_curves_and_points_match_the_cpu` hold the GPU path to the
-CPU's picture and ids. These properties are worth shaking with
-`PROPTEST_CASES=2000` after a change to `curves.rs`: the sub-pixel cases
-(a line about a pixel long between pixel centres, a hairpin seen in
-depth, a line pointing at the camera) turned up only there. `.ci/smoke_delegate.py`
-draws a wire, a rope and two point sets through husk, on the CPU, the GPU
-and the viewer's background path. Mutation-checked: the pixel floor and a
-basis matrix, broken, each fail a property.
+### hdThPlayblast (TumbleView)
+
+The playblast render delegate, hdThPlayblast (Hydra plugin
+`HdThPlayblastRendererPlugin`), its sources (`src/delegate`), shaders, the
+Solaris renderer menu entry (`UsdRenderers.json`), the Windows viewport
+hook and the generic husk helpers (the `tumbleview` Python module) moved
+out of TumblePipe after v1.144.0 into their own hpm package,
+`tumblehead/tumbleview` (repo `tumblehead/tumbleview`, history kept).
+TumblePipe depends on it and keeps its own side: the farm playblast worker
+(`farm/workers/playblast.py`) and its look (`farm/specs/playblast.py`,
+whose bounce range and default are TumbleView's), and the in-session
+playblast (`pipe/houdini/tumbleview.py`: the render settings wrapper, the
+th::playblast parms read into a `tumbleview.Look`, husk under a progress
+bar). The plugin name did not change, so saved scenes and farm jobs keep
+working.
+
+The delegate's design notes (motion blur transforms, the transparent
+background, scene lights, material highlights, colour spaces, shadows,
+radiance cascade occlusion, see-through surfaces, GeomSubsets, backface
+culling, the Solaris viewer path, subdivision surfaces, curves and points)
+were in this section up to v1.144.0 (`git show v1.144.0:docs/development.md`)
+and belong in TumbleView's `docs/development.md`.
 
 ## The package manifest
 
@@ -4343,6 +3076,13 @@ start — which the resolver's `-rpath '$ORIGIN'` / `@loader_path`
 processes (husk, hython, farm tasks), which read them at their own start.
 `$HPM_PACKAGE_ROOT` is rewritten by hpm at pack time; `$HOUDINI_MAJOR_RELEASE`
 and `$HOUDINI_MINOR_RELEASE` pass through and are expanded by Houdini.
+TumbleView, a dependency, prepends its hdThPlayblast resources to the same
+`PXR_PLUGINPATH_NAME` from its own package file: hpm writes each prepend as
+a JSON list, which Houdini merges across package files (each file's value
+goes to the front, files read in name order), so TumblePipe's value is the
+resolver's alone, with no OS path separator join. `HOUDINI_DSO_PATH` works
+the same way: TumblePipe prepends its `dso/<major>.<minor>/` (the VRAM
+Inspector's hook), TumbleView its own (the viewport hook).
 
 **The asset-browser catalog** is declared to TumbleTrove from
 `python3.13libs/pythonrc.py` rather than found through

@@ -39,7 +39,6 @@ the other installed packages' documentation. The same pages are online at
   - [Compositing nodes](nodes/comp.md) — import_render, light_mix, export_comp and the COP toolkit
   - [Modelling and utility nodes](nodes/tools.md) — mesh tools, recipes, the VOP menu
 - [Project HDAs](project-hdas.md) — turn a subnet into a digital asset stored in the project: right-click ▸ TumblePipe ▸ Create Project HDA...
-- [TumbleView in the viewport](viewport.md) — TumbleView as the OBJ/SOP (and LOP) viewport's beauty pass, drawn into Houdini's own Vulkan memory (Windows)
 - [VRAM Inspector](vram-inspector.md) — what is using the GPU's memory, by node, prim, primvar and texture
 - [Radial menus and shortcuts](radial-menus.md) — Alt+T, Alt+R, Alt+F, the network context menus and the Shift+Space department menus
 - [Troubleshooting](troubleshooting.md) — symptoms, causes, fixes, and where the logs are

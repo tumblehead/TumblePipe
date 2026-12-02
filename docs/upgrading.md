@@ -5,6 +5,30 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.145.0
+
+### TumbleView now comes as its own package
+
+TumbleView, the renderer behind the `viewport` playblasts, the
+th::playblast nodes, the live playblast and the Solaris viewer's
+**TumbleView** entry, has moved out of TumblePipe into its own hpm package,
+`tumblehead/tumbleview`. TumblePipe depends on it, so it is installed
+automatically with TumblePipe, on workstations and for farm jobs alike.
+There is nothing to do.
+
+- Scenes, settings and farm jobs keep working: the Hydra plugin keeps its
+  name, `HdThPlayblastRendererPlugin`, and every th::playblast parm and
+  playblast look setting is unchanged.
+- The Windows viewport hook (`TH_TUMBLEVIEW_VIEWPORT`) is TumbleView's
+  too, and works as before.
+- Scripts that imported `tumblepipe.apps.viewport_renderer` (gone) import
+  the same names from `tumbleview` (`VIEWPORT_DELEGATE`, `viewport_args`,
+  `viewport_env`), whose `viewport_env` takes the TumbleView package's
+  root, or `None` for the installed one, where it took TumblePipe's.
+  `tumblepipe.pipe.houdini.tumbleview` keeps its names.
+- TumbleView's documentation, and its own release notes from here on, are
+  in the TumbleView package (`docs/`, `CHANGELOG.md`).
+
 ## v1.144.0
 
 ### TumbleView: spinning objects blur along their arc (TP #136)
@@ -258,7 +282,8 @@ a shading normal by the geometric one, on the CPU and the GPU.
 On Windows, TumbleView can now replace the beauty pass of Houdini's own
 viewport: set `TH_TUMBLEVIEW_VIEWPORT=1` before Houdini starts (`lop` or
 `all` adds the LOP viewer, which draws the display LOP's meshes). It is off
-by default; nothing changes until it is set. See [TumbleView in the viewport](viewport.md).
+by default; nothing changes until it is set. See TumbleView in the viewport
+(now `docs/viewport.md` in the TumbleView package).
 
 - It renders into Houdini's own Vulkan memory on the same card, with no
   copy through the CPU: the Cornell box tumbles at 118-174 fps and 4,900

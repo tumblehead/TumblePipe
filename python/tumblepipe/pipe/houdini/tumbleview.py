@@ -5,57 +5,26 @@ nodes, and the live playblast. Each writes its stage to a ``cache.usd`` first;
 this writes a wrapper over it that renders only a colour buffer through one
 camera (``render_settings.generate_playblast_wrapper``; the shot's own Karma
 render settings make husk refuse our delegate) and runs husk on it.
+
+The renderer and its generic husk helpers are the TumbleView package's
+(``tumbleview``, a dependency since TumbleView was split out of TumblePipe);
+this module adds TumblePipe's side: the wrapper, the node parms, the
+progress bar. ``Look``, ``TumbleViewError``, ``frame_args`` and
+``frame_path`` are TumbleView's, re-exported for this module's callers.
 """
 
-import itertools
-import os
 import re
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 
 import hou
+import tumbleview
+from tumbleview import Look, TumbleViewError, frame_args, frame_path  # noqa: F401
 
-from tumblepipe.api import api, path_str
-from tumblepipe.apps.viewport_renderer import (
-    VIEWPORT_DELEGATE,
-    viewport_args,
-    viewport_env,
-)
 from tumblepipe.pipe.usd.render_settings import (
     PLAYBLAST_SETTINGS_PRIM_PATH,
     generate_playblast_wrapper,
 )
-
-
-class TumbleViewError(Exception):
-    """husk failed or left frames unrendered; the message says which and why."""
-
-
-@dataclass(frozen=True)
-class Look:
-    """How the frames look: ``shading`` (specs.playblast.PLAYBLAST_SHADINGS),
-    ``lighting`` (PLAYBLAST_LIGHTINGS), ``cull`` (PLAYBLAST_CULLS),
-    ``transparency`` (PLAYBLAST_TRANSPARENCIES), ambient occlusion
-    (``ao``: radiance cascades on the GPU, screen space on the CPU) and
-    the cascades' light bounces (``bounces``, GPU only), the
-    scene lights' shadows (``shadows``), motion blur, depth of field and
-    how it is drawn (``dof_method``, PLAYBLAST_DOF_METHODS: the bokeh
-    kernel or accumulation), blur samples, a transparent background, and
-    the GPU (None: the delegate's own default, the CPU under husk)."""
-    shading: str = 'lit'
-    lighting: str = 'scene'
-    cull: str = 'off'
-    transparency: str = 'on'
-    ao: bool = True
-    bounces: int = 1
-    shadows: bool = True
-    motion_blur: bool = False
-    depth_of_field: bool = False
-    dof_method: str = 'kernel'
-    blur_samples: int = 16
-    alpha: bool = False
-    gpu: bool | None = None
 
 
 def write_wrapper(cache_path: Path, camera_path: str, fps: float,
@@ -77,60 +46,26 @@ def write_wrapper(cache_path: Path, camera_path: str, fps: float,
 
 
 def husk_path() -> Path:
-    return Path(hou.text.expandString('$HFS')) / 'bin' / (
-        'husk.exe' if os.name == 'nt' else 'husk'
-    )
+    """husk in this session's Houdini."""
+    return tumbleview.husk_path(hou.text.expandString('$HFS'))
 
 
 def husk_command(wrapper_path: Path, image_path: Path, res: tuple[int, int],
                  frames: list[int]) -> list[str]:
     """husk rendering ``frames`` of ``wrapper_path`` at ``res`` to
-    ``image_path`` (a ``$F4`` pattern). Evenly spaced frames go as one range;
-    any other list (the live playblast's current-frame-first order) as
-    ``--frame-list``."""
-    width, height = res
-    command = [
-        path_str(husk_path()), *viewport_args(),
-        '--settings', PLAYBLAST_SETTINGS_PRIM_PATH,
-        '--resolver-context', path_str(wrapper_path),
-        '--verbose', 'a1',
-        '--make-output-path',
-        '--no-mplay',
-        '--res', str(width), str(height),
-    ]
-    command += frame_args(frames)
-    command += ['--output', path_str(image_path), path_str(wrapper_path)]
-    return command
-
-
-def frame_args(frames: list[int]) -> list[str]:
-    """husk's frame arguments for ``frames`` (non-empty), in that order."""
-    if not frames:
-        raise ValueError('no frames to render')
-    steps = {b - a for a, b in itertools.pairwise(frames)}
-    if len(frames) == 1 or (len(steps) == 1 and next(iter(steps)) > 0):
-        step = next(iter(steps)) if steps else 1
-        return ['--frame', str(frames[0]), '--frame-count', str(len(frames)),
-                '--frame-inc', str(step)]
-    # husk's --frame-list takes the frames as separate arguments, up to the
-    # next option (one space-joined argument is refused as invalid).
-    return ['--frame-list', *(str(f) for f in frames)]
+    ``image_path`` (a ``$F4`` pattern), through the wrapper's playblast
+    render settings. Evenly spaced frames go as one range; any other list
+    (the live playblast's current-frame-first order) as ``--frame-list``."""
+    return tumbleview.husk_command(
+        wrapper_path, image_path, res, frames,
+        settings=PLAYBLAST_SETTINGS_PRIM_PATH, husk=husk_path(),
+    )
 
 
 def husk_env(fps: float, look: Look) -> dict:
-    """This process's environment with the delegate registered and ``look``
-    set."""
-    env = viewport_env(
-        dict(os.environ), Path(api.PIPELINE_PATH), hou.applicationVersion()[0],
-        look.shading, (look.motion_blur, look.depth_of_field, look.blur_samples),
-        fps, alpha=look.alpha, lighting=look.lighting, cull=look.cull,
-        transparency=look.transparency, ao=look.ao, shadows=look.shadows,
-        bounces=look.bounces,
-        dof_method=look.dof_method,
-    )
-    if look.gpu is not None:
-        env['TH_PLAYBLAST_GPU'] = '1' if look.gpu else '0'
-    return env
+    """This process's environment with the delegate (the installed
+    TumbleView's) registered and ``look`` set."""
+    return tumbleview.husk_env(look, fps, hou.applicationVersion()[0])
 
 
 #: A th::playblast node's TumbleView parms and the ``Look`` keywords they
@@ -174,10 +109,6 @@ def node_look_settings(node) -> dict:
     return out
 
 
-def frame_path(image_path: Path, frame: int) -> Path:
-    return Path(str(image_path).replace('$F4', f'{frame:04d}'))
-
-
 def render(cache_path: Path, image_path: Path, camera_path: str,
            frames: list[int], fps: float, res: tuple[int, int],
            look: Look | None = None, overrides=(),
@@ -201,16 +132,10 @@ def render(cache_path: Path, image_path: Path, camera_path: str,
 
 
 def failure_message(returncode: int, log: str, frames: int, missing: int) -> str:
-    hint = ''
-    if f'Unable to load render plugin: {VIEWPORT_DELEGATE}' in log:
-        hint = (
-            '\n\nThis TumblePipe install has no TumbleView renderer for this '
-            'Houdini version.'
-        )
-    tail = '\n'.join(log.splitlines()[-15:])
-    return (
-        f'husk exited {returncode} having rendered {frames - missing}/{frames} '
-        f'frames.{hint}\n\n{tail}'
+    """Why husk failed (``tumbleview.failure_message``), naming this
+    TumblePipe install when it found no renderer."""
+    return tumbleview.failure_message(
+        returncode, log, frames, missing, 'This TumblePipe install'
     )
 
 

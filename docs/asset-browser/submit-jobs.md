@@ -554,7 +554,8 @@ shot's whole range.
 
 **Renderer** picks what draws the frames: `viewport` is the viewport's look
 (display colours and textures, shaded as **Shading** says) from
-TumblePipe's own render delegate, on the CPU (husk still takes a Karma
+TumbleView's render delegate (the TumbleView package, installed with
+TumblePipe), on the CPU (husk still takes a Karma
 Renderer licence, never an artist's Houdini seat); `karma` is
 Karma XPU, lit and sampled by the fields below, which `viewport` ignores.
 See [Compositing → Playblast](../compositing.md#playblast).

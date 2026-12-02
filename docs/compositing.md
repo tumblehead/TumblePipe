@@ -622,344 +622,56 @@ each keeping the name it was written with:
   stack the same way a render's does — up to and including the one picked,
   see [Composition → The department cut](composition.md#the-department-cut).
 
-TumbleView (the renderer setting `viewport`) is TumblePipe's own Hydra
-render delegate, `hdThPlayblast`, shipped with the package. It draws what the viewport draws
-— proxy geometry where an asset has one, USD shapes (cubes, spheres,
-cylinders, cones, capsules) as meshes, the stage's display colours and
-textures (including the colours Karma materials take from them) — on the
-worker's CPU. A mesh exported without normals gets them computed as Houdini
-does: smooth, with hard edges kept only where faces meet at more than 60
-degrees (a box stays a box). It needs no GPU; husk takes a Karma Renderer
-licence for it as for Karma (a worker that has none fails "No licenses could
-be found"), and HideAndReek/010's 6.8 million triangles draw in about 0.34 s a frame
-at 1280 × 720 with eight samples a pixel, the post pass below included. It
-ignores Light, Samples and Materials.
-Colours follow the project's OCIO config as Karma's do: they are drawn in
-its scene_linear space (ACEScg in a TumblePipe project), a texture is read
-from the colour space the config's file rules give its file (or its own
-colour space, or `raw`), and a light's colour temperature tints it in that
-space too. Earlier releases read an sRGB texture as plain Rec.709, so under
-a project's config playblasts and the viewer came out redder and more
-saturated than a Karma render.
-It draws meshes, basis curves (camera-facing ribbons of their width, at
-least a pixel across, so curves with no width show as lines) and points
-(dots at least two pixels across); volumes are left out, and husk does
-not run the stage's Houdini procedurals (hair grooms) for it: running them
-before every frame cost HideAndReek/010 about 3 s a frame, so a groom's
-hair is left out too.
-See-through surfaces show as in the viewport: a mesh whose material has an
-opacity under 1 (UsdPreviewSurface `opacity`, and its `opacityThreshold`
-cut-out; MaterialX/Karma standard surface `opacity`, or `transmission`
-taken as see-through, opacity 1 − transmission; OpenPBR `geometry_opacity`
-and `transmission_weight`), or with no such material a `displayOpacity`
-primvar under 1, is blended over what is behind it, so a character's
-corneas and a window's glass are clear. One opacity per mesh: a varying
-`displayOpacity` is drawn at its mean, and an opacity wired to a texture
-is not read (the surface stays opaque). Details in [Development →
-hdThPlayblast: see-through surfaces](development.md#hdthplayblast-see-through-surfaces).
-Lit, a surface shines as its material says, as in Karma: a
-UsdPreviewSurface, MaterialX standard surface or OpenPBR material's
-specular, roughness and metalness (or their defaults, a soft 4% reflection
-for a plain UsdPreviewSurface) make its highlight and its reflection of
-the sky, so a matte material has none and a rough one a broad, faint one,
-and what a surface reflects its diffuse colour loses, more at grazing
-angles: no material gives back more light than reaches it. A metal has no
-diffuse colour and reflects its base colour, gold in gold. Reflections are
-the sky's light blurred, never a sharp image of it. An orthographic view
-shades every point as seen along the camera's axis, as Karma does. A surface with only a
-display colour, another kind of material, and clay shading keep
-TumbleView's fixed look: the full colour and a highlight brighter than
-most materials'. Details in [Development →
-hdThPlayblast: material highlights](development.md#hdthplayblast-material-highlights).
-Materials bound to some of a mesh's faces (GeomSubsets: a character's eyes,
-teeth and skin in one mesh) show as in the viewport, each face its own
-material's colour, texture, opacity and highlight, the rest the mesh's material, with
-no seam in the shading where they meet; see [Development → hdThPlayblast:
-materials on faces](development.md#hdthplayblast-materials-on-faces-geomsubsets).
+TumbleView (the renderer setting `viewport`) is the Hydra render delegate
+`hdThPlayblast` of the TumbleView package, which TumblePipe depends on and
+which installs with it (up to v1.144.0 it shipped inside TumblePipe). It
+draws what the viewport draws (proxy geometry where an asset has one, the
+stage's display colours and textures, its materials' colours and
+highlights, the scene's lights and their shadows, ambient occlusion) on the
+worker's CPU, in a fraction of a second a frame: HideAndReek/010's 6.8
+million triangles in about 0.34 s at 1280 × 720. It needs no GPU; husk
+takes a Karma Renderer licence for it as for Karma (a worker that has none
+fails "No licenses could be found"). It ignores Light, Samples and
+Materials, and leaves out volumes and the stage's Houdini procedurals
+(hair grooms).
 
-A subdivision surface (a mesh whose subdivision scheme is Catmull-Clark or
-Loop, which is also what USD makes of a mesh that names no scheme) is drawn
-smooth, as Houdini's viewport draws it at a high Level of Detail. A mesh
-written as polygons (scheme `none`, what Houdini writes unless told
-otherwise) is drawn as it is. The farm refines a subdivision surface only
-until its edges are about two pixels long where it comes closest to the
-camera, and not at all while it is out of view: husk's default complexity
-asks for refine level 8 (65,536 faces of each one), far more than a frame
-can show. The complexity stays the most it is refined to: husk's
-`--complexity low` draws the cage.
+The farm worker hands TumbleView the dialog's look through husk's
+environment: the playblast's **Shading** (`lit`, `clay`, `albedo`,
+`occlusion`), **Lighting**, **Culling**, **Transparency**, **Occlusion**,
+**Light bounces**, **Shadows** and **Blur** settings become the
+`TH_PLAYBLAST_*` words TumbleView reads, as do the th::playblast nodes'
+parms of the same names, and the samples a pixel stay at its default,
+eight. A worker can draw on its GPU instead: set `TH_PLAYBLAST_GPU=1` in
+that worker's own environment (a job never sets it).
 
-It draws the way a game engine does: the geometry goes into a render
-buffer (colour, normal and depth per sample), and a post pass makes the
-picture from it, each pixel the average of its samples. A pixel has eight,
-placed so that no two share a row or a column (the positions graphics
-cards use for 8× multisampling): an edge close to upright or level, a shelf
-leg or a door frame, passes each sample at a different place, so as it
-crosses a pixel the pixel takes nine steps from background to edge where a
-2 × 2 grid gives three, and the edge no longer stair-steps or crawls. That
-pass adds screen-space ambient occlusion in three
-tiers: small (creases and contacts, 4 cm), medium (folds and limbs, 25 cm)
-and large (whole objects against walls and floors, 1.2 m), radii in scene
-units, assuming metres. The occlusion is worked out for every sample, not
-once per pixel, so it is anti-aliased with the rest of the picture: a chair
-leg's contact shadow does not spill onto the wall behind it, and creases
-and frame edges do not crawl as the camera moves. A tier fades in as it
-grows past a pixel on screen. On the GPU the occlusion comes instead
-from radiance cascades (always, since v1.140.0): probes a
-few pixels apart look out over their hemisphere up to 6 m, so a corner, a
-floor under furniture and the gap between stacked boxes darken broadly, as
-in a Karma render, where the screen-space tiers darken creases and edges.
-In lit and clay shading they also bounce light: what they see, lit by the
-scene's lights, lights the surface in turn, so a red wall tints the floor
-beside it and the shadow side of a ball picks up the floor's light, about
-as Karma's first diffuse bounce does (where the light's path is on
-screen). Their occlusion darkens the sky's light (the ambient and dome
-lights) and lamps that cast no shadow; a lamp whose shadows are drawn is
-darkened by its shadows only, as in Karma. Every sample of a pixel takes
-the occlusion of the surface it lies on, so outlines stay as smooth as
-with the screen-space occlusion. It costs about as much as the
-screen-space occlusion. The CPU, which the farm and
-husk use unless told otherwise (`TH_PLAYBLAST_GPU=1`, below), draws the
-screen-space occlusion. Details in [Development → hdThPlayblast: radiance cascade
-occlusion](development.md#hdthplayblast-radiance-cascade-occlusion).
-Then it shades as the dialog's **Shading** says:
-
-| Shading | Look |
-|---|---|
-| `lit` (default) | the scene's colours under the scene's own lights, or, in a scene without lights, a key, fill and rim light and a sky/ground ambient, all fixed to the camera so no shot comes out dark |
-| `clay` | the same lights on plain grey |
-| `albedo` | the scene's colours, unlit |
-| `occlusion` | white, darkened only by the ambient occlusion |
-
-Every option has the occlusion while `th:ao` is on (the default; the
-`occlusion` shading always does). The scene's lights light it as Houdini's
-GL viewport does with scene lighting: distant, sphere, rect, disk and
-cylinder lights by their intensity, exposure, colour, colour temperature,
-normalize, diffuse (the light's diffuse share only) and specular (its
-highlight only) (sphere, rect and disk lights by their whole size, as
-Karma lights a surface from them, even one that sees only part of the
-light above its horizon, and rect and disk lights only on the side they
-face; a cylinder light along its length, from its side as in
-Karma, not past its ends; a spot's cone, cone softness, focus and focus
-tint as Karma lights them, and its IES profile, which drops the cone as
-in Karma), dome lights as an ambient, even or
-by their texture as Karma reads it (latlong in the dome's frame, whatever
-its format), and as bright as Karma renders them. The scene's lights
-cast shadows (`th:shadows`, below); a light whose `shadow:enable` is off,
-or a prim whose `karma:object:rendervisibility` leaves out `shadow`, casts
-none, and neither do the camera lights. A rect or disk light casts its
-soft shadow from 9 points spread over it (3 x 3) while the frame's 16
-shadow layers last, the brightest lights first, falling back to 4 points
-and then to its centre. A rect or disk light's `th:shadowPoints` (token:
-`auto`, the default, `4`, `9` or `16`; `uniform token th:shadowPoints =
-"16"` on the light prim) asks for a number: `4` caps it there (cheaper),
-and `16` (4 x 4, a hero light) is served before every other light. Its
-foot-of-a-box contact matches Karma more closely again, but the 16
-points take all 16 layers. So a hero light casts from 16 only when no
-other light casts a shadow; otherwise it takes 9 or 4, and every other
-light keeps its shadow. There is no light linking and
-there are no light filters. Houdini's own default
-headlight (the one husk adds to a scene without lights) does not count.
-Outside the farm (husk by hand), the stage's RenderSettings can
-set `th:shading` (`lit`, `clay`, `albedo`, `occlusion`), `th:lighting`
-(`scene`, the default, or `headlight` for the fixed camera lights even in
-a scene with lights), `th:cull` (`off`, the default: only what Hydra's
-cull styles ask, which under husk is nothing; or `back`: every mesh's back
-faces left out, whatever Hydra asks or the mesh's `doubleSided`),
-`th:transparency` (`on`, the default: a see-through material or
-`displayOpacity` blends over what is behind it; or `off`: every mesh drawn
-opaque, whatever its opacity), `th:ao`
-(bool, on by default; the `occlusion` shading always draws it; on the GPU
-it is the radiance-cascade probe gather, with one bounce of light in lit
-and clay shading, on the CPU screen space: not a choice since v1.140.0,
-and an old `th:aoMethod` is not read),
-`th:bounces` (int, 1 by default: how many times that light bounces, as
-Karma's diffuse limit, 1 to 8; each bounce past the first costs the GPU
-one more probe gather, about 5 ms at 1080p; the CPU ignores it),
-`th:shadows` (bool, on by default:
-the scene lights' shadows, a big light's soft as Karma's: cast from
-points spread over it) and
-`th:samples` (samples a pixel: 1, 2, 4, 8 or 16, 1 for no anti-aliasing);
-unset, the delegate reads `TH_PLAYBLAST_SHADING`, `TH_PLAYBLAST_LIGHTING`,
-`TH_PLAYBLAST_CULL`, `TH_PLAYBLAST_TRANSPARENCY`, `TH_PLAYBLAST_AO`
-(`1`/`on` draws the occlusion, any other value turns it off),
-`TH_PLAYBLAST_BOUNCES`, `TH_PLAYBLAST_SHADOWS` (the same: `1`/`on` casts
-them) and `TH_PLAYBLAST_SAMPLES`; the farm worker passes the dialog's shading,
-lighting, culling, transparency, occlusion, light bounces and shadows
-that way (the playblast's **Shading**, **Lighting**, **Culling**,
-**Transparency**, **Occlusion**, **Light bounces** and **Shadows**, and
-the th::playblast nodes' **Shading**, **Lighting**, **Backface Culling**,
-**Transparency**, **Ambient Occlusion**, **Light Bounces** and **Shadows**)
-and leaves the samples at the default, eight. On HideAndReek/010 one sample a pixel takes about 0.14 s a frame,
-four 0.27 s, eight 0.34 s and sixteen 0.56 s.
-
-A worker can make the same picture on its GPU instead (Vulkan or DX12, no
-display needed): set `TH_PLAYBLAST_GPU=1` in that worker's environment (or
-the `th:gpu` render setting). Houdini's viewer (TumbleView) draws on the
-GPU by default; husk and the farm stay on the CPU unless asked.
-Windows builds only for now. An Intel GPU draws through DX12: the Intel
-Vulkan driver on the CI worker (UHD Graphics 630) left a trace of the
-frame before in each motion-blurred frame of a sequence. Every other GPU
-draws through Vulkan where it has it. The log's `hdThPlayblast: GPU` line
-names the card and the backend it got. The drawing and the post pass (occlusion,
-shading, the average of each pixel's samples) both run on the card, and
-only the finished image and its depth come back. The geometry stays on the
-card from frame to frame, so a frame sends only the meshes Hydra rebuilt:
-on HideAndReek/010, its 40 animated meshes, 81 MB of 864 MB. Measured side
-by side on an RTX 3070 (1280 × 720, eight samples), 010 renders in
-0.08–0.12 s a frame on the GPU against 0.28 s on the CPU, and husk's whole
-frame takes 0.15–0.7 s against 0.35–0.9 s. The first frame sends
-everything, about a quarter of a second more. The card keeps at most 3 GB
-of geometry; past that, the rest is sent every frame as before. The CPU
-path stays the reference: from the same render buffer the GPU's post pass
-makes the CPU's picture to within rounding, and the two rasterisers differ
-only on a few edge pixels (0.04% of 010's). It stays opt-in until it has run
-on the farm.
-A worker whose GPU fails falls back to the CPU and says so in the task
-log. `TH_PLAYBLAST_COMPARE=1` draws every mesh both ways and logs the ones
-that differ, a check for a new GPU or driver. `TH_PLAYBLAST_LIGHTS=1`
-lists the lights each frame is lit by, as the delegate read them (`off` for
-an invisible one and for Houdini's default headlight). `TH_PLAYBLAST_TIMING=1` logs
-where each frame's time goes: the drawing and post pass step by step (on
-the GPU: the meshes and megabytes sent and kept on the card, the drawing,
-the post pass and the read-back), then how long Hydra spent syncing meshes,
-how many it rebuilt, how many it updated by their points alone (a mesh
-whose points are all that changed keeps its triangles), the refine level
-asked of its subdivision surfaces and the highest drawn, and the time since
-the last frame. On HideAndReek/010
-that last figure is 0.4–0.9 s against the CPU render's 0.34 s; the rest is
-husk updating the stage.
+What each setting draws and how, the GPU path, and the variables that
+explain a frame (`TH_PLAYBLAST_TIMING`, `TH_PLAYBLAST_LIGHTS`,
+`TH_PLAYBLAST_COMPARE`) are TumbleView's: see its own documentation,
+`docs/index.md` in the TumbleView package.
 
 ### In Solaris's viewer
 
-The same renderer is in the Solaris scene viewer's renderer menu as
-**TumbleView**, above Houdini GL and Storm, so the farm
-playblast's look can be checked while working. It draws on a background
-thread: Houdini's viewer stays responsive while a frame renders. While the
-camera moves, each draft in progress is finished and shown, then the next
-starts from where the camera is now. When the last full frame took more
-than 20 ms, a quick draft (one sample a pixel, no occlusion, no blur) shows
-first and the full frame replaces it when it is done. It draws on a
-transparent background, so Houdini's background, grid and handles show
-around and behind the scene, and it hands the viewer each pixel's prim and
-instance, so clicking selects and the selection is outlined as with Storm.
-It also hands the viewer each pixel's distance from the camera, so the View
-tool's default **Set Pivot** tumble orbits the point under the mouse, as with
-Storm. Guides and proxies show by default, as the viewer's other GL
-renderers do.
-
-The settings above (`th:shading`, `th:lighting`, `th:cull`, `th:transparency`, `th:samples`, `th:ao`, `th:bounces`, `th:shadows`, the blurs) apply
-there too, read again for every frame. `th:interactive` (bool, or
-`TH_PLAYBLAST_INTERACTIVE`) turns the background drawing on or off; unset,
-it is on in Houdini's viewer and off elsewhere, so husk and the farm render
-every frame to the end as before. `th:alpha` defaults to on with it.
-The viewer's **Display Options → Render** tab lists TumbleView's settings
-(Shading, Headlight Only, Ambient Occlusion, Light Bounces (GPU), Shadows,
-See-Through Surfaces, Cull Back Faces, Samples per Pixel, Motion Blur,
-Depth of Field (off, kernel or accumulate), Bokeh Cat Eye, Blur Samples,
-Transparent Background, Draw on the GPU). Each starts at what the
-viewer draws without it, a `TH_PLAYBLAST_*` variable included when one is
-set, and **Revert to Renderer Defaults** goes back to that.
+TumbleView is also in the Solaris scene viewer's renderer menu, as
+**TumbleView**, so the farm playblast's look can be checked while working;
+the viewer's **Display Options → Render** tab lists its settings. On
+Windows it can draw Houdini's own OBJ/SOP and LOP viewports too
+(`TH_TUMBLEVIEW_VIEWPORT`). Both are described in TumbleView's
+documentation (`docs/index.md` and `docs/viewport.md` in the TumbleView
+package).
 
 ### Motion blur and depth of field
 
-TumbleView can blur: motion blur is off by default, depth of field on
-(as in Houdini's viewport; a camera with no f-stop or focus distance stays
+TumbleView can blur: motion blur is off by default, depth of field on (as
+in Houdini's viewport; a camera with no f-stop or focus distance stays
 sharp). The dialog's **Blur** row sets them (Motion blur, Depth of field,
-Blur samples, 16 by default). Off, the picture is the one above, to the byte. **Motion blur**
-spreads what moves over the render camera's shutter (its Shutter Open and
-Close, e.g. −0.25..0.25 frames): deforming meshes by their points (or their
-velocities when they have no points over time), moving transforms and
-instancers by their transforms, and the camera's own motion. **Depth of
-field** defocuses by the camera's lens, its F-Stop and Focus Distance, as a
-thin lens does: an F-Stop of 0 is a pinhole and stays sharp. Focusing at
-infinity does *not* turn it off: everything nearer than infinity is then out
-of focus, as through a real lens.
-
-Depth of field is drawn one of two ways. The **bokeh kernel**, the
-default since v1.144.0, blurs the finished frame once (on the GPU, the
-same kernel on the CPU). Each pixel spreads its colour, linear and before
-the display transform, over a disc or polygon as wide as its circle of
-confusion (`radius x |1 - focus / distance|`, at most 48 pixels), so a
-bright highlight comes out as a bright bokeh shape. Blurs wider than 8
-pixels are gathered at half resolution, wider than 16 at quarter (at four
-places in each quarter-resolution texel), and laid back in. Each texel's
-light is drawn where its bright pixels are, not at the texel's middle, so
-a large bokeh's edge falls off within about three pixels (a
-full-resolution gather's within one and a half) and a field of highlights
-fills its bokeh evenly. On an RTX 3070 at 1920 x 1080 the kernel takes
-about 7.5 ms a frame on a shot with a blurred foreground and about 8 ms
-where most of the frame is blurred to the 48-pixel cap.
-What is in front of the focus plane and blurred is laid over the rest: a
-blurred foreground spreads over a sharp subject, its edge half
-see-through. What is behind spreads no further than the pixel's own
-blur, so a sharp foreground takes none of the background's. A frame
-where nothing is blurred is copied unchanged; depth and ids stay sharp.
-Under a blurred foreground's see-through edge, what lies behind it within
-its blur shows through, as a lens sees around the foreground: a sharp
-subject there shows as much as the background beside it, with no step at
-the subject's outline. The frame holds only what the camera sees, so
-what the foreground hides entirely is not there to show; accumulation
-draws that too.
-The aperture's shape is Karma's: a camera with a Karma Physical Lens
-shader (`kma_physicallens`, bound by `karma:camera:use_lensshader` and
-`karma:camera:material:binding`) whose Bokeh Shape is `poly` draws a
-polygon of its Number of Sides at its Bokeh Rotation, squeezed by its
-Anisotropy; anything else (an image bokeh, `map`, too) is drawn round.
-**Bokeh Cat Eye** (`th:bokehCatEye`, 0 to 1, default 0, or
-`TH_PLAYBLAST_BOKEH_CAT_EYE`) clips bokeh toward the frame's corners into
-almonds, as a lens barrel does; Karma has no such setting.
-**Accumulation** draws the frame again for points over the lens and
-averages them (below): right behind occluding edges, but slower, and
-noisy at few blur samples. Its lens points cover the same aperture the
-kernel draws (since v1.144.0; a disc before): the Karma Physical Lens's
-polygon at its rotation, or round, squeezed by its Anisotropy, spread as
-evenly over the polygon as over a disc. The cat eye is the kernel's
-alone. The two do not combine: with the kernel the
-lens is not sampled. Motion blur, when on, is still accumulated over the
-shutter, and the kernel blurs the averaged frame.
-
-Accumulation and motion blur come from drawing the frame several times
-and averaging the pictures (an accumulation buffer): each of the blur samples is drawn at its own
-moment in the shutter and through its own point on the lens, in groups of as
-many as a pixel has samples, and each group goes through the post pass
-before the groups are averaged. The samples' moments and lens points are
-fixed, not random, so a still frame does not flicker and the CPU and the GPU
-draw the same picture. What does not move under the shutter is placed
-once for all of a frame's blur samples rather than once per sample (and,
-when the lens is a pinhole and the camera still, projected and sorted into
-screen bands once too); on the GPU the groups are averaged on the card and
-only the average comes back. The sample count is rounded up to a power of two, at
-least the samples a pixel and at most 64. A frame where nothing moves under
-the shutter and the lens is a pinhole is drawn once, as with the blurs off.
-
-Outside the farm, the stage's RenderSettings can set `th:motionBlur`
-(bool), `th:dof` (`off`, `kernel` or `accumulate`; the older bool
-`th:depthOfField` still works, on meaning the kernel), `th:bokehCatEye`,
-`th:blurSamples` and `th:fps` (for velocities, in frames a second,
-default 24); unset, the delegate reads `TH_PLAYBLAST_MOTION_BLUR`,
-`TH_PLAYBLAST_DOF` (`kernel` or `accumulate`; `1`/`on` for the method in
-`TH_PLAYBLAST_DOF_METHOD`, the kernel unless it says `accumulate`;
-anything else off), `TH_PLAYBLAST_BLUR_SAMPLES` and
-`TH_PLAYBLAST_FPS`, which is how the farm worker passes the dialog's look and
-the shot's fps. Points move in a straight line from shutter open to close,
-and transforms through up to four keys; an instancer's per-instance
-positions and the focal length are taken at the frame, and a moved surface
-keeps the normals it has at shutter open.
-
-Measured on HideAndReek/010 (1280 × 720, eight samples a pixel, 16 blur
-samples, RTX 3070), on frames where something moves:
-
-| | blurs off | motion blur | depth of field, or both |
-|---|---|---|---|
-| CPU render | 0.27–0.28 s: draw 0.13 s (transform 50 ms, bin 15 ms, fill 50 ms), post pass 0.12 s | 0.60 s: two groups, drawn in 0.29 s together (transform 76 ms, bin 71 ms, fill 0.14 s), each with its own 0.12 s post pass | 0.89–0.91 s: as motion blur, but every sample sees through its own point on the lens (transform 0.18 s, bin 0.23 s) |
-| GPU render | 0.08 s: upload 20 ms, draw 33 ms, post pass 3 ms, read-back 6 ms | 0.14 s: upload 30–35 ms (102 MB with the closing points), draw 63 ms, post pass 7–8 ms, read-back 10 ms | the same |
-
-husk's whole frame then takes 0.92 s on the CPU with motion blur (1.93 s
-before the shared placing), 1.2 s with both blurs, and 0.46 s on the GPU.
-At 64 blur samples the CPU takes 2.4 s a frame with motion blur (6.8 s
-before) and 3.6 s with both, the GPU 0.69 s (0.75 s before, when every
-group was read back). The occlusion in each group's post pass is now the
-largest part of a blurred CPU frame (0.84 s of 2.4 s at 64 samples).
+Blur samples, 16 by default), and the look's DOF method how depth of field
+is drawn: the bokeh **kernel** (the default) or **accumulation** over the
+lens. Motion blur spreads what moves over the render camera's shutter (its
+Shutter Open and Close, e.g. −0.25..0.25 frames); depth of field defocuses
+by the camera's F-Stop and Focus Distance (an F-Stop of 0 is a pinhole and
+stays sharp). How TumbleView draws both is in its documentation. A
+playblast that comes out sharp anyway: see
+[Motion blur or depth of field is on, but the playblast is sharp](troubleshooting.md#motion-blur-or-depth-of-field-is-on-but-the-playblast-is-sharp).
 
 The `karma` renderer does not look like the viewport. Its frames are a clay
 preview, not a viewport capture and not a final render: by default scene

@@ -9,16 +9,16 @@ import json
 import sys
 import os
 
+from tumbleview import VIEWPORT_DELEGATE, viewport_args, viewport_env
+
 from tumblepipe.api import (
     path_str,
-    api,
     project_temp_dir,
 )
 from tumblepipe.config.timeline import BlockRange
 from tumblepipe.apps.app import CommandFailed
 from tumblepipe.apps.houdini import HOUDINI_VERSION_ENV, Husk
 from tumblepipe.apps import mp4
-from tumblepipe.apps.viewport_renderer import VIEWPORT_DELEGATE, viewport_args, viewport_env
 from tumblepipe.farm import worker
 from tumblepipe.farm.env import get_base_env, print_env, job_data_dir
 from tumblepipe.farm.frames import (
@@ -105,8 +105,8 @@ HUSK_LOG_HINTS = (
     'plugin: BRAY_HdKarmaXPU" or a CUDA/OptiX error means this worker has no '
     'usable NVIDIA GPU for Karma XPU. '
     f'"Unable to load render plugin: {VIEWPORT_DELEGATE}" means this '
-    'TumblePipe install has no plugins/houdini<major>/ delegate build for '
-    "the job's Houdini."
+    "worker's TumbleView package has no delegate build for the job's "
+    'Houdini.'
 )
 
 
@@ -276,7 +276,8 @@ def look_env(env: dict, look: dict, fps: int) -> dict:
     dof_method = playblast_spec.look_dof_method(look)
     print('Blur: motion {}, depth of field {}, {} samples'.format(*blur)
           + f' (depth of field method: {dof_method})')
-    return viewport_env(env, Path(api.PIPELINE_PATH), houdini_major, look['shading'],
+    # None: the delegate of the TumbleView package installed with this job.
+    return viewport_env(env, None, houdini_major, look['shading'],
                         blur, fps, lighting=look['lighting'], cull=look['cull'],
                         transparency=look['transparency'], ao=look['ao'],
                         shadows=look['shadows'], bounces=bounces,

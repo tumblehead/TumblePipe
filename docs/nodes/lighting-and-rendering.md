@@ -655,9 +655,11 @@ camera (through TumbleView, the farm's viewport renderer, with husk, or Houdini'
 flipbook ROP: **Renderer**), encodes an MP4 and copies it to the
 next `render:/playblast/<shot>/<department>/<sequence>_<shot>_<department>_v####.mp4` **and** the shot's
 rolling daily. How this compares with a farm playblast is in
-[Compositing → Playblast](../compositing.md#playblast). The same
-TumbleView look can also draw the OBJ/SOP viewport itself while you work:
-[TumbleView in the viewport](../viewport.md).
+[Compositing → Playblast](../compositing.md#playblast). TumbleView is the
+TumbleView package's renderer (installed with TumblePipe); on Windows the
+same look can also draw the OBJ/SOP viewport itself while you work, as
+TumbleView's own documentation describes (`docs/viewport.md` in the
+TumbleView package).
 Source: [`otls/lop_th.playblast.1.0`](../../otls/lop_th.playblast.1.0/th_8_8Lop_1playblast_8_81.0/DialogScript),
 [`lops/playblast.py`](../../python/tumblepipe/pipe/houdini/lops/playblast.py).
 
@@ -728,8 +730,7 @@ Gotchas:
   `TH_PLAYBLAST_ALPHA=1` (or the render setting `th:alpha`) asks for a
   transparent background: alpha is then each pixel's coverage. What the
   frames hold then (premultiplied in EXR, straight in display space in PNG)
-  is in [Development → hdThPlayblast: transparent
-  background](../development.md#hdthplayblast-transparent-background).
+  is in TumbleView's documentation (the TumbleView package's `docs/`).
 - The node only ever playblasts a **shot**: From context inside an asset
   workfile resolves nothing. The department must be renderable — a
   non-renderable workfile department resolves nothing too.
@@ -805,8 +806,9 @@ renderer. The farm playblast does not make layers.
 
 ## `th::playblast` (SOP)
 
-The same publish path from a SOP context, rendered with TumbleView (our
-viewport renderer, hdThPlayblast, through husk) like the LOP's default.
+The same publish path from a SOP context, rendered with TumbleView (the
+TumbleView package's viewport renderer, hdThPlayblast, through husk) like
+the LOP's default.
 Tab menu `_TumblePipe/pipeline`. It carries the shared Browse... button (shots
 only, *Select Shot*) and writes the same versioned MP4 and daily as the LOP.
 Source: [`otls/sop_th.playblast.2.0`](../../otls/sop_th.playblast.2.0/th_8_8Sop_1playblast_8_82.0/DialogScript),

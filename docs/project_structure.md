@@ -23,8 +23,7 @@ TumblePipe/
 ├── python3.13libs/              # Houdini 22 startup stubs (byte-identical to 3.11)
 ├── bin/                         # Pre-built apps (tt_setup, tt_prepare, cinedex + its FFmpeg, cleanup; per-platform)
 ├── resolver/                    # Pre-built USD asset resolver (native, per Houdini major)
-├── dso/                         # Pre-built viewport hooks (per Houdini major.minor): VRAM Inspector; TumbleView viewport (Windows)
-├── glsl/                        # The TumbleView viewport hook's composite shader (glsl/tumbleview/VK)
+├── dso/                         # Pre-built VRAM Inspector viewport hook (per Houdini major.minor)
 ├── src/                         # Native (Rust/C++) sources — built, not shipped as source
 │   ├── resolver/                #   `entity://` USD resolver (Rust core + C++ ArResolver shim)
 │   ├── wizard/                  #   hook apps: core + tt_setup + tt_prepare (Rust/egui)

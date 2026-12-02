@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 05457c2b64532f071e9a6a9cd49258464f9dc98fa0a2a7ce8e608425cc8bce1c # shrinks to h = Highlight { strength: 0.5, exponent: 32 }, a = [0.0, 0.0, 0.0], b = [0.0, 0.0, 0.0], n = [0.0, 0.0, 1.0], v = [0.0, 1.0, 0.0], sun = [0.0, 0.0, 1.0], intensity = 0.1

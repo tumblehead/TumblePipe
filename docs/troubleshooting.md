@@ -1359,12 +1359,18 @@ task log has a `TumblePipePlayblastLights` prim. See
 
 ### "Unable to load render plugin: HdThPlayblastRendererPlugin"
 
-A `viewport` playblast failed because husk could not find TumblePipe's
-render delegate. The worker looks for it under the installed package's
+A `viewport` playblast failed because husk could not find TumbleView's
+render delegate. It comes with the TumbleView package, which TumblePipe
+depends on: the worker (and an in-session playblast) registers the
+delegate of the TumbleView installed with it, under that package's
 `plugins/houdini<major>/hdThPlayblast/`, for the Houdini major the job was
-submitted from. A TumblePipe built without it (a dev checkout that never ran
-`.ci/build_delegate.py`) or a Houdini major the package has no build for
-ends here. Resubmit with **Renderer** `karma` meanwhile.
+submitted from. A TumbleView with no build for that Houdini major, a dev
+checkout of TumbleView that was never built, or a job whose packages left
+TumbleView out ends here. Install or update TumbleView (a TumblePipe
+project gets it through TumblePipe's dependency) and resubmit, or resubmit
+with **Renderer** `karma` meanwhile. TumbleView's own documentation has
+more (`docs/index.md` in the TumbleView package, "When husk cannot find
+it").
 
 ### Motion blur or depth of field is on, but the playblast is sharp
 

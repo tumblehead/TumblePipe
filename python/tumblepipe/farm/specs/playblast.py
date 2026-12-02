@@ -41,6 +41,10 @@ config = {
 The worker's context is the config without the job header.
 """
 
+# The light bounces are TumbleView's (the renderer's own range, default and
+# clamp), re-exported for this module's importers.
+from tumbleview import BOUNCES_RANGE, DEFAULT_BOUNCES, clamp_bounces  # noqa: F401
+
 from tumblepipe.farm.checks import (
     check_bool,
     check_int,
@@ -54,7 +58,7 @@ from tumblepipe.farm.checks import (
 from tumblepipe.pipe.usd.render_settings import PLAYBLAST_LIGHTS
 
 # What renders a playblast:
-#   viewport -- hdThPlayblast (src/delegate), our Hydra render delegate: the
+#   viewport -- hdThPlayblast, TumbleView's Hydra render delegate: the
 #               viewport's look of the scene's display colours and textures,
 #               shaded as the look's 'shading' says, on the CPU, with no
 #               licence. The default.
@@ -106,8 +110,8 @@ PLAYBLAST_TRANSPARENCIES = ('on', 'off')
 # little more and costs the GPU one more probe gather. GPU only, with 'ao'
 # on, in lit and clay shading: a CPU render (the farm's) has no cascades.
 # Not 0: with 'ao' on the cascades always bounce once ('ao' off: none).
-BOUNCES_RANGE = (1, 8)
-DEFAULT_BOUNCES = 1
+# BOUNCES_RANGE (1 to 8) and DEFAULT_BOUNCES (1) are TumbleView's, imported
+# above.
 
 # How the viewport renderer draws depth of field, while 'dof' is on
 # (hdThPlayblast's TH_PLAYBLAST_DOF_METHOD; TP #135):
@@ -195,15 +199,6 @@ def look_bounces(look: dict) -> int:
     """``look``'s light bounces (``BOUNCES_RANGE``), 1 for a look from
     before it had them."""
     return look.get('bounces', DEFAULT_BOUNCES)
-
-
-def clamp_bounces(value) -> int:
-    """``value`` as light bounces, held to ``BOUNCES_RANGE``: what the
-    delegate draws for it (anything not a whole number is the default)."""
-    low, high = BOUNCES_RANGE
-    if not is_int(value):
-        return DEFAULT_BOUNCES
-    return max(low, min(high, int(value)))
 
 
 def valid_look(look) -> bool:
