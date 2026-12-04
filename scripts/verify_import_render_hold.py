@@ -19,7 +19,9 @@ is, so a cooked pixel tells which file was read. Then:
   for every File COP of the node, and by the pixels at a held frame; the
   line under the parm says a check render is held, and Reads names it;
 - the file names are plain HScript arithmetic (no Python, nothing that
-  lists a directory when a frame cooks);
+  lists a directory when a frame cooks); the folder in front is either
+  plain or the project location (``project_paths.portable``, one storage
+  lookup, since 1.146);
 - Empty: the same version reads its own frame, so a gap is empty (black);
 - the published v0001: Automatic leaves a frame outside its range empty,
   as before; Hold Nearest Frame holds its first and last frame there;
@@ -181,8 +183,17 @@ def main():
                   for f in files(node) for frame in range(FIRST - 8, LAST + 9))
     check('every file a frame reads is on disk', on_disk)
     names = [f.parm('filename').unexpandedString() for f in files(node)]
+    # The folder may be the project location (project_paths.portable, one
+    # storage lookup, no listing, since 1.146); the per-frame file name stays
+    # HScript arithmetic.
+    from tumblepipe.pipe.houdini import project_paths
+    parts = [project_paths.split_file(name) for name in names]
     check('the file names are HScript arithmetic: no Python, no directory listing',
-          all('python' not in name.lower() and 'clamp(floor(' in name for name in names), str(names))
+          all('python' not in file_name.lower() and 'clamp(floor(' in file_name
+              for _, file_name in parts), str(names))
+    check('the folder is the project location or plain, never a listing',
+          all(project_paths.is_portable(name) or 'python' not in folder.lower()
+              for name, (folder, _) in zip(names, parts)), str(names))
     for frame, want in ((1001, 1001), (1003, 1001), (1004, 1005), (1011, 1009), (1012, 1013)):
         got = beauty_red(node, frame)
         check(f'frame {frame} shows the pixels of {want}', close(got, red(want, 2)),

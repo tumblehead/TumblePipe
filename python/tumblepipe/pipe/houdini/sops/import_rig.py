@@ -1,8 +1,9 @@
 
-from tumblepipe.api import path_str, api
+from tumblepipe.api import api
 from tumblepipe.util.uri import Uri
 from tumblepipe.config.entities import is_terminal_entity
 import tumblepipe.pipe.houdini.nodes as ns
+from tumblepipe.pipe.houdini import project_paths
 from tumblepipe.pipe.houdini.entity_node import FROM_CONTEXT, EntityNode
 from tumblepipe.pipe.houdini.sops import rename_packed
 from tumblepipe.pipe.houdini.lops import animate_ghost
@@ -600,7 +601,9 @@ class ImportRig(EntityNode):
         self.parm('version_label').set(version_name)
         
         # Load rig
-        import_node.parm('file').set(path_str(file_path))
+        # Spelled under the export root, resolved when Houdini reads it: a
+        # saved scene follows the project to another drive (project_paths).
+        import_node.parm('file').set(project_paths.portable(file_path))
         import_node.parm('reload').pressButton()
         
         # Create instances
@@ -672,6 +675,29 @@ def on_created(raw_node):
     ns.set_node_style(raw_node, ns.SHAPE_NODE_DIVE)
     node = ImportRig(raw_node)
     node._update_labels()
+
+
+def heal_file(raw_node) -> bool:
+    """Point the inner File SOP, when it holds the rig's absolute path (a
+    scene saved before v1.146.0, perhaps where the project used to be), at
+    the same rig file where the project is now (``project_paths.heal``)."""
+    import_node = raw_node.node('import')
+    if import_node is None: return False
+    return project_paths.heal_parm(import_node.parm('file'))
+
+
+def on_loaded(raw_node):
+    """:func:`heal_file`, once the scene has loaded (``after_load``)."""
+    import hou
+    from tumblepipe.pipe.houdini import after_load
+    session_id = raw_node.sessionId()
+
+    def heal():
+        native = hou.nodeBySessionId(session_id)
+        if native is not None:
+            heal_file(native)
+
+    after_load.run(heal)
 
 
 @button('Import Rig')

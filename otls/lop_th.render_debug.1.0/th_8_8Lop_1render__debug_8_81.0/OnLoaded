@@ -1,0 +1,3 @@
+import tumblepipe.pipe.houdini.lops.render_debug as th_node
+
+th_node.on_loaded(kwargs['node'])

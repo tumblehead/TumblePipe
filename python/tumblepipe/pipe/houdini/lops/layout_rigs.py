@@ -37,7 +37,7 @@ import hou
 from tumblepipe.util.uri import Uri
 import tumblepipe.pipe.houdini.nodes as ns
 from tumblepipe.config.channels import CHANNEL_KEY
-from tumblepipe.pipe.houdini import prim_metadata, shot_rigs
+from tumblepipe.pipe.houdini import prim_metadata, project_paths, shot_rigs
 from tumblepipe.pipe.houdini.sops import import_rig, import_rigs
 from tumblepipe.pipe.houdini.nodes import button
 
@@ -136,7 +136,9 @@ def _add_rig(dive, sops, previous, row, placement):
             )
         raise hou.NodeError(f"{row['prim']}: no rig published for {uri} in '{row['channel']}'")
     load = sops.createNode('file', f'rig_{name}')
-    load.parm('file').set(str(path).replace('\\', '/'))
+    # Resolved when Houdini reads it: a saved scene follows the project to
+    # another drive (project_paths).
+    load.parm('file').set(project_paths.portable(path))
     last = load
     if placement is not None:
         place = sops.createNode('python', f'place_{name}')
@@ -355,6 +357,32 @@ class LayoutRigs(ns.Node):
 
 def create(scene, name):
     return ns.create_node(scene, name, LayoutRigs, 'layout_rigs')
+
+
+def heal_files(raw_node) -> int:
+    """Point every rig File SOP of the dive that holds a rig's absolute path
+    (a scene saved before v1.146.0, perhaps where the project used to be)
+    at the same rig file where the project is now
+    (``project_paths.heal``). How many changed."""
+    sops = raw_node.node('dive/rigs')
+    if sops is None: return 0
+    return sum(
+        project_paths.heal_parm(child.parm('file'))
+        for child in sops.children() if child.type().name() == 'file'
+    )
+
+
+def on_loaded(raw_node):
+    """:func:`heal_files`, once the scene has loaded (``after_load``)."""
+    from tumblepipe.pipe.houdini import after_load
+    session_id = raw_node.sessionId()
+
+    def heal():
+        native = hou.nodeBySessionId(session_id)
+        if native is not None:
+            heal_files(native)
+
+    after_load.run(heal)
 
 
 @button('Layout Rigs')

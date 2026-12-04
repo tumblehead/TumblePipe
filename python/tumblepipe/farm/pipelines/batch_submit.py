@@ -33,6 +33,8 @@ from tumblepipe.config.department import (
     get_disabled_departments,
     list_departments,
 )
+from tumblepipe.farm import backend as farm_backend
+from tumblepipe.farm import worker_lists
 from tumblepipe.farm.backend import get_farm
 from tumblepipe.config.timeline import FrameRange, get_frame_range
 from tumblepipe.farm.jobs import stage as stage_job
@@ -1164,12 +1166,28 @@ def submit_entity_batch(config: dict) -> list[str]:
             its settings are version, pool_name and priority
             (``pipelines.edit_render.config_from_row``).
 
+            Any row's settings may carry worker_lists (optional; Farm
+            Submit's Workers...): which workers may take each step's jobs
+            (``farm.worker_lists.to_json``). Every job of the batch is
+            submitted with its step's, and the farm jobs that submit more
+            pass them on. A submission to this machine takes none.
+
     Returns:
         List of submitted job IDs
 
     Raises:
         BatchSubmitError: If submission fails
     """
+    lists = worker_lists.for_backend(
+        worker_lists.normalize(config['settings'].get('worker_lists')),
+        farm_backend.selected(),
+    )
+    with worker_lists.using(lists):
+        return _submit_entity_batch(config)
+
+
+def _submit_entity_batch(config: dict) -> list[str]:
+    """:func:`submit_entity_batch`, with the worker lists in place."""
     # Extract config. The settings are what submit_settings.resolve_settings
     # resolved for this entity: the three section booleans, and every field
     # of each section that is on (the defaults live there, per entity, not

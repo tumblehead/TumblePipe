@@ -211,6 +211,12 @@ impl Editor {
 
     /// A right press on the row that stands for `row`, at `at`.
     pub(in crate::editor) fn bin_menu_open(&mut self, row: &Target, at: Point) {
+        // A row not picked is picked first, alone, as a click picks it
+        // (TP #143); a picked one keeps the picks, and the menu is theirs.
+        if let Some(pick) = bins::menu_pick(row, &self.bin_picked()) {
+            self.bin_state.picks.clear();
+            self.bin_pick = Some(pick);
+        }
         let target = bins::held_target(row, &self.bin_picked());
         self.bin_state.more.menu = Some((target, at));
     }

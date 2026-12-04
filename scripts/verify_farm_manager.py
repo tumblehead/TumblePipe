@@ -36,6 +36,20 @@ real farm (read only: no farm command is sent). Checks:
  12. every result a background call hands back, done or failed, calls the
      window methods and leaves the state data/farm_manager_dispatch.json
      records (``--record-dispatch`` rewrites it)
+ 13. the layout (#145): a toggle per panel (Details, Tasks and Log shown,
+     Workers folded at first), the tasks-and-log row gone when both are
+     hidden, the filters folded under a Filters button that counts the
+     ones away from their defaults, Reset filters, and both remembered in
+     the prefs file for the next window
+ 14. Ctrl+O (#146): Open output folder is one action with Deadline's key,
+     on the job and task menus with the key shown, greyed without an
+     output, and the key opens the selected job's output folder
+ 15. workers (#144), against a fake farm: the Workers panel lists the
+     farm's workers (state, job, task, pools, groups); a job's details say
+     which workers may take it; Workers… is greyed with why for this
+     machine's jobs; the dialog ticks partly where jobs differ and refuses
+     to leave a job no worker; OK sends one SetJobMachineLimitListedSlaves
+     per resulting list and checks the farm took it
 
 Run (no Houdini licence: Houdini's bundled Python, not hython; see
 ``headless-qt-verify`` in the repo notes):
@@ -59,6 +73,9 @@ sys.path.insert(0, str(REPO_ROOT / 'python'))
 TEMP = Path(tempfile.mkdtemp(prefix='farm-manager-verify-'))
 os.environ['TH_LOCAL_FARM_DIR'] = str(TEMP / 'local_farm')
 os.environ.setdefault('TH_USER', 'tester')
+# The window remembers its panels and filters in the prefs file (#145):
+# a temp one, never the artist's.
+os.environ['HOUDINI_USER_PREF_DIR'] = str(TEMP / 'prefs')
 
 # Houdini's Qt DLLs live in $HFS/bin, which Python does not search on PATH.
 if os.environ.get('HFS') and hasattr(os, 'add_dll_directory'):
@@ -719,6 +736,330 @@ def verify_priority(app: QApplication, win, project: str) -> None:
          deadline_jobs._command, QMessageBox.warning) = saved
 
 
+def _kept_menu(menus: list):
+    """A QMenu whose exec keeps its actions instead of showing it (exec
+    would block offscreen), for the window to build menus with."""
+    from tumblepipe.farm.manager import window as mw
+
+    class Menu(mw.QMenu):
+        def exec(self, *args):
+            menus.append(list(self.actions()))
+
+    return Menu
+
+
+def _saved_layout() -> dict:
+    path = TEMP / 'prefs' / 'asset_browser' / 'pipeline_prefs.json'
+    if not path.exists():
+        return {}
+    return json.loads(path.read_bytes()).get('farm_manager', {})
+
+
+def verify_layout(app: QApplication) -> None:
+    """Panel toggles and the folding filters (#145), remembered between windows."""
+    from tumblepipe.farm.manager import deadline_jobs, layout
+    from tumblepipe.farm.manager import window as mw
+
+    # The Workers panel reads the farm when shown: not the real one here.
+    saved_fetch = deadline_jobs.fetch_workers
+    deadline_jobs.fetch_workers = lambda: []
+    try:
+        _verify_layout(app, mw, layout)
+    finally:
+        deadline_jobs.fetch_workers = saved_fetch
+
+
+def _verify_layout(app: QApplication, mw, layout) -> None:
+    first = mw.ManagerWindow(None)
+    first.show()
+    pump(app, 0.5)
+    try:
+        shown = {panel: first.panel_shown(panel) for panel in layout.PANELS}
+        check('a first window shows Details, Tasks and Log, and folds Workers',
+              shown == {'details': True, 'tasks': True, 'log': True, 'workers': False}, str(shown))
+        check('each panel has its toggle button, as the asset browser has',
+              all(first._panel_buttons[p].isCheckable() for p in layout.PANELS)
+              and first._workers_panel.isHidden() and first._details.isVisible())
+        check('the filters are folded under the Filters button',
+              not first._filter_row.isVisible() and first._filters_button.text() == 'Filters',
+              first._filters_button.text())
+        check('the name filter stays on the toolbar', first._search.isVisible())
+
+        first._panel_buttons['details'].setChecked(False)
+        pump(app, 0.1)
+        check('Details off hides the details pane', not first._details.isVisible())
+        first._panel_buttons['tasks'].setChecked(False)
+        pump(app, 0.1)
+        check('Tasks off hides the tasks, the log keeps the row',
+              first._bottom_splitter.isVisible() and not first._panels['tasks'].isVisible())
+        first._panel_buttons['log'].setChecked(False)
+        pump(app, 0.1)
+        check('Tasks and Log off: their row goes, the jobs keep the window',
+              not first._bottom_splitter.isVisible() and first._jobs.isVisible())
+        first._panel_buttons['workers'].setChecked(True)
+        pump(app, 0.1)
+        check('Workers on shows the workers panel', first._workers_panel.isVisible())
+
+        first._filters_button.setChecked(True)
+        pump(app, 0.1)
+        check('the Filters button unfolds the filters', first._filter_row.isVisible()
+              and first._source.isVisible() and first._hide_finished.isVisible())
+        check('Reset filters is greyed while every filter is at its default',
+              not first._reset_filters.isEnabled())
+        first._hide_finished.setChecked(True)
+        first._mine.setChecked(False)
+        pump(app, 0.1)
+        check('two filters away from their defaults: the button counts them',
+              first._filters_button.text() == 'Filters (2)', first._filters_button.text())
+        tip = first._filters_button.toolTip()
+        check('and its tooltip names them', 'Hide finished: on' in tip and 'Only mine: off' in tip, tip)
+        first._filters_button.setChecked(False)
+        pump(app, 0.1)
+        check('folded, the count stays in view', not first._filter_row.isVisible()
+              and first._filters_button.text() == 'Filters (2)')
+        first._on_reset_filters()
+        pump(app, 0.1)
+        check('Reset filters puts them back', first._filters_button.text() == 'Filters'
+              and not first._hide_finished.isChecked() and first._mine.isChecked())
+        first._filters_button.setChecked(True)
+        pump(app, 0.1)
+        saved = _saved_layout()
+        check('the layout is in the prefs file',
+              saved.get('panels') == {'details': False, 'tasks': False, 'log': False, 'workers': True}
+              and saved.get('filters_open') is True, str(saved))
+    finally:
+        first.close()
+        pump(app, 0.2)
+
+    second = mw.ManagerWindow(None, rows.LOCAL)
+    second.show()
+    pump(app, 0.5)
+    try:
+        shown = {panel: second.panel_shown(panel) for panel in layout.PANELS}
+        check('the next window opens as the last was left',
+              shown == {'details': False, 'tasks': False, 'log': False, 'workers': True}
+              and second._filter_row.isVisible() and not second._details.isVisible(), str(shown))
+        check('opened on "This machine": the Filters button counts it',
+              second._filters_button.text() == 'Filters (1)'
+              and 'Show: This machine' in second._filters_button.toolTip(), second._filters_button.toolTip())
+        for panel in layout.PANELS:
+            second._panel_buttons[panel].setChecked(layout.DEFAULT_SHOWN[panel])
+        second._filters_button.setChecked(False)
+        pump(app, 0.1)
+    finally:
+        second.close()
+        pump(app, 0.2)
+
+
+def verify_open_output_key(app: QApplication, win, done: Path) -> None:
+    """Ctrl+O opens the selected job's output folder (#146), as on Deadline."""
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtTest import QTest
+    from tumblepipe.farm.manager import window as mw
+
+    action = win._open_output_action
+    check('Open output folder is bound to Ctrl+O',
+          action.shortcut() == QKeySequence('Ctrl+O'), action.shortcut().toString())
+    check('the button says the key', 'Ctrl+O' in win._open_output.toolTip(), win._open_output.toolTip())
+    win._jobs.clearSelection()
+    pump(app, 0.1)
+    check('with nothing selected it is greyed', not action.isEnabled())
+    done_id = f'local:{done.name}'
+    win._job_items[f'{done_id}/0'].setSelected(True)
+    pump(app, 0.5)
+    check('a job with an output enables it', action.isEnabled())
+
+    opened: list = []
+    saved = mw.desktop.open_in_file_browser
+    mw.desktop.open_in_file_browser = lambda path: opened.append(Path(path))
+    saved_menu = mw.QMenu
+    menus: list[list] = []
+    mw.QMenu = _kept_menu(menus)
+    try:
+        win._on_job_menu(win._jobs.visualItemRect(win._job_items[f'{done_id}/0']).center())
+        first_task = win._task_tree.topLevelItem(0)
+        if first_task is not None:
+            win._task_tree.setCurrentItem(first_task)
+            first_task.setSelected(True)
+            pump(app, 0.2)
+            win._on_task_menu(win._task_tree.visualItemRect(first_task).center())
+        check('the job menu has it, with its key',
+              bool(menus) and action in menus[0] and action.shortcut().toString() == 'Ctrl+O')
+        check('the task menu has it first', len(menus) > 1 and menus[1] and menus[1][0] is action,
+              str([a.text() for a in menus[1]]) if len(menus) > 1 else 'no task menu')
+        win.activateWindow()
+        win._jobs.setFocus()
+        pump(app, 0.2)
+        QTest.keyClick(win._jobs, mw.Qt.Key_O, mw.Qt.ControlModifier)
+        pump(app, 0.2)
+        if win.isActiveWindow():
+            check("Ctrl+O opens the job's output folder", opened == [TEMP / 'out'], str(opened))
+        else:
+            # A window shortcut needs the window active, which the offscreen
+            # platform may not make it: the action the key is bound to, then.
+            print('  (the window is not active offscreen: the key itself not pressed)')
+            action.trigger()
+            check("the key's action opens the job's output folder", opened == [TEMP / 'out'], str(opened))
+    finally:
+        mw.desktop.open_in_file_browser = saved
+        mw.QMenu = saved_menu
+
+
+def worker_doc(name: str, status: str = 'Idle', enabled: str = 'True', job: str = '', **extra) -> dict:
+    """``GetSlave``'s ``result`` for a worker (deadline-mcp's fixture keys)."""
+    return {'SlaveName': name, 'SlaveStatus': status, 'Enabled': enabled, 'CurrentJobName': job,
+            'CurrentJobId': extra.pop('job_id', ''), 'CurrentJobUser': extra.pop('user', ''),
+            'CurrentTaskNames': extra.pop('task', ''), 'CurrentTaskProgresses': extra.pop('progress', ''),
+            'Pools': extra.pop('pools', ''), 'Groups': extra.pop('groups', ''), 'SlaveMessage': '', **extra}
+
+
+def verify_workers(app: QApplication, win, project: str) -> None:
+    """The Workers panel and Workers… (#144), against a fake farm: the job
+    list, the worker reads and the list write are replaced, and any real
+    deadlinecommand call fails the check."""
+    from PySide6.QtWidgets import QMessageBox
+    from tumblepipe.farm.manager import deadline_jobs, layout, workers
+    from tumblepipe.farm.manager import window as mw
+    from tumblepipe.farm.manager.workers_panel import W_GROUPS, W_JOB, W_POOLS, W_STATE, WorkerListDialog
+
+    sh010 = 'entity:/shots/sq010/sh010'
+    batch = f'{project} render {sh010} tester 2026/12/02 10:00:00'
+    docs = [
+        farm_doc('w1', batch, 1, '2026-12-02T10:00:00.000+01:00', sh010, project, QueuedChunks=1),
+        farm_doc('w2', batch, 1, '2026-12-02T10:00:00.000+01:00', sh010, project, QueuedChunks=1),
+        farm_doc('w3', batch, 1, '2026-12-02T10:00:00.000+01:00', sh010, project, QueuedChunks=1),
+    ]
+    lists = {'w1': (['worker-02'], False), 'w2': ([], False), 'w3': (['worker-01', 'worker-02'], True)}
+    farm_workers = [
+        worker_doc('worker-01', 'Rendering', job='sh010 render', task='3', progress='42 %',
+                   pools='rnd,proj', groups='houdini,karma'),
+        worker_doc('worker-02', 'Idle', pools='proj'),
+        worker_doc('worker-03', 'Offline', enabled='False'),
+    ]
+    sent: list = []
+    live_calls: list = []
+
+    def fetch_jobs():
+        return [rows.farm_job_row(dict(doc, Props=dict(
+            doc['Props'], ListedSlaves=lists[doc['_id']][0], White=lists[doc['_id']][1])))
+            for doc in docs]
+
+    def send_worker_list(ids, names):
+        sent.append((list(ids), list(names)))
+        for job_id in ids:
+            lists[job_id] = (list(names), lists[job_id][1])
+        return 'Success'
+
+    def no_real_deadline(*args, **kwargs):
+        live_calls.append(args)
+        raise AssertionError('the workers check reached for the real deadlinecommand')
+
+    warnings: list[str] = []
+    saved = (deadline_jobs.fetch_jobs, deadline_jobs.fetch_tasks, deadline_jobs.fetch_workers,
+             deadline_jobs.send_worker_list, deadline_jobs._command, QMessageBox.warning, mw.QMenu)
+    deadline_jobs.fetch_jobs, deadline_jobs.send_worker_list = fetch_jobs, send_worker_list
+    deadline_jobs.fetch_tasks = lambda job_id: []
+    deadline_jobs.fetch_workers = lambda: [workers.worker_row(doc) for doc in farm_workers]
+    deadline_jobs._command = no_real_deadline
+    QMessageBox.warning = staticmethod(lambda parent, title, text, *a, **k: warnings.append(text))
+    menus: list[list] = []
+    mw.QMenu = _kept_menu(menus)
+
+    def wait_for(condition, seconds=10.0):
+        deadline = time.monotonic() + seconds
+        while not condition() and time.monotonic() < deadline:
+            pump(app, 0.1)
+        pump(app, 0.2)
+
+    def reread():
+        win._farm_rows = []
+        win._farm_loading = False
+        win._refresh_farm()
+        wait_for(lambda: bool(win._farm_rows))
+
+    try:
+        wait_for(lambda: not win._futures, 60)
+        win._search.setText('')
+        win._farm_available, win._farm_error = True, None
+        reread()
+        win._worker_rows = None
+        win._panel_buttons[layout.WORKERS].setChecked(True)
+        wait_for(lambda: win._worker_rows is not None)
+        panel = win._workers_panel
+        items = {panel._tree.topLevelItem(i).text(0): panel._tree.topLevelItem(i)
+                 for i in range(panel._tree.topLevelItemCount())}
+        check('the Workers panel lists the farm\'s workers', sorted(items) == ['worker-01', 'worker-02', 'worker-03'],
+              str(sorted(items)))
+        one = items.get('worker-01')
+        check('with state, job, pools and groups',
+              one is not None and one.text(W_STATE) == 'Rendering' and one.text(W_JOB) == 'sh010 render'
+              and one.text(W_POOLS) == 'rnd, proj' and one.text(W_GROUPS) == 'houdini, karma')
+        check('a disabled worker reads Disabled', items['worker-03'].text(W_STATE) == workers.DISABLED)
+        check('the header counts them', panel._label.text() == 'Workers: 3 · 1 rendering · 1 idle',
+              panel._label.text())
+
+        tree = win._jobs
+        tree.clearSelection()
+        win._job_items['w1'].setSelected(True)
+        pump(app, 0.3)
+        values = {key: value for _title, details in win._detail_sections() for key, value in
+                  ((d.key, d.value) for d in details)}
+        check("a job's details say which workers may take it", values.get('Workers') == 'all but worker-02',
+              str(values.get('Workers')))
+
+        local = next((item for key, item in win._batch_items.items() if key.startswith('local:')), None)
+        tree.clearSelection()
+        local.setSelected(True)
+        pump(app, 0.2)
+        menus.clear()
+        win._on_job_menu(tree.visualItemRect(local).center())
+        entry = next((a for a in menus[0] if a.text() == 'Workers…'), None) if menus else None
+        check("Workers… is greyed for this machine's jobs, saying why",
+              entry is not None and not entry.isEnabled() and entry.toolTip() == workers.LOCAL_TIP)
+
+        tree.clearSelection()
+        win._batch_items[f'farm:{batch}'].setSelected(True)
+        pump(app, 0.2)
+        farm = [row for row in win._selected_rows() if row.source == rows.FARM]
+        dialog = WorkerListDialog([(row.name, row.worker_list) for row in farm], win.worker_names(farm), win)
+        ticks = dialog.ticks()
+        check('the dialog ticks partly where the jobs differ, fully where they agree',
+              ticks == {'worker-01': True, 'worker-02': None, 'worker-03': None}, str(ticks))
+        ok = dialog._buttons.button(dialog._buttons.StandardButton.Ok)
+        check('OK is greyed until a tick changes', not ok.isEnabled())
+        dialog._items['worker-03'].setCheckState(0, mw.Qt.Unchecked)
+        pump(app, 0.1)
+        check('unticking a worker keeps it off', dialog.changes() == (['worker-03'], []) and ok.isEnabled(),
+              str(dialog.changes()))
+        dialog._set_all(mw.Qt.Unchecked)
+        pump(app, 0.1)
+        check('unticking all would leave the allow-list job no worker: refused',
+              not ok.isEnabled() and 'no worker' in dialog._warning.text(), dialog._warning.text())
+        dialog.close()
+
+        before = len(sent)
+        win._apply_worker_lists([row.id for row in farm], ['worker-03'], [])
+        wait_for(lambda: 'Workers changed' in win._message.text())
+        check('OK sends one list per result, the allow list left alone',
+              sorted(sent[before:]) == [(['w1'], ['worker-02', 'worker-03']), (['w2'], ['worker-03'])],
+              str(sent[before:]))
+        check('and the footer says so', 'Workers changed for 2 jobs' in win._message.text(), win._message.text())
+        reread()
+        check('the next read shows it', win._rows_by_id['w2'].worker_list.workers == ('worker-03',),
+              str(win._rows_by_id['w2'].worker_list))
+        before = len(sent)
+        win._apply_worker_lists(['w3'], ['worker-01', 'worker-02'], [])
+        wait_for(lambda: 'left unchanged' in win._message.text())
+        check('a change that would leave a job no worker sends nothing for it',
+              sent[before:] == [], str(sent[before:]))
+        check('nothing reached the real Deadline', not live_calls, str(live_calls))
+        check('no warning was raised', not warnings, str(warnings))
+    finally:
+        (deadline_jobs.fetch_jobs, deadline_jobs.fetch_tasks, deadline_jobs.fetch_workers,
+         deadline_jobs.send_worker_list, deadline_jobs._command, QMessageBox.warning, mw.QMenu) = saved
+        win._panel_buttons[layout.WORKERS].setChecked(False)
+
+
 DISPATCH_RECORD = REPO_ROOT / 'tests' / 'data' / 'farm_manager_dispatch.json'
 
 
@@ -765,6 +1106,12 @@ def _dispatch_cases():
         ('context failed', 'job_context', ('job-1',), 'failed', boom),
         ('machine sampled', 'machine', (), 'done', 'stats'),
         ('machine failed', 'machine', (), 'failed', boom),
+        ('workers read', 'workers', (), 'done', []),
+        ('workers failed', 'workers', (), 'failed', boom),
+        ('workers, no Deadline Client', 'workers', (), 'failed', DeadlineNotInstalled('none here')),
+        ('worker lists set', 'worker_lists', (), 'done', (2, 0)),
+        ('worker lists set, some left out', 'worker_lists', (), 'done', (1, 1)),
+        ('worker lists failed', 'worker_lists', (), 'failed', boom),
     ]
 
 
@@ -801,6 +1148,10 @@ def _handlers(win, kind: str, payload: tuple):
         return (lambda context: win._job_context_read(payload[0], context)), (lambda error: win._job_context_failed(payload[0], error))
     if kind == 'machine':
         return win._machine_sampled, win._machine_sample_failed
+    if kind == 'workers':
+        return win._workers_read, win._workers_failed
+    if kind == 'worker_lists':
+        return win._worker_lists_set, win._worker_lists_failed
     raise KeyError(kind)
 
 
@@ -1068,6 +1419,15 @@ def main() -> int:
 
     print('12. every background result reaches its own handler')
     verify_dispatch(app)
+
+    print('13. the layout: panel toggles, the folding filters, remembered (#145)')
+    verify_layout(app)
+
+    print('14. Ctrl+O opens the output folder (#146)')
+    verify_open_output_key(app, win, done)
+
+    print('15. workers: the panel and Workers… (a fake farm, #144)')
+    verify_workers(app, win, project)
 
     if len(sys.argv) > 1 and not sys.argv[1].startswith('--'):
         win.resize(1500, 900)

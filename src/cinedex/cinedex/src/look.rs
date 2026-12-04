@@ -80,6 +80,11 @@ pub fn review() -> Color {
 pub fn now() -> Color {
     Color::from_rgb8(240, 180, 60)
 }
+/// The frame the playhead shows, on the ruler right of the playhead when
+/// zoomed in: [`now`], faint.
+pub fn now_cell() -> Color {
+    Color::from_rgba8(240, 180, 60, 56)
+}
 /// Something went wrong.
 pub fn error() -> Color {
     Color::from_rgb8(235, 120, 105)

@@ -10,6 +10,8 @@
 //! - [`landing`], [`reorder`], [`drag`]: where clips dragged on the
 //!   timeline land, and the ops that put them there.
 //! - [`clipboard`]: clips copied, and pasted back.
+//! - [`ruler`]: where a timeline draws its frames, and the frame under a
+//!   pixel (the playhead on its frame's left edge, where a cut lands).
 //! - [`diff`]: what changed between two versions of an edit.
 //! - [`picture`]: what is on screen and in the mix at an edit frame.
 //! - [`freeze`]: a working edit resolved for publish.
@@ -35,6 +37,7 @@ pub mod ops;
 pub mod otio;
 pub mod picture;
 pub mod reorder;
+pub mod ruler;
 pub mod takes;
 pub mod timeline_export;
 pub mod xmeml;

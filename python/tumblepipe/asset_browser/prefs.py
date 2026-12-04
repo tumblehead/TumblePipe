@@ -70,6 +70,9 @@ class PipelinePrefs:
     # and each tab's column order and hidden columns. Shaped and checked by
     # tumblepipe.asset_browser.entity_editor_layout.
     entity_editor: dict = field(default_factory=dict)
+    # The Farm Manager's layout: the panels shown and the filters unfolded
+    # (#145). Shaped and checked by tumblepipe.farm.manager.layout.
+    farm_manager: dict = field(default_factory=dict)
     # The crash files the start-up notice has offered already, by file
     # name, so each is offered once (pipe.houdini.crash_recovery, #123).
     crash_notices_seen: list = field(default_factory=list)
@@ -138,6 +141,10 @@ def load_prefs() -> PipelinePrefs:
         entity_editor=(
             data["entity_editor"]
             if isinstance(data.get("entity_editor"), dict) else {}
+        ),
+        farm_manager=(
+            data["farm_manager"]
+            if isinstance(data.get("farm_manager"), dict) else {}
         ),
         crash_notices_seen=[
             name for name in data["crash_notices_seen"] if isinstance(name, str)

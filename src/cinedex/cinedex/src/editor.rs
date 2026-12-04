@@ -205,6 +205,9 @@ pub enum Message {
     CopyClips,
     /// Ctrl+V on the tracks: paste the clips copied at the playhead.
     PasteClips,
+    /// A clip menu's Cut: copy the selected clips, then lift them (Paste
+    /// puts them back, Undo undoes the lift).
+    CutClips,
     /// Text typed into a clip field (#60).
     ClipField(clip_fields::ClipField, String),
     /// Enter in a clip field: set what was typed.
@@ -1989,6 +1992,15 @@ impl Editor {
             Message::Drop(landed) => return self.drop_clips(&landed),
             Message::CopyClips => self.copy_clips(),
             Message::PasteClips => return self.paste_clips(),
+            Message::CutClips => {
+                // Copied first, so the lift's undo and a paste both bring
+                // them back; nothing is lifted on an edit that cannot change.
+                self.copy_clips();
+                if self.doc.read_only() || self.selection.is_empty() {
+                    return Command::none();
+                }
+                return self.update(Message::Lift);
+            }
             Message::ClipField(field, text) => self.type_into(field, text),
             Message::ClipFieldSet(field) => return self.set_field(field),
             // What the status said was of the cut before: a refusal left

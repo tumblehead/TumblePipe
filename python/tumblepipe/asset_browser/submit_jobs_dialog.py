@@ -77,7 +77,7 @@ from typing import Any, Protocol, Sequence
 from PySide6.QtCore import QEvent, QPointF, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QFont, QFontMetrics, QPainter, QPen, QStandardItem,
-    QStandardItemModel,
+    QStandardItemModel, QValidator,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
@@ -88,12 +88,13 @@ from PySide6.QtWidgets import (
 
 from tumbletrove.asset_browser.core.theme import (
     ACCENT, ACCENT_DIM, BG_DARK, BG_DARKEST, BORDER, FONT_BODY, FONT_FAMILY,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    TEXT_PRIMARY, TEXT_SECONDARY, UI_SCALE, scaled,
 )
 
 from tumblepipe.config import groups as config_groups
 from tumblepipe.farm.submit import grid as grid
 from tumblepipe.farm.submit import remembered
+from tumblepipe.farm import worker_lists
 from tumblepipe.util.qt_lifetime import release_kept_references
 from tumblepipe.farm.submit import review as submit_review
 from tumblepipe.farm.submit import stale as stale_words
@@ -149,7 +150,7 @@ WARNING_COLOUR = STALE_COLOUR
 # ticked, so a row unticked by accident is still found.
 ACTIVE_WASH = ACCENT_DIM
 ACTIVE_EDGE = ACCENT
-ACTIVE_EDGE_WIDTH = 3
+ACTIVE_EDGE_WIDTH = scaled(3)
 
 
 def _token_colour(token: str) -> QColor:
@@ -159,9 +160,26 @@ def _token_colour(token: str) -> QColor:
 
 # A collapsed column's width: room for its kind's strip, a ticked cell's
 # colour and a stale dot, nothing else.
-COLLAPSED_WIDTH = 16
+COLLAPSED_WIDTH = scaled(16)
 # The header's kind strip, along its top edge.
-KIND_STRIP = 3
+KIND_STRIP = scaled(3)
+
+# The grid paints itself (its delegate and header), so nothing of Houdini's
+# UI scale reaches it: Houdini runs Qt at devicePixelRatio 1 and scales
+# only its own stylesheet and fonts. Every size it paints goes through
+# ``scaled`` (TumbleTrove's theme, ``hou.ui.globalScaleFactor``), as the
+# rest of the window's px sizes do; at 2x the grid drew at 1x beside a 2x
+# settings panel (Remy, 2026-12-02).
+#: A row's height.
+ROW_HEIGHT = scaled(28)
+#: The cells' glyphs and the row names.
+CELL_FONT = scaled(13)
+#: Column labels, "All" and "Warnings", and a row's warnings.
+LABEL_FONT = scaled(12)
+#: A sequence's count of entities in the Warnings column.
+COUNT_FONT = scaled(11)
+#: A sequence's arrow and its stale count.
+SMALL_FONT = scaled(10)
 
 # What each step column is, for its header's tooltip (the old legend's job).
 _COLUMN_TIPS = {
@@ -492,10 +510,12 @@ def _box(painter: QPainter, rect: QRect, state: str, kind: str | None = None) ->
     else:
         painter.setPen(QPen(QColor(TICK_OUTLINE), 1))
         painter.setBrush(QColor(ACCENT))
-    painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), 3, 3)
+    radius = 3 * UI_SCALE
+    painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), radius, radius)
     if state != 'off':
-        painter.setPen(QPen(QColor("#ffffff"), 2))
-        r = rect.adjusted(3, 3, -3, -3)
+        painter.setPen(QPen(QColor("#ffffff"), max(2, scaled(2))))
+        inset = scaled(3)
+        r = rect.adjusted(inset, inset, -inset, -inset)
         if state == 'on':
             painter.drawLine(r.left(), r.center().y(), r.left() + r.width() // 3, r.bottom())
             painter.drawLine(r.left() + r.width() // 3, r.bottom(), r.right(), r.top())
@@ -504,10 +524,10 @@ def _box(painter: QPainter, rect: QRect, state: str, kind: str | None = None) ->
     painter.restore()
 
 
-BOX = 14
+BOX = scaled(14)
 # The first column's left gutter: a sequence row's expand arrow sits in it,
 # and every row's checkbox starts right after it, so they line up.
-_ARROW_WIDTH = 20
+_ARROW_WIDTH = scaled(20)
 
 
 # ── Widgets ───────────────────────────────────────────────
@@ -525,6 +545,58 @@ def _combo_index(box: QComboBox, value: str) -> int:
     label), else as its text."""
     index = box.findData(value)
     return index if index >= 0 else box.findText(value)
+
+
+class _OverrideSpinBox(QSpinBox):
+    """An override number field (Samples, Comp frames): its minimum is
+    unset and shows as an empty field with a grey placeholder, like the
+    Camera's, so a number is typed straight in.
+
+    Qt's ``specialValueText`` showed the unset state as real text that had
+    to be selected away before typing (Remy, 2026-12-02). Empty is unset:
+    clearing the field sets it back (``settings.override_value``).
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._placeholder = ""
+
+    def placeholder(self) -> str:
+        return self._placeholder
+
+    def set_placeholder(self, text: str) -> None:
+        self._placeholder = text
+        self.lineEdit().setPlaceholderText(text)
+        # Wide enough to read the placeholder whole ("from scene: 32" was
+        # clipped to "om scene: 32").
+        self.updateGeometry()
+
+    def textFromValue(self, value: int) -> str:  # noqa: N802 (Qt's name)
+        return resolve.override_text(value, self.minimum())
+
+    def valueFromText(self, text: str) -> int:  # noqa: N802 (Qt's name)
+        value = resolve.override_value(text, self.minimum(), self.maximum())
+        return self.minimum() if value is None else value
+
+    def validate(self, text: str, pos: int):
+        if not text.strip():
+            return QValidator.Acceptable, text, pos
+        return super().validate(text, pos)
+
+    def _placeholder_width(self) -> int:
+        if not self._placeholder:
+            return 0
+        metrics = QFontMetrics(self.font())
+        # The line edit's frame and the stylesheet's padding either side.
+        return metrics.horizontalAdvance(self._placeholder) + scaled(24)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        size = super().sizeHint()
+        return QSize(max(size.width(), self._placeholder_width()), size.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        size = super().minimumSizeHint()
+        return QSize(max(size.width(), self._placeholder_width()), size.height())
 
 
 class _RefreshingComboBox(QComboBox):
@@ -807,7 +879,7 @@ class _GridDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
-        return QSize(size.width(), 28)
+        return QSize(size.width(), ROW_HEIGHT)
 
     def paint(self, painter: QPainter, option, index) -> None:
         dialog = self._dialog
@@ -846,7 +918,7 @@ class _CheckHeader(QHeaderView):
     """Column headers: the step's kind strip, its label, a tri-state checkbox,
     and — under the pointer — a chevron that collapses the column."""
 
-    HEIGHT = 56
+    HEIGHT = scaled(56)
 
     def __init__(self, dialog: "_ContextPane") -> None:
         super().__init__(Qt.Horizontal, dialog)
@@ -1172,7 +1244,7 @@ class _ContextPane(QWidget):
         self._filter = QLineEdit()
         self._filter.setPlaceholderText(f"Filter {self._context}…")
         self._filter.setClearButtonEnabled(True)
-        self._filter.setFixedWidth(200)
+        self._filter.setFixedWidth(scaled(200))
         self._filter.textChanged.connect(lambda *_a: self._apply_filter())
         row.addWidget(self._filter)
 
@@ -1253,18 +1325,18 @@ class _ContextPane(QWidget):
         header.setSectionsClickable(True)
         header.setStretchLastSection(True)
         header.setMinimumSectionSize(COLLAPSED_WIDTH)
-        header.resizeSection(0, 170)
+        header.resizeSection(0, scaled(170))
         # Wide enough for the header label ('environment', 'animation'),
-        # which _paint_header draws at 12px, and the collapse chevron beside
-        # it on hover; never narrower than a cell needs.
+        # which _paint_header draws at LABEL_FONT, and the collapse chevron
+        # beside it on hover; never narrower than a cell needs.
         label_font = QFont(FONT_FAMILY)
-        label_font.setPixelSize(12)
+        label_font.setPixelSize(LABEL_FONT)
         label_font.setBold(True)
         metrics = QFontMetrics(label_font)
         for index, column in enumerate(self._columns, start=1):
-            floor = 60 if column.kind == grid.PUBLISH else 86
+            floor = scaled(60 if column.kind == grid.PUBLISH else 86)
             self._widths[column.key] = max(
-                floor, metrics.horizontalAdvance(column.label) + 30,
+                floor, metrics.horizontalAdvance(column.label) + scaled(30),
             )
             header.setSectionResizeMode(index, QHeaderView.Fixed)
             header.resizeSection(
@@ -1452,7 +1524,10 @@ class _ContextPane(QWidget):
     def _chevron_rect(self, rect: QRect) -> QRect:
         """The collapse chevron's spot in a header section: bottom right,
         level with the checkbox and clear of the label."""
-        return QRect(rect.right() - 16, rect.bottom() - BOX - 10, 14, BOX + 4)
+        return QRect(
+            rect.right() - scaled(16), rect.bottom() - BOX - scaled(10),
+            scaled(14), BOX + scaled(4),
+        )
 
     def _chevron_hit(self, logical: int, rect: QRect, pos) -> bool:
         if not 1 <= logical <= len(self._columns):
@@ -1669,19 +1744,21 @@ class _ContextPane(QWidget):
     ) -> None:
         painter.setPen(QColor(TEXT_SECONDARY))
         font = QFont(FONT_FAMILY)
-        font.setPixelSize(12)
+        font.setPixelSize(LABEL_FONT)
         if logical == 0:
             box = QRect(rect.left() + _ARROW_WIDTH, rect.center().y() - BOX // 2, BOX, BOX)
             _box(painter, box, grid.tri_state(self._visible_keys(), self._ticks))
             painter.setFont(font)
             painter.drawText(
-                rect.adjusted(_ARROW_WIDTH + BOX + 8, 0, 0, 0),
+                rect.adjusted(_ARROW_WIDTH + BOX + scaled(8), 0, 0, 0),
                 Qt.AlignVCenter | Qt.AlignLeft, "All",
             )
             return
         if logical == self._warnings_column:
             painter.setFont(font)
-            painter.drawText(rect.adjusted(10, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, "Warnings")
+            painter.drawText(
+                rect.adjusted(scaled(10), 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, "Warnings",
+            )
             return
         column = self._columns[logical - 1]
         colour = QColor(KIND_COLOURS[column.kind])
@@ -1697,10 +1774,10 @@ class _ContextPane(QWidget):
             painter.setPen(QColor(TEXT_PRIMARY))
         painter.setFont(font)
         painter.drawText(
-            QRect(rect.left(), rect.top() + KIND_STRIP + 6, rect.width(), 18),
+            QRect(rect.left(), rect.top() + KIND_STRIP + scaled(6), rect.width(), scaled(18)),
             Qt.AlignCenter, column.label,
         )
-        box = QRect(rect.center().x() - BOX // 2, rect.bottom() - BOX - 8, BOX, BOX)
+        box = QRect(rect.center().x() - BOX // 2, rect.bottom() - BOX - scaled(8), BOX, BOX)
         _box(painter, box, grid.tri_state(self._visible_keys(column.key), self._ticks), column.kind)
         if hovered:
             chevron = self._chevron_rect(rect)
@@ -1710,13 +1787,13 @@ class _ContextPane(QWidget):
 
     def _paint_cell(self, painter, rect, item, column: int, is_group: bool) -> None:
         font = QFont(FONT_FAMILY)
-        font.setPixelSize(13)
+        font.setPixelSize(CELL_FONT)
         if is_group:
             group = item.data(0, _GROUP_ROLE)
             if column == 0:
                 painter.setPen(QColor(TEXT_SECONDARY))
                 small = QFont(FONT_FAMILY)
-                small.setPixelSize(10)
+                small.setPixelSize(SMALL_FONT)
                 painter.setFont(small)
                 painter.drawText(
                     QRect(rect.left(), rect.top(), _ARROW_WIDTH, rect.height()),
@@ -1728,15 +1805,15 @@ class _ContextPane(QWidget):
                 painter.setFont(font)
                 painter.setPen(QColor(TEXT_PRIMARY))
                 painter.drawText(
-                    rect.adjusted(_ARROW_WIDTH + BOX + 8, 0, 0, 0), Qt.AlignVCenter, group,
+                    rect.adjusted(_ARROW_WIDTH + BOX + scaled(8), 0, 0, 0), Qt.AlignVCenter, group,
                 )
             elif column == self._warnings_column:
-                font.setPixelSize(11)
+                font.setPixelSize(COUNT_FONT)
                 painter.setFont(font)
                 painter.setPen(QColor(TEXT_SECONDARY))
                 count = len([u for u in self._group_uris[group] if u not in self._hidden])
                 painter.drawText(
-                    rect.adjusted(10, 0, 0, 0), Qt.AlignVCenter,
+                    rect.adjusted(scaled(10), 0, 0, 0), Qt.AlignVCenter,
                     f"{count} {self._noun[count != 1]}",
                 )
             else:
@@ -1756,10 +1833,13 @@ class _ContextPane(QWidget):
                     # In the corner, so the checkbox stays centred under the
                     # header's.
                     small = QFont(FONT_FAMILY)
-                    small.setPixelSize(10)
+                    small.setPixelSize(SMALL_FONT)
                     painter.setFont(small)
                     painter.setPen(QColor(STALE_COLOUR))
-                    painter.drawText(rect.adjusted(0, 2, -4, 0), Qt.AlignTop | Qt.AlignRight, str(stale))
+                    painter.drawText(
+                        rect.adjusted(0, scaled(2), -scaled(4), 0), Qt.AlignTop | Qt.AlignRight,
+                        str(stale),
+                    )
             return
 
         uri = item.data(0, _URI_ROLE)
@@ -1769,21 +1849,23 @@ class _ContextPane(QWidget):
             painter.setFont(font)
             painter.setPen(QColor(TEXT_PRIMARY))
             painter.drawText(
-                rect.adjusted(_ARROW_WIDTH + BOX + 8, 0, 0, 0), Qt.AlignVCenter, item.text(0),
+                rect.adjusted(_ARROW_WIDTH + BOX + scaled(8), 0, 0, 0), Qt.AlignVCenter, item.text(0),
             )
             return
         if column == self._warnings_column:
             warnings = self._warnings.get(uri)
             if warnings:
-                font.setPixelSize(12)
+                font.setPixelSize(LABEL_FONT)
                 painter.setFont(font)
                 # A stale department alone is a note (the artist's call),
                 # in the quiet text colour; anything else stays amber.
                 calm = self._warning_tones.get(uri) == 'note'
                 painter.setPen(QColor(TEXT_SECONDARY if calm else WARNING_COLOUR))
                 painter.drawText(
-                    rect.adjusted(10, 0, -4, 0), Qt.AlignVCenter,
-                    painter.fontMetrics().elidedText("; ".join(warnings), Qt.ElideRight, rect.width() - 14),
+                    rect.adjusted(scaled(10), 0, -scaled(4), 0), Qt.AlignVCenter,
+                    painter.fontMetrics().elidedText(
+                        "; ".join(warnings), Qt.ElideRight, rect.width() - scaled(14),
+                    ),
                 )
             return
         step = self._columns[column - 1]
@@ -1802,7 +1884,8 @@ class _ContextPane(QWidget):
                 painter.setRenderHint(QPainter.Antialiasing, True)
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor("#ffffff" if ticked else GLYPH_COLOURS[state]))
-                painter.drawEllipse(QPointF(rect.center()) + QPointF(0.5, 0.5), 2.5, 2.5)
+                dot = 2.5 * UI_SCALE
+                painter.drawEllipse(QPointF(rect.center()) + QPointF(0.5, 0.5), dot, dot)
             return
         painter.setFont(font)
         painter.setPen(QColor("#ffffff" if ticked else GLYPH_COLOURS[state]))
@@ -2073,14 +2156,22 @@ class _ContextPane(QWidget):
             'spin': 'valueChanged', 'check': 'clicked',
             'combo': 'activated', 'toggle': 'activated', 'line': 'textEdited',
         }[kind]
-        getattr(widget, signal_name).connect(lambda *_a: self._changed())
         if kind == 'spin':
             # No user-only signal exists; the dialog's _seeding flag is
-            # what separates a user edit from a reseed.
-            widget.valueChanged.connect(
-                lambda *_a, e=entry: None if self._seeding else e.pin()
-            )
-        elif kind == 'check':
+            # what separates a user edit from a reseed. An override field
+            # emptied by hand is unset again, not pinned to "unset".
+            def spun(value, e=entry, w=widget):
+                if not self._seeding:
+                    if isinstance(w, _OverrideSpinBox) and value == w.minimum():
+                        e.seed(resolve.MIXED)
+                    else:
+                        e.pin()
+                self._changed()
+
+            widget.valueChanged.connect(spun)
+            return widget
+        getattr(widget, signal_name).connect(lambda *_a: self._changed())
+        if kind == 'check':
             widget.clicked.connect(lambda *_a, e=entry: e.pin())
         elif kind in ('combo', 'toggle'):
             # activated fires only on user interaction, unlike
@@ -2094,6 +2185,13 @@ class _ContextPane(QWidget):
             widget.textEdited.connect(lambda *_a, e=entry: e.pin())
         return widget
 
+    @staticmethod
+    def _new_spin(override: bool) -> QSpinBox:
+        """An override field's spin box (unset shows empty), else a plain one."""
+        if override:
+            return _OverrideSpinBox()
+        return QSpinBox()
+
     def _spin(
         self, key: str, low: int, high: int, *, override: bool = False,
         unset_text: str = FROM_SCENE_TEXT,
@@ -2104,19 +2202,20 @@ class _ContextPane(QWidget):
         carries ``specialValueText`` — Qt's own idiom for "no value". One
         step, not a far-away sentinel: the minimum is reachable by spinning,
         so anything further would let a bounded field (pre-roll, tiles) be
-        typed below its real lower bound. An override field parks on
-        ``unset_text`` instead (the caller then sets its own tooltip when
-        the scene is not what it follows).
+        typed below its real lower bound. An override field
+        (:class:`_OverrideSpinBox`) shows its unset step empty, with
+        ``unset_text`` as a placeholder (the caller then sets its own
+        tooltip when the scene is not what it follows).
         """
-        box = QSpinBox()
+        box = self._new_spin(override)
         # No arrows: the stylesheet left them as two dots that read as a
         # glitch. Typing, the arrow keys and the wheel (once focused) step it.
         box.setButtonSymbols(QAbstractSpinBox.NoButtons)
         box.setRange(low - 1, high)
         if override:
-            box.setSpecialValueText(unset_text)
+            box.set_placeholder(unset_text)
             box.setToolTip(
-                "Leave on ⟨from scene⟩ to render with the scene's own render "
+                "Leave empty to render with the scene's own render "
                 "settings; a value here overrides them on the farm."
             )
         else:
@@ -2128,7 +2227,10 @@ class _ContextPane(QWidget):
         self._register(key, box, 'spin')
         # Middle-drag steps it, as in Houdini; Ctrl + middle-click is the
         # row's ↺: back to each entity's own value.
-        value_ladder_qt.install(box, on_reset=lambda k=key: self._unpin((k,)))
+        value_ladder_qt.install(
+            box, default=box.minimum() if override else None,
+            on_reset=lambda k=key: self._unpin((k,)),
+        )
         return box
 
     def _check(
@@ -2178,7 +2280,7 @@ class _ContextPane(QWidget):
     def _revert(self, *keys: str) -> QPushButton:
         """A ↺ that returns its fields to the per-entity default."""
         button = QPushButton("↺")
-        button.setFixedWidth(24)
+        button.setFixedWidth(scaled(24))
         button.setStyleSheet("padding: 2px;")
         button.setToolTip("Use each entity's own configured value")
         button.clicked.connect(lambda: self._unpin(keys))
@@ -2804,7 +2906,7 @@ class _ContextPane(QWidget):
             override=True, unset_text=FULL_RANGE_TEXT,
         )
         frames_tip = (
-            "Leave on ⟨full range⟩ to comp every frame of the render ticked "
+            "Leave empty to comp every frame of the render ticked "
             "beside it, or, with no render, the frames the shot's renders on "
             "disk cover (else the shot's range with its rolls) — an "
             "export_comp's From Context. Type a "
@@ -3159,7 +3261,7 @@ class _ContextPane(QWidget):
                 tip += "\n\n" + "\n".join(lines)
             widget.setToolTip(tip)
             if label is None:
-                widget.setSpecialValueText(text or FROM_SCENE_TEXT)
+                widget.set_placeholder(text or FROM_SCENE_TEXT)
             else:
                 widget.setText(f"{label} ({text})" if text else label)
 
@@ -3631,7 +3733,7 @@ class _EditsPane(QWidget):
         side.addStretch(1)
         holder = QWidget()
         holder.setLayout(side)
-        holder.setFixedWidth(320)
+        holder.setFixedWidth(scaled(320))
         root.addWidget(holder)
 
     def set_backend(self, backend: str) -> None:
@@ -3813,6 +3915,14 @@ class SubmitJobsDialog(QDialog):
         self._summary = QLabel()
         self._summary.setStyleSheet(f"color: {TEXT_PRIMARY};")
         footer.addWidget(self._summary, 1)
+        # Which workers may take each step's jobs (#144): remembered, shown
+        # on the button and in the review, greyed with why off the farm.
+        self._worker_lists = worker_lists.normalize(self.ui['worker_lists'])
+        self._workers_btn = QPushButton()
+        self._workers_btn.setAutoDefault(False)
+        self._workers_btn.clicked.connect(self._on_workers)
+        footer.addWidget(self._workers_btn)
+        footer.addSpacing(12)
         self._cleanup = QCheckBox("Clean up old jobs")
         self._cleanup.setChecked(self.ui['cleanup'])
         self._cleanup.setToolTip(
@@ -3839,6 +3949,7 @@ class SubmitJobsDialog(QDialog):
         self._backend.setCurrentIndex(max(0, self._backend.findData(_saved_backend())))
         self._backend.currentIndexChanged.connect(self._on_backend_changed)
         footer.addWidget(self._backend)
+        self._update_workers_button()
         footer.addSpacing(12)
         close_btn = QPushButton("Close")
         close_btn.setAutoDefault(False)
@@ -3997,13 +4108,46 @@ class SubmitJobsDialog(QDialog):
     def _on_backend_changed(self, _index: int = 0) -> None:
         for pane in self._panes.values():
             pane.set_backend(self.backend())
+        self._update_workers_button()
 
     def where_text(self) -> str:
         """Where the review says the steps go."""
         where = "on the render farm" if self.backend() == "farm" else "on this machine"
+        where += worker_lists.where_text(self.submitted_worker_lists())
         if self._cleanup.isChecked():
             where += ", after cleaning up their old finished and failed jobs"
         return where
+
+    # ── Workers (#144) ────────────────────────────────────
+
+    def current_worker_lists(self) -> dict:
+        """The Workers... lists as set (``{step: WorkerList}``)."""
+        return dict(self._worker_lists)
+
+    def submitted_worker_lists(self) -> dict:
+        """The lists Submit sends: none to this machine."""
+        return worker_lists.for_backend(self._worker_lists, self.backend())
+
+    def _update_workers_button(self) -> None:
+        from tumblepipe.farm.backend import setup_problem
+        backend = self.backend()
+        problem = None if backend == "local" else setup_problem(backend)
+        enabled, tip = worker_lists.setting_state(backend, problem, self._worker_lists)
+        self._workers_btn.setText(worker_lists.button_text(self.submitted_worker_lists()) + "…")
+        self._workers_btn.setEnabled(enabled)
+        self._workers_btn.setToolTip(tip)
+
+    def set_worker_lists(self, lists: dict) -> None:
+        """Submit with ``lists`` from now on, and open on them next time."""
+        self._worker_lists = worker_lists.normalize(worker_lists.to_json(lists))
+        self.ui['worker_lists'] = worker_lists.to_json(self._worker_lists)
+        self._update_workers_button()
+
+    def _on_workers(self) -> None:
+        from .submit_workers import WorkersDialog
+        dialog = WorkersDialog(self._worker_lists, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.set_worker_lists(dialog.lists())
 
     def remember_backend(self) -> None:
         """Open on the same choice next time; a prefs file we cannot write only loses that."""
@@ -4034,6 +4178,9 @@ class SubmitJobsDialog(QDialog):
         submits. Retry submits the failed rows the same way.
         """
         _mark_scene_publishes(configs, self.backend())
+        # Each row carries the Workers... lists (none to this machine), so a
+        # retry of a failed row is sent with them too.
+        configs = worker_lists.attach(configs, self._worker_lists, self.backend())
         try:
             plan_path, process = start_submission(
                 configs, backend=self.backend(), cleanup=self._cleanup.isChecked(),

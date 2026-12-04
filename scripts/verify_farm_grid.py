@@ -429,6 +429,16 @@ def main() -> int:
             sheet = confirm_win._overlay.content()
             on_overlay = isinstance(sheet, ReviewSheet) and confirm_win._overlay.isVisibleTo(confirm_win)
             default = [b.text() for b in sheet.findChildren(mod.QPushButton) if b.isDefault()] if on_overlay else []
+            # The stale note is a short label, explained on hover, and leaves
+            # the list its room (Remy, 2026-12-02).
+            banner = sheet.stale_banner if on_overlay else None
+            labels = [w.text() for w in banner.findChildren(mod.QLabel)] if banner is not None else []
+            stale_label_ok = (
+                labels == [mod.stale_words.STALE_REVIEW_LABEL]
+                and banner.toolTip() == mod.stale_words.stale_banner(1, confirm_dlg._noun)
+                and sheet.tick_button is not None
+                and sheet.table.minimumHeight() > banner.sizeHint().height()
+            )
             # Enter on the window under the card must not start a second review.
             confirm_win._on_submit()
             again = confirm_win._overlay.content() is sheet
@@ -446,6 +456,8 @@ def main() -> int:
               on_overlay and len(default) == 1 and default[0].startswith("Submit"),
               f"{type(sheet).__name__}: {default}")
         check("16. Submit on the window under the review does nothing", again)
+        check("16. the stale note is a short label with its explanation as a tooltip",
+              stale_label_ok, f"{labels}")
         check("16. Back submits nothing, changes no tick and closes the card", back_ok)
         check("16. Tick stale publishes ticks exactly the stale departments, submits nothing",
               missing and not submitted and confirm_win._overlay.content() is None

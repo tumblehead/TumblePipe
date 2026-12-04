@@ -222,7 +222,31 @@ change reaches. A foundation (the
 the full suite and says so. A path that maps to nothing (no test or stage
 imports or names it, no crate) is a WARNING naming the rule to add in
 `.ci/changed_area.py`, not a full suite: nothing reads it, so the full suite
-would not exercise it either. The whole output goes to a log file whose path
+would not exercise it either.
+
+**Which properties run (minigun footprints).** Every minigun run of
+preflight records `.minigun/footprints.json` (gitignored): the project files
+each property really ran. `--changed` and `--release` then pass
+`--footprints .minigun/footprints.json --since <base>` (the same base the mode
+compares with) and minigun runs only the properties the changed Python files
+reach, committed or not, plus any property without a footprint; it prints how
+many that is. minigun must import every test module to do that, which costs about 70 s
+more (minigun 7.1.2: 130 s against 57 s for a one-line body edit), so `.ci/footprint_modules.py` first reads the footprints file and
+limits the run to the modules whose footprints hold a changed file (or whose
+files changed since they were recorded, or that it does not know); a change
+outside function bodies, or a new Python file, loads every module. A partial run merges into the file (it updates what it
+evaluated, keeps the rest), so it stays current. `.ci/changed_area.py` still
+chooses every other stage, and it still chooses the modules for paths a
+footprint cannot see (data files, the project template, `hpm.toml`, HDAs: those
+run by name, with the two whole-tree scans). It forces the FULL suite, without
+footprint selection, for a foundation path (`util`, `config`, a `tests/_*.py`
+helper, the template) and for a base that is a range. No footprint file yet (a
+fresh clone): the first run is the full suite and records it. `--full`
+(`--only tests`) refreshes the footprints too. A footprint misses data files and
+inputs not yet drawn, so the full run stays an occasional habit; delete the file
+to record again.
+
+The whole output of a run goes to a log file whose path
 is printed; read it instead of tailing. How the mapping works, and why it is
 derived from the tests' imports rather than listed, is in `tests/README.md`
 ("Before a push: only the changed area").
@@ -378,8 +402,7 @@ headless from their imports but argparse-require a project. Preflight says
 how many it skipped rather than implying full coverage.
 
 `qt` runs the `scripts/verify_*.py` harnesses that drive real PySide6
-widgets offscreen with no Houdini (`QT_HARNESSES` in `.ci/preflight.py`, 24
-of 78), four at a time, and prints ok or FAILED per script with the tail of a
+widgets offscreen with no Houdini (`QT_HARNESSES` in `.ci/preflight.py`), four at a time, and prints ok or FAILED per script with the tail of a
 failure's output. Each runs as
 `uv run --no-project --python 3.12 --with pyside6 --with usd-core python scripts/<name>`
 with `QT_QPA_PLATFORM=offscreen`, this checkout's `python/` and
@@ -396,7 +419,7 @@ runs it).
 
 `hython` runs the harnesses that import `hou` and need no arguments, and
 `verify_entity_editor_proxy_gc`, which imports none but pins a crash in
-Houdini's own PySide (`HYTHON_HARNESSES`, 42 of 78) under the newest
+Houdini's own PySide (`HYTHON_HARNESSES`) under the newest
 installed Houdini's hython
 (22.x, or `$HPM_HOUDINI_MAJORS`), three at a
 time since each takes a licence, and prints ok, FAILED (with the tail of

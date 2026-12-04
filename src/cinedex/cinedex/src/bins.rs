@@ -196,6 +196,17 @@ pub fn held_target(row: &Target, picked: &[usize]) -> Target {
     }
 }
 
+/// The item a right press on a row that names `row` picks before its menu
+/// opens (TP #143), as the timeline's clips are: an item not among the
+/// `picked` becomes the one picked; one of them keeps the picks (None), so
+/// the menu acts on them all. A sequence's row picks nothing.
+pub fn menu_pick(row: &Target, picked: &[usize]) -> Option<usize> {
+    match row {
+        Target::Item(index) if !picked.contains(index) => Some(*index),
+        _ => None,
+    }
+}
+
 /// A grid tile clicked with Ctrl (Cmd) held: `index` joins the picked
 /// items, or leaves them. The picks after, and the pick: the tile when it
 /// joined, else the last of those left.
@@ -602,12 +613,20 @@ mod tests {
             }
             let held = held_target(&Target::Item(clicked), &now);
             if now.len() > 1 && now.contains(&clicked) {
-                prop_assert_eq!(held, Target::Items(now.clone()));
+                prop_assert_eq!(held.clone(), Target::Items(now.clone()));
             } else {
-                prop_assert_eq!(held, Target::Item(clicked));
+                prop_assert_eq!(held.clone(), Target::Item(clicked));
             }
             let name = Target::Sequence("A".into());
-            prop_assert_eq!(held_target(&name, &now), name);
+            prop_assert_eq!(held_target(&name, &now), name.clone());
+            // A right press picks a row not picked, alone; on a picked row
+            // the picks stay, and the menu holds them all (TP #143).
+            let pick = menu_pick(&Target::Item(clicked), &now);
+            prop_assert_eq!(pick, (!now.contains(&clicked)).then_some(clicked));
+            let after = pick.map_or_else(|| now.clone(), |p| picked(Some(p), &BTreeSet::new()));
+            prop_assert!(after.contains(&clicked));
+            prop_assert_eq!(held_target(&Target::Item(clicked), &after), held);
+            prop_assert_eq!(menu_pick(&name, &now), None);
             // Items go into the cut in the bin's order, each once, and one
             // the bin no longer has is left out.
             let jumbled: Vec<usize> = now.iter().rev().chain(now.iter()).copied().collect();

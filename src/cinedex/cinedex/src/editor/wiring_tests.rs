@@ -741,7 +741,9 @@ proptest! {
         let state = bench.editor.clip_menu_state(clip, frame).expect("the clip is there");
         let entries = clip_menu::entries(&state);
         prop_assert!(!entries.is_empty());
-        let changes = |message: &Message| matches!(message, Message::Edit(_) | Message::Lift | Message::RippleDelete | Message::CloseGap(_));
+        let changes = |message: &Message| {
+            matches!(message, Message::Edit(_) | Message::Lift | Message::RippleDelete | Message::CutClips | Message::PasteClips | Message::CloseGap(_))
+        };
         if read_only {
             prop_assert!(!entries.iter().any(|(_, m)| changes(m)), "a published cut is offered a change");
         }

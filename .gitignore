@@ -51,3 +51,6 @@ otls/backup/
 # tumblepipe_pipeline.json stays tracked and shipped.
 radial_menus/tumblepipe_recipes.json
 radial_menus/tumblepipe_asset_favorites.json
+
+# minigun footprints (preflight --changed/--release select properties by them)
+.minigun/

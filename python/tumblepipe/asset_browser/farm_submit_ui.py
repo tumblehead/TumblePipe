@@ -42,14 +42,14 @@ from PySide6.QtWidgets import (
 
 from tumbletrove.asset_browser.core.theme import (
     ACCENT, BG_DARK, BG_DARKEST, BG_MID, BORDER, FONT_BODY, FONT_FAMILY,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    TEXT_PRIMARY, TEXT_SECONDARY, UI_SCALE, scaled,
 )
 
 from tumblepipe.farm.submit import grid
 from tumblepipe.farm.submit import plan as submit_plan
 from tumblepipe.farm.submit import progress as submit_progress
 from tumblepipe.farm.submit.review import ReviewRow, can_submit, review_lines, review_order
-from tumblepipe.farm.submit.stale import stale_banner
+from tumblepipe.farm.submit.stale import STALE_REVIEW_LABEL, stale_banner
 
 log = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ class FolderTabBar(QTabBar):
     baseline does too.
     """
 
-    TAB_HEIGHT = 34
+    TAB_HEIGHT = scaled(34)
     LINE = 2
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -116,7 +116,7 @@ class FolderTabBar(QTabBar):
 
     def tabSizeHint(self, index: int) -> QSize:
         metrics = QFontMetrics(self._tab_font(True))
-        return QSize(metrics.horizontalAdvance(self.tabText(index)) + 40, self.TAB_HEIGHT)
+        return QSize(metrics.horizontalAdvance(self.tabText(index)) + scaled(40), self.TAB_HEIGHT)
 
     def minimumTabSizeHint(self, index: int) -> QSize:
         return self.tabSizeHint(index)
@@ -197,7 +197,7 @@ class _SectionHeader(QWidget):
 
     clicked = Signal()
 
-    HEIGHT = 36
+    HEIGHT = scaled(36)
 
     def __init__(self, title: str, colour: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -243,18 +243,19 @@ class _SectionHeader(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         rect = self.rect()
         # Chevron: a small triangle, pointing down when open.
-        cx, cy = 16, rect.center().y() + 0.5
+        cx, cy = scaled(16), rect.center().y() + 0.5
+        s = UI_SCALE
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(TEXT_PRIMARY if self._hover else TEXT_SECONDARY))
         path = QPainterPath()
         if self._expanded:
-            path.moveTo(cx - 4.5, cy - 2.5)
-            path.lineTo(cx + 4.5, cy - 2.5)
-            path.lineTo(cx, cy + 3)
+            path.moveTo(cx - 4.5 * s, cy - 2.5 * s)
+            path.lineTo(cx + 4.5 * s, cy - 2.5 * s)
+            path.lineTo(cx, cy + 3 * s)
         else:
-            path.moveTo(cx - 2.5, cy - 4.5)
-            path.lineTo(cx + 3, cy)
-            path.lineTo(cx - 2.5, cy + 4.5)
+            path.moveTo(cx - 2.5 * s, cy - 4.5 * s)
+            path.lineTo(cx + 3 * s, cy)
+            path.lineTo(cx - 2.5 * s, cy + 4.5 * s)
         path.closeSubpath()
         painter.drawPath(path)
 
@@ -264,15 +265,18 @@ class _SectionHeader(QWidget):
         painter.setFont(title_font)
         painter.setPen(QColor(TEXT_PRIMARY))
         title_width = QFontMetrics(title_font).horizontalAdvance(self._title)
-        painter.drawText(QRect(30, 0, title_width + 2, rect.height()), Qt.AlignVCenter, self._title)
+        title_left = scaled(30)
+        painter.drawText(
+            QRect(title_left, 0, title_width + 2, rect.height()), Qt.AlignVCenter, self._title,
+        )
 
         if self._summary:
             summary_font = QFont(FONT_FAMILY)
             summary_font.setPixelSize(FONT_BODY - 1)
             painter.setFont(summary_font)
             painter.setPen(QColor(self._colour))
-            left = 30 + title_width + 14
-            room = rect.width() - left - 12
+            left = title_left + title_width + scaled(14)
+            room = rect.width() - left - scaled(12)
             text = QFontMetrics(summary_font).elidedText(self._summary, Qt.ElideRight, max(0, room))
             painter.drawText(QRect(left, 0, room, rect.height()), Qt.AlignVCenter | Qt.AlignRight, text)
         painter.end()
@@ -452,12 +456,15 @@ class Overlay(QWidget):
 
 # A row's steps, painted as small pills in their kind's colour.
 STEPS_ROLE = Qt.UserRole + 20
-CHIP_HEIGHT = 20
+CHIP_HEIGHT = scaled(20)
+#: A chip's padding either side of its label, and the gap to the next.
+CHIP_PAD = scaled(8)
+CHIP_GAP = scaled(5)
 
 
 def chips_width(steps: Sequence[tuple[str, str]], font: QFont) -> int:
     metrics = QFontMetrics(font)
-    return sum(metrics.horizontalAdvance(label) + 16 + 5 for _kind, label in steps)
+    return sum(metrics.horizontalAdvance(label) + 2 * CHIP_PAD + CHIP_GAP for _kind, label in steps)
 
 
 def paint_chips(painter: QPainter, rect: QRect, steps: Sequence[tuple[str, str]], font: QFont) -> None:
@@ -469,7 +476,7 @@ def paint_chips(painter: QPainter, rect: QRect, steps: Sequence[tuple[str, str]]
     x = rect.left()
     top = rect.center().y() - CHIP_HEIGHT // 2
     for shown, (kind, label) in enumerate(steps):
-        width = metrics.horizontalAdvance(label) + 16
+        width = metrics.horizontalAdvance(label) + 2 * CHIP_PAD
         if x + width > rect.right() and shown:
             more = f"+{len(steps) - shown}"
             painter.setPen(QColor(TEXT_SECONDARY))
@@ -478,10 +485,11 @@ def paint_chips(painter: QPainter, rect: QRect, steps: Sequence[tuple[str, str]]
         chip = QRectF(x, top, width, CHIP_HEIGHT)
         painter.setPen(QPen(QColor(KIND_COLOURS.get(kind, ACCENT)), 1))
         painter.setBrush(QColor(KIND_FILLS.get(kind, ACCENT)))
-        painter.drawRoundedRect(chip.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
+        radius = CHIP_HEIGHT / 2 - 1
+        painter.drawRoundedRect(chip.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
         painter.setPen(QColor("#ffffff"))
         painter.drawText(chip, Qt.AlignCenter, label)
-        x += width + 5
+        x += width + CHIP_GAP
     painter.restore()
 
 
@@ -496,14 +504,15 @@ class _ChipDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         steps = index.data(STEPS_ROLE) or []
-        return QSize(chips_width(steps, self._font) + 12, 30)
+        return QSize(chips_width(steps, self._font) + scaled(12), scaled(30))
 
     def paint(self, painter, option, index) -> None:
         steps = index.data(STEPS_ROLE)
         if not steps:
             super().paint(painter, option, index)
             return
-        paint_chips(painter, option.rect.adjusted(6, 0, -6, 0), steps, self._font)
+        pad = scaled(6)
+        paint_chips(painter, option.rect.adjusted(pad, 0, -pad, 0), steps, self._font)
 
 
 def _list_style() -> str:
@@ -529,8 +538,8 @@ QHeaderView::section {{
 
 def _fit_rows(table: QTreeWidget, rows: int) -> None:
     """As tall as its rows, up to a screenful; the card scrolls it beyond."""
-    tall = 40 + 31 * max(1, rows)
-    table.setMinimumHeight(min(360, tall))
+    tall = scaled(40) + scaled(31) * max(1, rows)
+    table.setMinimumHeight(min(scaled(360), tall))
     table.setMaximumHeight(tall)
 
 
@@ -548,9 +557,10 @@ def _subtitle(text: str) -> QLabel:
 
 
 def _banner(colour: str, text: str, action: QPushButton | None = None,
-            text_colour: str | None = None) -> QWidget:
+            text_colour: str | None = None, tooltip: str = "") -> QWidget:
     """A one-line notice with a coloured edge, and an optional action at its
-    end. The text takes the edge's colour unless ``text_colour`` names one."""
+    end. The text takes the edge's colour unless ``text_colour`` names one;
+    ``tooltip`` explains it on hover."""
     box = QFrame()
     box.setObjectName("farmBanner")
     box.setAttribute(Qt.WA_StyledBackground, True)
@@ -559,9 +569,12 @@ def _banner(colour: str, text: str, action: QPushButton | None = None,
         f" border-left: 3px solid {colour}; border-radius: 4px; }}"
     )
     layout = QHBoxLayout(box)
-    layout.setContentsMargins(12, 8, 8, 8)
+    layout.setContentsMargins(scaled(12), scaled(8), scaled(8), scaled(8))
     label = QLabel(text)
     label.setWordWrap(True)
+    if tooltip:
+        box.setToolTip(tooltip)
+        label.setToolTip(tooltip)
     label.setStyleSheet(f"color: {text_colour or colour}; font-weight: 600;")
     layout.addWidget(label, 1)
     if action is not None:
@@ -615,6 +628,7 @@ class ReviewSheet(QWidget):
                 f"or untick {'it' if n == 1 else 'them'} first.",
             ))
         self.tick_button: QPushButton | None = None
+        self.stale_banner: QWidget | None = None
         if stale:
             n = len(stale)
             self.tick_button = QPushButton("Tick stale publishes")
@@ -624,12 +638,17 @@ class ReviewSheet(QWidget):
                 "the grid, so the previews show fresh publishes"
             )
             self.tick_button.clicked.connect(self.tick_stale_requested)
-            root.addWidget(_banner(
+            # A short label, the explanation on hover: the long sentence
+            # wrapped into a box that took the list's room (Remy, 2026-12-02).
+            self.stale_banner = _banner(
                 STALE_COLOUR,
-                stale_banner(n, noun),
+                STALE_REVIEW_LABEL,
                 self.tick_button,
                 text_colour=TEXT_PRIMARY,
-            ))
+                tooltip=stale_banner(n, noun),
+            )
+            self.stale_banner.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            root.addWidget(self.stale_banner)
 
         self.table = QTreeWidget()
         self.table.setStyleSheet(_list_style())
@@ -734,8 +753,8 @@ QProgressBar {{
     background-color: {BG_DARKEST};
     border: 1px solid {BORDER};
     border-radius: 4px;
-    min-height: 26px;
-    max-height: 26px;
+    min-height: {scaled(26)}px;
+    max-height: {scaled(26)}px;
     color: {TEXT_PRIMARY};
     font-weight: 600;
     text-align: center;

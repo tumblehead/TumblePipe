@@ -9,3 +9,4 @@ Tools.shelf	Tools.shelf
 IconImage	IconImage
 OnCreated	OnCreated
 ExtraFileOptions	ExtraFileOptions
+OnLoaded	OnLoaded

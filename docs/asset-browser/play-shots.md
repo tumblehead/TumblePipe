@@ -654,7 +654,9 @@ yet**: the UI toolkit does not hand dropped files to the app. Everything
 behind it is built (the same import, then the clips put on the track and
 frame under the pointer), so it arrives with the toolkit's next step.
 
-Right-click a row of either bin for its menu. On a shot, several picked
+Right-click a row of either bin for its menu. A row that is not picked
+is picked first, alone, as a click picks it; a row that is one of several
+picked keeps them picked, and the menu is for them all. On a shot, several picked
 rows, or a sequence's name: **Insert at Playhead** and **Overlay at
 Playhead** (not on a read-only edit), **Open in Houdini** with the shot's
 workfiles (one shot), **Farm Submit…**, **Reveal in File Browser** (the
@@ -767,6 +769,15 @@ against the hatching of a neighbour. The ruler marks the markers, the
 playhead, and in a lighter strip the frames already decoded. Amber means *now*: the playhead, the timecode, a
 clip being dragged.
 
+Each frame is a cell of the ruler, and everything that names a frame
+stands on its left edge: its tick, a clip that starts on it, the cut a
+split makes there, a marker or review mark on it, and the playhead while
+it is shown. So **Split at Playhead** cuts exactly under the playhead.
+Zoomed in, the ruler shades the frame shown, right of the playhead, and a
+click anywhere on a frame goes to that frame. (Up to 1.145 the playhead
+was drawn in the middle of its frame, half a frame right of the ticks and
+of where a split cut.)
+
 - Click or drag on the ruler to seek; a click on empty track seeks too. A
   click past the last clip parks on the cut's end (one past its last
   frame), where an Insert appends.
@@ -825,13 +836,18 @@ clip being dragged.
   Always: hide or
   show the audio tracks, **Select All** and **Fit Timeline**. A published
   edit offers only the rows that change nothing. (A right-click on a clip
-  opens the clip's own menu, below. There is no Paste: the editor has no
-  copy yet.)
+  opens the clip's own menu, below, with Cut, Copy and Paste.)
 - Right-click a clip, any clip (a shot's, a media item's, a slug, a
   sound), for what the edit can do to it. The right-click selects the clip
   first, as a click does: a clip that was not selected becomes the only
   one, and one that was keeps the selection it is part of. The rows, each
   only where it applies:
+  - **Cut**, **Copy** and **Paste at Playhead**, as Ctrl+C and Ctrl+V on
+    the tracks: Copy (on any edit, a published one too) keeps the selected
+    clips for Paste; Cut keeps them and takes them out, as Delete does;
+    Paste, once something is copied, puts them on their own tracks with
+    the first at the playhead. Each that changes the cut is one step of
+    undo.
   - **Split Here**, at the frame you clicked, when that is not the clip's
     first frame; **Split at Playhead** too, when the playhead is over the
     clip at another frame.

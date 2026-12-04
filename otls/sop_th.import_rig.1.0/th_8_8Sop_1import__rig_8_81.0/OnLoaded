@@ -1,0 +1,3 @@
+import tumblepipe.pipe.houdini.sops.import_rig as th_node
+
+th_node.on_loaded(kwargs['node'])

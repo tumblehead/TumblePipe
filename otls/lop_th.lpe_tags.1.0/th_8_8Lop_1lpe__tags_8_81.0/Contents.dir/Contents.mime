@@ -4470,11 +4470,9 @@ Content-Type: text/plain
       defaultString = \"\"
       flags = 0
       start = 41.666666666666664
-      segment { length = 0 expr = "from tumblepipe.pipe.houdini import prim_queries
+      segment { length = 0 expr = "from tumblepipe.pipe.houdini.lops import lpe_tags
 
-node = hou.node('../IN_stage')
-root = node.stage().GetPseudoRoot()
-return ' '.join(prim_queries.list_lpe_tags(root))" language = python }
+return ' '.join(lpe_tags.cooked_lpe_tags(hou.node('../IN_stage')))" language = python }
     }
   }
 
@@ -9736,23 +9734,8 @@ Content-Type: text/plain
       flags = 0
       segment { options = {	 autoslope  ai ao }
 
-	 length = 0 accel = 0.33333333333333331 0.33333333333333331 expr = "from tumblepipe.pipe.houdini import prim_queries
-
-try:
-    hda = hou.node(\"..\")
-    source = hou.node(\"../define_lpetags\")
-    stage = source.stage() if source is not None else None
-    if stage is None: return \"\"
-    tag_names = [
-        hda.parm(\"lpetag%d\" % i).eval()
-        for i in range(hda.parm(\"tags\").eval())
-        if hda.parm(\"enable%d\" % i).eval()
-    ]
-    missing = prim_queries.unmatched_lpe_tags(stage.GetPseudoRoot(), tag_names)
-    if not missing: return \"\"
-    return \"No light carries: %s. Check the Lights pattern - no beauty_<tag> AOV is built for a tag nothing carries.\" % \", \".join(missing)
-except Exception:
-    return \"\"
+	 length = 0 accel = 0.33333333333333331 0.33333333333333331 expr = "from tumblepipe.pipe.houdini.lops import lpe_tags
+return lpe_tags.status_warning(hou.node(\"..\"))
 " language = python }
     }
   }

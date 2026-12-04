@@ -822,6 +822,11 @@ proptest! {
         screen.right_press(&mut bench.editor, at);
         prop_assert_eq!(bench.editor.bin_state.more.menu.clone().map(|m| m.0), Some(target.clone()));
         prop_assert_eq!(&bench.editor.bin_state.drag, &Drag::Idle, "a right press held the row");
+        // The row right-pressed is picked (alone, when it was not picked),
+        // and the rows picked with it stay picked (TP #143).
+        if kind < 2 {
+            prop_assert_eq!(bench.editor.bin_picked(), goes.clone(), "the right-pressed row is not what is picked");
+        }
         prop_assert_eq!(bench.editor.doc.edit.clone(), before.clone(), "opening the menu changed the cut");
         let state = bench.editor.bin_menu_state(&target);
         prop_assert_eq!((state.count, state.shots, state.writable), (goes.len(), true, !read_only));

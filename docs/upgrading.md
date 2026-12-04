@@ -5,6 +5,178 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.146.0
+
+### th::cache follows a moved project
+
+Cache and Load wrote the version's absolute path into the File Cache inside
+th::cache, and scenes saved it. A project moved to another drive (or opened
+where the share is mounted elsewhere) kept reading its caches from the old
+place, while **Open Location** showed the new one. The inner file is now the
+version folder as a storage URI (`project:/...` or `proxy:/...`), resolved
+each time Houdini reads the parm, then the file name with its `$F4`:
+
+```
+`pythonexprs("__import__('tumblepipe.pipe.houdini.cache', fromlist=['cache_folder']).cache_folder('project:/assets/SET/MainDesert/model/cache/landscape/v0001')")`/v0001.$F4.bgeo.sc
+```
+
+- Scenes saved with an absolute path heal when they open (the HDAs'
+  OnLoaded, once the scene has loaded): the same cache name, version and
+  file, in the node's cache folder where the project is now. Nothing needs
+  re-caching; save the scene to keep the new form. Pressing **Load** heals a
+  node too.
+- A path typed into the inner File Cache by hand, and caches whose name is
+  not a valid URI segment (a space in it), keep their absolute path.
+- Scripts that read the inner cache's `file` parm get the expression
+  unexpanded; `eval()` it for the path.
+
+### Imported renders, rigs and root defaults follow a moved project
+
+Four more nodes saved the absolute path of the file they import, and kept
+reading the old drive after the project moved, as th::cache did:
+th::import_render's File COPs (the render's frames), th::import_rig's inner
+File SOP and th::layout_rigs' rig File SOPs (the published rig), and the
+root defaults Sublayer in th::render_debug's dive. Each now holds the file's
+folder as a storage URI (`render:/...`, `export:/...`, `config:/...`),
+resolved each time Houdini reads the parm, then the file name with its frame
+token (`$F4`, or the held-frame expression):
+
+```
+`pythonexprs("__import__('tumblepipe.pipe.houdini.project_paths', fromlist=['folder']).folder('render:/shots/SQ010/SH0010/lighting/default/v0002/beauty')")`/beauty.$F4.exr
+```
+
+- Scenes saved with an absolute path heal when they open (each HDA's
+  OnLoaded, once the scene has loaded; th::import_rig, th::layout_rigs and
+  th::render_debug get an OnLoaded for it): the same file under the storage
+  root whose folder name the old path passes through, if it is there on
+  disk. Nothing needs re-importing; save the scene to keep the new form.
+  Import, Build and Render Debug write the new form too.
+- A path that is not under one of the project's storage roots, or whose
+  folder is not a valid URI (a space in a name), keeps its absolute path; a
+  saved path with no counterpart on disk is left as it was.
+- `tumblepipe.pipe.houdini.project_paths` is the helper (`portable`,
+  `heal`, `folder`); scripts that read these parms get the expression
+  unexpanded, `eval()` them for the path.
+- `render_stage.add_root_defaults` is the root defaults step of
+  `build_render_stage_graph`, split out; the graph is unchanged.
+
+### Recover Crashed Workfile finds the workfile again
+
+Since v1.137.0, **File ▸ Recover Crashed Workfile** listed every crash file
+as "No workfile of this project", so **Recover as New Version** stayed off
+even for a workfile of the open project. The window looked the workspaces
+up through the `tumblepipe.api` module, which has no `storage` (the client
+is `tumblepipe.api.api`), and that error was read as "no match". It now
+looks them up through the project, and the start-up notice offers crash
+files with unsaved work again. There is nothing to do: crash files already
+in the folder are matched the next time the window opens.
+
+- `pipe.crash_files.match_workfile` still skips a workspace whose
+  `context.json` cannot be read, but raises when its `resolve` fails; the
+  Recover window shows that error instead of listing every crash file as
+  no workfile.
+
+### th::lpe_tags no longer cooks the shot to draw its Status
+
+Selecting a th::lpe_tags node, changing one of its parms, or opening a
+scene where it was the current node no longer cooks the whole shot from the
+parameter pane: **Status** reads the stage the node's last cook built, and
+says nothing until the node has cooked. The tags the render var loop reads
+are scanned once per cook (and several times faster), and **Generate LPEs
+from scene** cooks its input once and writes the rows in one change.
+
+- The rows, the render vars and the AOVs the node builds are unchanged.
+- Status reports a Generate press as *Last Generate made 2 tags from 2
+  lights.* or *Last Generate found no lights in …*, where it said
+  *Generated …* and *No lights found in …*: the report is saved with the
+  scene, and on a later open it read like a fresh scan that had failed.
+  Scripts that matched the old wording match the new one.
+- `prim_queries.missing_lpe_tags(tag_names, present)` is new;
+  `unmatched_lpe_tags` keeps its signature.
+
+### Farm Submit: override fields are empty when unset
+
+Farm Submit's override number fields (Render **Samples**, Comp's first and
+last frame) show their unset state as an empty field with a grey
+placeholder (`from scene: 32`, `⟨full range⟩`) instead of Qt's special
+value text, so a number is typed straight in and clearing the field sets
+it back. The values are unchanged: unset is still the field's minimum and
+sends nothing, so remembered settings and submissions are as before.
+
+- Scripts that read the placeholder through the spin box's
+  `specialValueText()` read `placeholder()` (or
+  `lineEdit().placeholderText()`) instead; `specialValueText()` is empty
+  on these fields now.
+- The review's stale notice is the label **Stale Publishes**
+  (`farm.submit.stale.STALE_REVIEW_LABEL`); `stale_banner()` is its
+  tooltip.
+
+### Cinedex: the playhead stands on its frame's edge, where a cut lands
+
+On the Cinedex timeline the playhead, the markers and the review marks
+were drawn half a frame right of their frame, in the middle of its cell,
+while the ruler's ticks, the clips' edges and a split were on the frame's
+left edge. Zoomed in, the playhead stood between two ticks, and Split at
+Playhead cut half a frame left of it (Remy, 2026-12-02). Now everything
+that names a frame is on that frame's left edge: the playhead is on the
+tick of the frame shown, and a split at the playhead cuts exactly under
+it. Zoomed in, the ruler shades the frame shown, right of the playhead.
+Pressing anywhere on a frame still goes to that frame. Markers and review
+marks are where they were in the edit; only where they are drawn moved.
+
+### Cinedex: right-click menus pick what they are for (TP #143)
+
+A right-click on a clip now also offers **Cut**, **Copy** and (once
+clips are copied) **Paste at Playhead**, as Ctrl+C and Ctrl+V do. A
+right-click on a row of the Shots or Media bin that is not picked now picks
+it first, as a clip right-clicked on the timeline is; on a picked row the
+picks stay and the menu acts on them all.
+
+### Farm Manager: panel toggles, folded filters, Workers, Ctrl+O (TP #144, #145, #146)
+
+The Farm Manager's filters now fold away under a **Filters** button, and
+they start folded: *Show*, *Only mine*, *Only <project>* and *Hide
+finished* are a click away, and the button counts any that are not at
+their defaults (*Filters (1)*). The name filter stays on the toolbar.
+Toggle buttons on the toolbar show and hide *Job details*, *Tasks*, *Log*
+and the new *Workers* panel; the first time, the window opens as before,
+with Workers hidden. Both are remembered per user, in a new
+`farm_manager` entry of `pipeline_prefs.json`. **Ctrl+O** opens the
+selected job's output folder. See [The Farm Manager](deadline.md#the-farm-manager).
+
+- Right-click farm jobs ▸ **Workers…** changes which workers may take
+  them: Deadline's job worker list (`SetJobMachineLimitListedSlaves`).
+  The job details show it under *Scheduling* ▸ *Workers*. Nothing changes
+  for a job until you use it.
+- For scripts: `tumblepipe.farm.manager.rows.JobRow` has a new field,
+  `worker_list` (a `farm.manager.workers.WorkerList`, empty for a local
+  job), read from `Props.ListedSlaves` and `Props.White`.
+  `ManagerWindow._build_filters` now builds only the folding row; the
+  toolbar is `_build_toolbar`. `deadline_jobs` gains `fetch_workers`,
+  `send_worker_list` and `set_worker_lists`.
+
+### Farm Submit: workers per step (TP #144)
+
+Farm Submit has a **Workers…** button beside **Clean up old jobs**: per
+step (Publish, Render, Denoise, Comp, Playblast, Movies and posts), which
+of the farm's workers may take its jobs, as a deny list (every worker but
+the unticked ones) or an allow list (only the ticked ones). Jobs are
+submitted with their step's list as Deadline's `Whitelist` or `Blacklist`,
+and the jobs farm jobs submit later (a stage job's renders, say) get
+theirs too. See [Workers per step](asset-browser/submit-jobs.md#workers-per-step).
+Until you set a list, nothing changes: every job is submitted as before.
+
+- Remembered per user in `pipeline_prefs.json`, under `farm_submit` ▸
+  `ui` ▸ `worker_lists`.
+- Greyed for **Run on: This machine** and without a Deadline Client.
+  Node **Submit** buttons and the publish dialog submit with no lists.
+- For scripts: a Farm Submit row's settings may carry `worker_lists`
+  (`farm.worker_lists.to_json`), which `batch_submit.submit_entity_batch`
+  applies. Jobs carry the lists in their env file as
+  `TH_FARM_WORKER_LISTS`; `farm.deadline.farm_job` applies them (also
+  `apply_worker_lists`), and `farm.job.Job` has `listed_workers` and
+  `workers_allowed`.
+
 ## v1.145.0
 
 ### TumbleView now comes as its own package

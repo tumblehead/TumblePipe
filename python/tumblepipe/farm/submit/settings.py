@@ -791,6 +791,33 @@ PER_ENTITY_TEXT = "⟨per entity⟩"
 FROM_SCENE_TEXT = "⟨from scene⟩"
 
 
+# An override number field (Samples, Comp frames) parks on one step below
+# its lowest value for "unset", shown empty with a grey placeholder saying
+# what unset means (``from scene: 32``). It used to show that as Qt's
+# special value text, real text that had to be selected away before a
+# number could be typed (Remy, 2026-12-02); empty is unset, so typing
+# replaces nothing and clearing the field sets it back.
+
+def override_text(value: int, unset: int) -> str:
+    """What an override number field shows for ``value``: nothing at
+    ``unset`` (its placeholder shows instead), else the number."""
+    return '' if value == unset else str(int(value))
+
+
+def override_value(text: str, unset: int, high: int) -> int | None:
+    """The value an override number field's ``text`` stands for: ``unset``
+    when empty (or blank), the number when it lies in ``unset + 1 ..
+    high``, None when the text is no such number."""
+    stripped = text.strip()
+    if not stripped:
+        return unset
+    try:
+        value = int(stripped)
+    except ValueError:
+        return None
+    return value if unset < value <= high else None
+
+
 def scene_value_text(value: Any, kind: str) -> str:
     """One scene value as the dialog shows it: ``on``/``off`` for a bool
     field, the number for an int one, :data:`RENDERER_DEFAULT_TEXT` for

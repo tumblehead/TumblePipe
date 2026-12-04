@@ -1,6 +1,6 @@
 
 import tumblepipe.pipe.houdini.nodes as ns
-from tumblepipe.pipe.houdini import render_stage
+from tumblepipe.pipe.houdini import project_paths, render_stage
 from tumblepipe.pipe.houdini.entity_node import EntityNode
 from tumblepipe.pipe.houdini.nodes import button
 
@@ -40,6 +40,30 @@ class RenderDebug(EntityNode):
 
 def create(scene, name):
     return ns.create_node(scene, name, RenderDebug, 'render_debug')
+
+
+def heal_files(raw_node) -> int:
+    """Point the root defaults Sublayer of the dive, when it holds the
+    file's absolute path (a scene saved before v1.146.0, perhaps where the
+    project used to be), at the same file where the project is now
+    (``project_paths.heal``). How many changed."""
+    sublayer = raw_node.node('dive/root_defaults')
+    if sublayer is None: return 0
+    return int(project_paths.heal_parm(sublayer.parm('filepath1')))
+
+
+def on_loaded(raw_node):
+    """:func:`heal_files`, once the scene has loaded (``after_load``)."""
+    import hou
+    from tumblepipe.pipe.houdini import after_load
+    session_id = raw_node.sessionId()
+
+    def heal():
+        native = hou.nodeBySessionId(session_id)
+        if native is not None:
+            heal_files(native)
+
+    after_load.run(heal)
 
 @button('Render Debug')
 def execute(kwargs):

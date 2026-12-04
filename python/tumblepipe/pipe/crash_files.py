@@ -221,17 +221,22 @@ def match_workfile(stem: str, resolve: Callable[[Uri], Path]) -> Optional[Workfi
     A candidate (:func:`workspace_candidates`) counts only when its
     ``context.json`` names an entity and department whose workfile name is
     ``stem`` exactly: a folder that merely exists is not enough.
+
+    A ``context.json`` that cannot be read is not the one, and is skipped.
+    ``resolve`` failing is not about one candidate but the project, so it
+    raises: swallowed, a resolver that could not work at all read as "no
+    workfile of this project" for every crash file.
     """
     from tumblepipe.pipe.paths.workspace import load_entity_context
 
     for uri in workspace_candidates(stem):
+        workspace = Path(resolve(uri))
+        pointer = workspace / 'context.json'
         try:
-            workspace = Path(resolve(uri))
-            pointer = workspace / 'context.json'
             if not pointer.is_file():
                 continue
             context = load_entity_context(pointer)
-        except Exception:  # noqa: BLE001  a candidate that cannot be read is not the one
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         version = stem.rpartition('_')[2]
         if entity_stem(context.entity_uri, context.department_name, version) != stem:

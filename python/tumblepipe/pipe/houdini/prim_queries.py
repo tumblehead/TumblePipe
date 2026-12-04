@@ -140,23 +140,43 @@ LPE_TAG_GEO_ATTR = 'karma:object:lpetag'
 UNTAGGED_LPE_TAG = 'Untagged_Lights'
 
 
+_LPE_TAG_SUFFIXES = (LPE_TAG_LIGHT_ATTR, LPE_TAG_GEO_ATTR)
+
+
 def _iter_prims(prim):
-    """Every descendant, including instance proxies and overs.
+    """Every descendant, including instance proxies and overs, depth first.
 
     Unlike iter_scene this does not stop descending at a match: a tagged
-    prim can contain further tagged prims.
+    prim can contain further tagged prims. The same prims, in the same
+    order, as recursing over iter_prim_children; one Usd.PrimRange walks
+    them in C++ instead of a Python generator per level, which made each
+    prim cost as much as its depth (th::lpe_tags scans whole shot stages).
     """
-    for subprim in iter_prim_children(prim):
-        yield subprim
-        yield from _iter_prims(subprim)
+    predicate = Usd.TraverseInstanceProxies(
+        Usd.PrimIsActive & Usd.PrimIsLoaded & ~Usd.PrimIsAbstract
+    )
+    prims = iter(Usd.PrimRange(prim, predicate))
+    first = next(prims, None)
+    # The range starts at the prim itself when it passes the predicate;
+    # the prim is not its own descendant.
+    if first is not None and first != prim:
+        yield first
+    yield from prims
 
 
 def _prim_lpe_tags(prim):
+    # Names first: almost no prim carries a tag, and both the visibility
+    # (a walk up the ancestors) and the property objects cost far more
+    # than the name list. Same answer as asking visibility first.
+    tag_props = [
+        prop_name for prop_name in prim.GetPropertyNames()
+        if prop_name.endswith(_LPE_TAG_SUFFIXES)
+    ]
+    if not tag_props: return []
     if UsdGeom.Imageable(prim).ComputeVisibility() == 'invisible': return []
     tag_names = list()
-    for prop in prim.GetProperties():
-        prop_name = prop.GetName()
-        if not prop_name.endswith((LPE_TAG_LIGHT_ATTR, LPE_TAG_GEO_ATTR)): continue
+    for prop_name in tag_props:
+        prop = prim.GetAttribute(prop_name)
         if not prop.IsValid(): continue
         tag_name = (
             prop.Get(1001)
@@ -196,8 +216,8 @@ def is_light_prim(prim):
     LightAPI is an applied schema, so a mesh light reports the type name
     'Mesh'; a type-name test alone misses every one of them.
     """
-    if prim.HasAPI(UsdLux.LightAPI): return True
-    return prim.GetTypeName().endswith('Light')
+    if prim.GetTypeName().endswith('Light'): return True
+    return prim.HasAPI(UsdLux.LightAPI)
 
 
 def list_light_prims(prim):
@@ -241,7 +261,13 @@ def unmatched_lpe_tags(prim, tag_names):
     tags back off the cooked stage, so a row whose Lights pattern selects
     nothing simply produces no output.
     """
-    present = list_lpe_tags(prim)
+    return missing_lpe_tags(tag_names, list_lpe_tags(prim))
+
+
+def missing_lpe_tags(tag_names, present):
+    """The configured ``tag_names`` (in row order) that ``present``, the
+    tags the stage carries, lacks. Empty names are not tags."""
+    present = set(present)
     return [
         tag_name for tag_name in tag_names
         if tag_name and tag_name not in present

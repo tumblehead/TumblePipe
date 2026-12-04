@@ -535,7 +535,10 @@ versions where the node looks makes Load refuse, saying the folder it looked
 in and which other departments/locations have a cache by that name. The node
 turns green when the loaded version is the newest, orange
 otherwise, and its comment says which is which. A single-frame cache is
-time-shifted so it holds on that frame.
+time-shifted so it holds on that frame. The node keeps where the cache is as
+a project location, not a drive path, so a project moved to another drive
+(or a farm worker that mounts it elsewhere) reads the cache where it is now;
+see [Caches, renders or rigs load from the old drive](../troubleshooting.md#caches-renders-or-rigs-load-from-the-old-drive-after-moving-a-project).
 
 **Open Location**, beside them, shows the picked **Version**'s folder
 (`…/cache/<name>/v####/`, or `…/lops_cache/<name>/v####/` for the LOP) in

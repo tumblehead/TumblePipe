@@ -229,6 +229,10 @@ class Job:
         self.manifest = None
         # The job's own extra info, on top of its batch's (job_extra_info).
         self.extra_info = dict()
+        # The workers that may take the job (farm.worker_lists): its
+        # job info's Whitelist (allow) or Blacklist (deny); none by default.
+        self.listed_workers = tuple()
+        self.workers_allowed = False
         self._script_path = script_path
         self._args = args
     
@@ -262,13 +266,22 @@ class Job:
             'ChunkSize': str(self.chunk_size),
             'EnableFrameTimeouts': 'true' if self.frame_timeouts else 'false',
             'TaskTimeoutSeconds': str(max_frame_time),
-        } | {
+        } | self._worker_list_info() | {
             f'OutputDirectory{index}': path_str(output_path.parent)
             for index, output_path in enumerate(self.output_paths)
         } | {
             f'OutputFilename{index}': output_path.name
             for index, output_path in enumerate(self.output_paths)
         }
+
+    def _worker_list_info(self) -> dict:
+        """``Whitelist``/``Blacklist``: the job's worker list, set at submission."""
+        if not self.listed_workers:
+            return {}
+        names = [str(name) for name in self.listed_workers]
+        if any(not name or any(c in name for c in ',=\r\n') for name in names):
+            raise ValueError(f'Job {self.name!r} lists a worker Deadline cannot read: {names!r}')
+        return {('Whitelist' if self.workers_allowed else 'Blacklist'): ','.join(names)}
 
     def plugin_info(self, job_path, env_file_path = None):
         arguments = ' '.join(filter(

@@ -33,7 +33,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from tumbletrove.asset_browser.core.theme import (
-    ACCENT, BG_DARK, BORDER, FONT_FAMILY, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, BG_DARK, BORDER, FONT_FAMILY, TEXT_PRIMARY, TEXT_SECONDARY, scaled,
 )
 
 from tumblepipe.asset_browser.tooltips import wrapped
@@ -41,9 +41,10 @@ from tumblepipe.farm.specs import frame_ranges
 from tumblepipe.farm.submit import frame_selection as fs
 from tumblepipe.util.text import ordinal
 
-#: The widget's height: a track and a row of frame numbers under it.
-HEIGHT = 32
-_TRACK_TOP, _TRACK_HEIGHT = 2, 16
+#: The widget's height: a track and a row of frame numbers under it. In
+#: Houdini's UI scale, as it paints itself (Remy, 2026-12-02).
+HEIGHT = scaled(32)
+_TRACK_TOP, _TRACK_HEIGHT = scaled(2), scaled(16)
 _DRAG_PIXELS = 4
 #: One wheel notch (120 eighths of a degree) zooms by this much.
 _ZOOM_PER_NOTCH = 0.8
@@ -134,10 +135,10 @@ class FrameTimeline(QWidget):
         self.update()
 
     def sizeHint(self) -> QSize:
-        return QSize(300, HEIGHT)
+        return QSize(scaled(300), HEIGHT)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(120, HEIGHT)
+        return QSize(scaled(120), HEIGHT)
 
     # ── Gestures (the mouse and the keys both end here) ───
 
@@ -386,7 +387,7 @@ class FrameTimeline(QWidget):
         painter.setBrush(QColor(BG_DARK))
         painter.drawRect(track)
         font = QFont(FONT_FAMILY)
-        font.setPixelSize(10)
+        font.setPixelSize(scaled(10))
         painter.setFont(font)
         label_rect = QRectF(2, _TRACK_TOP + _TRACK_HEIGHT + 1, self.width() - 4,
                             HEIGHT - _TRACK_TOP - _TRACK_HEIGHT - 1)

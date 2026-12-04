@@ -18,6 +18,7 @@ from tumblepipe.api import default_client, path_str
 from tumblepipe.farm.job import Job, hpm_package_spec
 from tumblepipe.apps.houdini import resolve_houdini_version
 from tumblepipe.farm.env import get_base_env
+from tumblepipe.farm import worker_lists
 from tumblepipe.naming import random_name
 from tumblepipe.util.io import store_json
 
@@ -350,8 +351,9 @@ def farm_job(
     bundled into the job's data dir, and its bundle-relative path is the
     worker's config argument. ``paths`` (source -> bundle-relative path) are
     bundled with it. The job carries the farm's base environment and the HPM
-    manifest that sets up the worker's package env. The caller sets the
-    frames: :func:`run_once` or :func:`run_batched`.
+    manifest that sets up the worker's package env, and the worker list its
+    step was submitted with (:func:`apply_worker_lists`). The caller sets
+    the frames: :func:`run_once` or :func:`run_batched`.
     """
     script_path = WORKERS / f'{worker}.py'
     requirements_path = worker_requirements(worker)
@@ -368,8 +370,22 @@ def farm_job(
         job.paths.update(paths)
     job.paths[context_path] = relative_context_path
     job.env.update(get_base_env())
+    apply_worker_lists(job, worker, worker_lists.current())
     job.manifest = hpm_task_manifest(script_path, requirements_path)
     return job
+
+
+def apply_worker_lists(job: Job, worker: str, lists: dict) -> None:
+    """Give ``job`` (of farm worker ``worker``) its step's worker list, and
+    carry every step's in its env file, so the jobs it submits get theirs
+    (``farm.worker_lists``). Without lists, the job has none."""
+    listed = worker_lists.job_list(lists, worker)
+    job.listed_workers = tuple(listed.workers) if listed is not None else ()
+    job.workers_allowed = bool(listed is not None and listed.allow)
+    if lists:
+        job.env[worker_lists.ENV] = worker_lists.encode(lists)
+    else:
+        job.env.pop(worker_lists.ENV, None)
 
 
 def once_minutes(

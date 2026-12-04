@@ -152,6 +152,7 @@ from tumblepipe.util.uri import Uri
 from tumblepipe.pipe import comp, hold_frames
 from tumblepipe.pipe.paths import get_render_context
 import tumblepipe.pipe.houdini.nodes as ns
+from tumblepipe.pipe.houdini import project_paths
 from tumblepipe.pipe.houdini.entity_node import EntityNode
 from tumblepipe.pipe.houdini.time_offset import TimeOffsetNode
 from tumblepipe.pipe.houdini.nodes import button
@@ -1896,7 +1897,9 @@ def _configure_file(file_node, aov, field: str, follow_offset: bool = False,
                     hold: tuple | None = None):
     render_range = aov.get_frame_range()
     frame_path = aov.get_aov_frame_path(frame_token(follow_offset, hold))
-    file_node.parm('filename').set(path_str(frame_path))
+    # Spelled under the render root, resolved when Houdini reads it: a
+    # saved comp follows the project to another drive (project_paths).
+    file_node.parm('filename').set(project_paths.portable(frame_path))
     file_node.parm('videoframestart').deleteAllKeyframes()
     if render_range is not None:
         file_node.parm('videoframestart').set(render_range.first_frame)
@@ -2190,10 +2193,19 @@ def on_loaded(raw_node):
     import on today's outputs is left to the scene refresh, but for a dive
     saved short of an output (:func:`dive_outputs_missing`), which gets
     them all straight after the load, so no output of the node is left
-    wired to a dive output that is not there."""
+    wired to a dive output that is not there. File COPs saved with the
+    render's absolute path (before v1.146.0) read it where the project is
+    now (:func:`heal_files`)."""
     from tumblepipe.pipe.houdini import after_load
     session_id = raw_node.sessionId()
     dive = raw_node.node(DIVE)
+    if dive is not None and _absolute_files(dive):
+        def heal():
+            native = hou.nodeBySessionId(session_id)
+            if native is not None:
+                heal_files(native)
+
+        after_load.run(heal)
     if dive is not None and dive_outputs_missing(dive):
         def add_outputs():
             native = hou.nodeBySessionId(session_id)
@@ -2211,6 +2223,29 @@ def on_loaded(raw_node):
             upgrade_loaded(native)
 
     after_load.run(upgrade)
+
+
+def _absolute_files(dive) -> list:
+    """The dive's File COPs whose file name is not in the portable form:
+    the ones :func:`heal_files` may change (no work is queued without)."""
+    return [
+        child for child in dive.children()
+        if child.type().name() == 'file'
+        and not project_paths.is_portable(child.parm('filename').unexpandedString())
+    ]
+
+
+def heal_files(raw_node) -> int:
+    """Point every File COP of the dive that holds a render's absolute path
+    (a scene saved before v1.146.0, perhaps where the project used to be)
+    at the same file where the project is now, spelled so it follows the
+    project from here on (``project_paths.heal``). How many changed."""
+    dive = raw_node.node(DIVE)
+    if dive is None: return 0
+    return sum(
+        project_paths.heal_parm(child.parm('filename'))
+        for child in dive.children() if child.type().name() == 'file'
+    )
 
 
 def upgrade_loaded(raw_node):

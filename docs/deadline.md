@@ -393,8 +393,16 @@ add), the **Farm Manager** button of a
 submission's progress in the Farm Submit dialog, or the **Farm Manager** script in TumbleTrove
 Desktop (`python -m tumblepipe.farm.manager`).
 
-- **Filters:** *Show* (all, this machine, the farm), *Only mine*, *Only
-  <project>*, *Hide finished*, and a name filter.
+- **Filters:** the name filter is on the toolbar, always in view. The
+  others, *Show* (all, this machine, the farm), *Only mine*, *Only
+  <project>* and *Hide finished*, fold away under the **Filters** button
+  (#145): click it to show or hide them. While one of them is not at its
+  default (every job, only yours, only this project's, finished shown), the
+  button says how many, *Filters (2)*, in the accent colour, and its tooltip
+  names them, so a folded filter that hides jobs is never a surprise.
+  **Reset filters** puts them all back. Opening the Farm Manager on *This
+  machine* (from a local submission) counts as one. Whether the filters are
+  unfolded is remembered for next time.
 - **Preview frames ready:** when a local job's preview frames are done (see
   [Running farm jobs on this machine](#running-farm-jobs-on-this-machine)), a band above the list says
   *Preview frames ready* with the shot, department, version and frame
@@ -412,9 +420,44 @@ Desktop (`python -m tumblepipe.farm.manager`).
   minimised it, it is restored (to maximised, if that is how you had it)
   rather than left collapsed. The Entity Editor, the Database Editor and
   the VRAM Inspector behave the same way.
-- **Layout:** drag the grey lines between the panes (the job list and its
-  details, the tasks and the log, and the top and bottom halves) to resize
-  them; a line lights up under the mouse.
+- **Layout:** the job list is always shown. The buttons on the right of the
+  toolbar show and hide the other panels, as the asset browser's do (#145):
+  *Job details*, *Tasks*, *Log* and *Workers*; a lit icon is a shown panel.
+  With Tasks and Log both hidden the job list takes the whole height. Which
+  panels are shown is remembered for you (`farm_manager` in
+  `pipeline_prefs.json`); the first time, every panel but Workers shows.
+  Drag the grey lines between the panes (the job list and its details, the
+  tasks and the log, and the rows) to resize them; a line lights up under
+  the mouse.
+- **Workers:** the *Workers* panel (#144) lists the Deadline farm's
+  workers: name, state (*Idle*, *Rendering*, *Offline*, *Stalled*…, or
+  *Disabled* for one that may not pick up jobs), the job and task it
+  renders and their progress, and its pools and groups. The header counts
+  them and how many render and idle. It is read only while the panel is
+  shown, every 15 seconds, one `deadlinecommand -Json GetSlave` per worker
+  on a worker thread. Without a Deadline Client the panel says so.
+- **Which workers take a job:** right-click farm jobs (or a batch row) ▸
+  **Workers…** (#144) to keep workers off them, or let them back on: a tick
+  per worker, untick one to keep it off. Where the selected jobs differ, a
+  worker is partly ticked and stays as each job has it unless you tick or
+  untick it, so each job keeps the rest of its own list. This is Deadline's
+  job worker list (the Monitor's *Machine Limit* allow and deny list): a
+  job submitted with an allow list keeps one, and only the names on it
+  change. A change that would leave a job no worker at all is refused. The
+  list goes to Deadline with `deadlinecommand
+  SetJobMachineLimitListedSlaves`, worked out from the jobs as the farm has
+  them at that moment, one call per resulting list; the farm is read again
+  to check it took. A job's details show its list under *Scheduling* ▸
+  *Workers* (*all but …*, *only …*). This machine's jobs have no workers to
+  choose from: *Workers…* is greyed for them, and its tooltip says why.
+  This edits jobs already on the farm. To submit jobs with a list in the
+  first place, use Farm Submit's **Workers…** (per step; see [Workers per
+  step](asset-browser/submit-jobs.md#workers-per-step)): each job goes to
+  Deadline with its step's list as `Whitelist` or `Blacklist`, and the
+  jobs a farm job submits later (the renders a stage job submits, a
+  render's denoise and comp, the preview a collapse job submits) get
+  theirs the same way, from the lists carried in the job's env file
+  (`TH_FARM_WORKER_LISTS`, `farm.worker_lists`).
 - **Job details:** the pane beside the list shows the selected job's
   properties, the way the Deadline Monitor's job panel does:
   - *Job*: name, kind (the farm worker: render, playblast, publish...),
@@ -521,10 +564,15 @@ Desktop (`python -m tumblepipe.farm.manager`).
   frames again after the job is gone, use Farm Submit's
   [Into](asset-browser/submit-jobs.md#repairing-frames).
 - **Right-click menus:** on a job, the same actions plus *Set priority*, *Open job folder*,
-  *Open output folder*, *Preview in Cinedex*, *Copy job ID* and *Copy name*.
-  On a task, *Open log folder*, *Copy log*, *Copy frames*, *Copy error*,
-  *Render again…*, and the job actions (they act on the whole job, as on
-  Deadline).
+  *Open output folder*, *Preview in Cinedex*, *Workers…*, *Copy job ID* and *Copy name*.
+  On a task, *Open output folder* (its job's), *Open log folder*, *Copy log*,
+  *Copy frames*, *Copy error*, *Render again…*, and the job actions (they act
+  on the whole job, as on Deadline).
+- **Ctrl+O** opens the output folder of the selected job, or of the job of
+  the selected task, as Deadline's Monitor does (#146). The menus show the
+  key beside *Open output folder*, and so does the button's tooltip. It
+  works for jobs on this machine and on the farm, wherever the focus is in
+  the Farm Manager.
 - **Preview in Cinedex:** right-click a job ▸ *Preview in Cinedex* plays its
   rendered frames in Cinedex's [preview window](asset-browser/play-shots.md#the-preview-window)
   (`cinedex --frames <folder>`; it needs `$OCIO`, as Play does): Play and

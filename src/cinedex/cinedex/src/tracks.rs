@@ -24,6 +24,11 @@
 //! and Ctrl+V (Cmd+V) pastes them at the playhead (`th_edit::clipboard`).
 //! A right press names the clip to the take menu around the tracks.
 //!
+//! Frames are cells (`th_edit::ruler`): frame `f`'s tick, a clip starting
+//! at `f`, a cut at `f`, a marker or review mark on `f` and the playhead
+//! showing `f` are all on the cell's left edge; a press anywhere in the
+//! cell is on `f`. Zoomed in, the ruler shades the cell of the frame shown.
+//!
 //! Not `editable` (a preview window's frames, `frames_view`), the clips are
 //! only shown: a press or drag anywhere right of the names scrubs.
 
@@ -37,6 +42,7 @@ use primer::widget::custom::{
 use th_edit::document::{AudioClip, ClipRef, Edit, Frame as EditFrame, Source, Track, TrackKind, TrackRef, VideoClip};
 use th_edit::drag::{self, BodyDrag, Landed};
 use th_edit::ops::{Edge, NewClip, Op};
+use th_edit::ruler::Ruler;
 
 use crate::look;
 
@@ -66,6 +72,9 @@ const EDGE: f32 = 6.0;
 const FADE_BAND: f32 = 9.0;
 /// The buffered strip along the ruler's bottom.
 const STRIP: f32 = 3.0;
+/// How wide (pixels) a frame is before the frame shown is shaded on the
+/// ruler as its own cell.
+const CELL_SHOWN: f32 = 4.0;
 const INSET: f32 = 3.0;
 /// The bar on a dragged edge that has reached the end of its footage, and
 /// how far past it the hatching goes.
@@ -391,17 +400,23 @@ impl<Message> Tracks<Message> {
     /// Where edit frame `frame` starts, in local pixels: left of the names'
     /// column, or past the width, when it is scrolled out of sight.
     fn x(&self, frame: EditFrame, width: f32) -> f32 {
-        HEADER + ((frame as f64 - self.first) / self.total.max(1) as f64) as f32 * (width - HEADER).max(1.0)
+        self.ruler(width).x(frame as f64) as f32
+    }
+
+    /// The frames across the tracks' time (`th_edit::ruler`): one rule for
+    /// the ticks, the clips, the cuts, the markers and the playhead.
+    fn ruler(&self, width: f32) -> Ruler {
+        Ruler { left: f64::from(HEADER), right: f64::from(width.max(HEADER)), first: self.first, shown: self.total }
     }
 
     /// The edit frame under local `x` (unclamped, may be negative).
     fn frame_at(&self, x: f32, width: f32) -> f64 {
-        self.first + f64::from(x - HEADER) / f64::from((width - HEADER).max(1.0)) * self.total.max(1) as f64
+        self.ruler(width).frame_at(f64::from(x))
     }
 
+    /// The frame whose cell is under local `x` (`Ruler::position_at`).
     fn position_at(&self, x: f32, width: f32) -> usize {
-        let last = ((self.first + self.total as f64).ceil() as usize).saturating_sub(1);
-        (self.frame_at(x, width).floor().max(0.0) as usize).min(last)
+        self.ruler(width).position_at(f64::from(x))
     }
 
     /// The part of the pixels `x0..x1` that is in the tracks' time (right
@@ -1167,7 +1182,16 @@ impl<Message> Tracks<Message> {
         let rows: &[RowView] = live.as_ref().map_or(&self.rows, |live| &live.rows);
         p.rect(Point::new(0.0, 0.0), Size::new(w, h), look::seam());
         p.rect(Point::new(0.0, 0.0), Size::new(w, RULER), look::panel());
-        let slot = (w - HEADER) / self.total.max(1) as f32;
+        let ruler = self.ruler(w);
+        let slot = ruler.slot() as f32;
+        // Zoomed in, the frame shown is its cell on the ruler, right of the
+        // playhead, which stands on the cell's left edge (`th_edit::ruler`).
+        if slot >= CELL_SHOWN {
+            let (x0, x1) = ruler.cell(self.playhead);
+            if let Some((x0, x1)) = Self::seen(x0 as f32, x1 as f32, w) {
+                p.rect(Point::new(x0, 0.0), Size::new(x1 - x0, RULER - STRIP), look::now_cell());
+            }
+        }
         let step = tick_step(slot);
         if step != usize::MAX {
             // The ticks of the frames shown: from the first on a step.
@@ -1323,7 +1347,7 @@ impl<Message> Tracks<Message> {
         // quads (no geometry); one per pixel column when zoomed out.
         let mut last_x = f32::NEG_INFINITY;
         for &r in &self.reviews {
-            let x = self.x(r as EditFrame, w) + slot / 2.0;
+            let x = ruler.line(r) as f32;
             if !(HEADER..=w).contains(&x) || x - last_x < 2.0 {
                 continue;
             }
@@ -1333,7 +1357,7 @@ impl<Message> Tracks<Message> {
         }
         let marker = look::mark();
         for &m in &self.markers {
-            let x = self.x(m, w) + slot / 2.0;
+            let x = ruler.x(m as f64) as f32;
             if !(HEADER..=w).contains(&x) {
                 continue;
             }
@@ -1463,11 +1487,13 @@ impl<Message> Tracks<Message> {
             outline(p, Rectangle { x: x0, y: y0, width: (x1 - x0).max(1.0), height: (y1 - y0).max(1.0) }, 1.0, look::now());
         }
 
-        let centre = self.x(self.playhead as EditFrame, w) + slot / 2.0;
-        if (HEADER..=w).contains(&centre) {
+        // On the left edge of the frame shown: its tick, where a split at
+        // the playhead cuts (`th_edit::ruler`), not half a frame right.
+        let line = ruler.line(self.playhead) as f32;
+        if (HEADER..=w).contains(&line) {
             let accent = look::now();
-            p.rect(Point::new(centre - 1.0, 0.0), Size::new(2.0, h), accent);
-            p.rect(Point::new(centre - 4.0, 0.0), Size::new(8.0, 3.0), accent);
+            p.rect(Point::new(line - 1.0, 0.0), Size::new(2.0, h), accent);
+            p.rect(Point::new(line - 4.0, 0.0), Size::new(8.0, 3.0), accent);
         }
     }
 
@@ -2074,6 +2100,66 @@ mod tests {
             prop_assert!((hatch_coverage(x, y + HATCH_TILE_TALL) - here).abs() < 1e-3);
             prop_assert!((hatch_coverage(x + 1.0, y - 1.0) - here).abs() < 1e-3);
         }
+
+        /// A clip snipped at the playhead (Remy, 2026-12-02): the playhead
+        /// is painted on the cut, the edge of the clip after it, and on the
+        /// tick of the frame it shows; the frame shown is the cell right of
+        /// it. It used to stand half a frame right of the cut.
+        #[test]
+        fn the_playhead_is_painted_on_a_cut_made_at_it(
+            total in 2usize..240,
+            into in 0.0f64..1.0,
+            width in 200f32..3000.0,
+            missing in any::<bool>(),
+        ) {
+            let playhead = 1 + ((total - 2) as f64 * into) as usize;
+            let clip = |at: usize, end: usize| ClipView { missing, ..view(at as EditFrame, (end - at) as EditFrame, 0, 0) };
+            let row = RowView {
+                track: TrackRef::video(0),
+                name: "V1".into(),
+                clips: vec![clip(0, playhead), clip(playhead, total)],
+                height: ROW,
+                solo: false,
+                spare: false,
+                color: None,
+            };
+            let mut tracks = tracks_of(vec![row], Vec::new(), total);
+            tracks.playhead = playhead;
+            let h = tracks.height();
+            let mut painted = Lines::default();
+            tracks.paint(&Pointer::default(), &mut painted, width, h);
+            let line = painted.quads.iter().find(|(_, s, c)| *c == look::now() && s.height == h).map(|(at, s, _)| at.x + s.width / 2.0);
+            prop_assert!(line.is_some(), "no playhead painted");
+            let line = line.unwrap();
+            let after = tracks.clip_rect(&tracks.rows[0].clips[1], RULER, ROW, width).unwrap();
+            prop_assert!((line - after.x).abs() < 1e-2, "playhead {} but the cut at {}", line, after.x);
+            prop_assert!((line - tracks.x(playhead as EditFrame, width)).abs() < 1e-2);
+            let slot = (width - HEADER) / total as f32;
+            if tick_step(slot) == 1 {
+                prop_assert!(painted.quads.iter().any(|(at, _, c)| *c == look::tick() && (at.x - line).abs() < 1e-2), "no tick under the playhead");
+            }
+            // The frame shown is the cell right of the line.
+            prop_assert_eq!(tracks.position_at(line + slot * 0.5, width), playhead);
+            prop_assert_eq!(tracks.position_at(line - slot * 0.5, width), playhead - 1);
+        }
+    }
+
+    /// A painter that keeps its quads: where, how big, what colour.
+    #[derive(Default)]
+    struct Lines {
+        quads: Vec<(Point, Size, Color)>,
+    }
+
+    impl Paint for Lines {
+        fn rect(&mut self, top_left: Point, size: Size, color: Color) {
+            self.quads.push((top_left, size, color));
+        }
+        fn hatch(&mut self, _: Rectangle, _: Color) {}
+        fn fill(&mut self, _: &Path, _: Color) {}
+        fn stroke(&mut self, _: &Path, _: Stroke) {}
+        fn text(&mut self, _: String, _: Rectangle, _: H, _: V, _: f32, _: Color) {}
+        fn image(&mut self, _: &ImageHandle, _: Rectangle) {}
+        fn raise(&mut self) {}
     }
 
     /// What the tracks under test send.

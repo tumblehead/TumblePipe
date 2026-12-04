@@ -49,7 +49,7 @@ from tumblepipe.config.channels import DEFAULT_CHANNEL
 from tumblepipe.pipe.paths import latest_export_path
 from tumblepipe.pipe import render_layers
 from tumblepipe.pipe.aovs import excluded_render_vars
-from tumblepipe.pipe.houdini import prim_queries
+from tumblepipe.pipe.houdini import prim_queries, project_paths
 import tumblepipe.pipe.houdini.nodes as ns
 from tumblepipe.pipe.houdini.lops import (
     import_shot,
@@ -130,6 +130,23 @@ def _get_aov_names(render_settings_path: Path) -> set | None:
     return set(render_settings_data['aov_names'])
 
 
+def add_root_defaults(scene_node, prev_node, name_prefix: str = ''):
+    """Sublayer the project's root defaults (render settings and RenderVar
+    prims) after ``prev_node`` when the file exists; the new last node."""
+    root_defaults_path = api.storage.resolve(
+        Uri.parse(ROOT_DEFAULTS_URI)
+    )
+    if not root_defaults_path.exists(): return prev_node
+    sublayer_node = scene_node.createNode(
+        'sublayer', f'{name_prefix}root_defaults'
+    )
+    # Resolved when Houdini reads it: th::render_debug saves this graph
+    # with the scene (project_paths).
+    sublayer_node.parm('filepath1').set(project_paths.portable(root_defaults_path))
+    ns.connect_next(prev_node, sublayer_node)
+    return sublayer_node
+
+
 def build_render_stage_graph(
     scene_node,
     shot_uri: Uri,
@@ -178,17 +195,7 @@ def build_render_stage_graph(
     shot_node.execute()
     prev_node = shot_node.native()
 
-    # Sublayer root defaults to get render settings and RenderVar prims
-    root_defaults_path = api.storage.resolve(
-        Uri.parse(ROOT_DEFAULTS_URI)
-    )
-    if root_defaults_path.exists():
-        sublayer_node = scene_node.createNode(
-            'sublayer', f'{name_prefix}root_defaults'
-        )
-        sublayer_node.parm('filepath1').set(path_str(root_defaults_path))
-        ns.connect_next(prev_node, sublayer_node)
-        prev_node = sublayer_node
+    prev_node = add_root_defaults(scene_node, prev_node, name_prefix)
 
     # Re-apply the current department exports for this channel on top of
     # the staged stack.

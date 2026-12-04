@@ -77,8 +77,8 @@ Closing the dialog keeps, per project and tab, for the next time it opens:
 - the columns you collapsed.
 
 And for the dialog as a whole: which settings sections are collapsed, whether
-empty columns collapse by themselves, **Clean up old jobs**, **Run on** and its
-size. A remembered value the project no longer offers (a department since
+empty columns collapse by themselves, **Clean up old jobs**, **Run on**,
+**Workers…** and its size. A remembered value the project no longer offers (a department since
 removed, say) is dropped, not guessed at. The workfile you open it from still
 wins: its department pins the Playblast **Up to** over a remembered one, and
 that pin is the workfile's, so it is not remembered for the next opening.
@@ -1009,6 +1009,38 @@ only what is current for it. Queued, rendering and suspended jobs are never
 touched, nor are other entities'. The progress says how many were cleaned up
 per entity, and says so in amber when a clean-up failed or stopped short, so
 you know the old jobs are still there. Untick it to keep the old jobs.
+
+### Workers per step
+
+**Workers…** (beside **Clean up old jobs**) chooses which of the farm's
+workers may take each step's jobs (#144). The steps are **Publish** (the
+export, publish and build jobs), **Render** (stage, collapse, render, slap
+comp, Copy to edit), **Denoise**, **Comp**, **Playblast** and **Movies and
+posts** (the review movies, Discord posts and Render Edit). The dialog opens
+at once and reads the farm's workers in the background; each step has a
+tick per worker, and either:
+
+- **Every worker but the unticked ones**: a deny list, so a worker added to
+  the farm later may take the step's jobs too; or
+- **Only the ticked workers**: an allow list. One with nothing ticked is
+  refused, since no worker could take the jobs.
+
+**Every worker** clears a step's list. A worker a list names that the farm
+no longer lists stays in the list, marked *not on the farm*. The button
+says which steps have a list (*Workers: Render, Comp*), its tooltip lists
+them, and the review says *with worker lists for Render, Comp*. The lists
+are remembered per user, for every project.
+
+The jobs go to Deadline with their step's list (job info `Whitelist` or
+`Blacklist`), so it applies from the moment they exist; nothing is edited
+afterwards. The jobs a farm job submits later (the renders after a stage
+job, the denoise and comp after a render, the preview after a collapse)
+get theirs too. The Farm Manager shows a job's list under *Scheduling* ▸
+*Workers*, and can still change it there.
+
+**Workers…** is greyed, with why, for **Run on: This machine** (it runs
+every job itself) and without a Deadline Client. A node's own **Submit**
+button and the publish dialog submit with no lists.
 
 ### Following it
 

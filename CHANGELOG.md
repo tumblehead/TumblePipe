@@ -12,6 +12,92 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.145.0 — 2026-12-02
+
+### Refactors
+- refactor(playblast): render through the tumbleview package instead of TumblePipe's copy (`6c8be7a0`)
+
+### Documentation
+- docs: TumbleView is its own package; renderer docs point to it (`90269626`)
+
+### Tests
+- test: the suite finds TumbleView's tumbleview as it finds the SDK and Radial (`51725086`)
+
+## v1.144.0 — 2026-12-02
+
+### Features
+- feat(preflight): the release gate runs what the change since the last tag reaches, not the whole project (`5dd9814f`)
+- feat(tumbleview): the viewport hook ships on Windows behind TH_TUMBLEVIEW_VIEWPORT, drafts with th_draft_frame, and reads the LOP viewer's stage (TP #133) (`f63741a9`)
+- feat(tumbleview): the scene hook drafts while the view moves, refines on a worker, and outlines the selection (TP #133) (`9c0fe1e5`)
+- feat(tumbleview): the OBJ/SOP scene hook renders into Houdini's own Vulkan memory, colour and depth (TP #133) (`8ba5fa99`)
+- feat(tumbleview): viewport drafts keep the frame's occlusion, bounces and shadows (`ed277469`)
+- feat(tumbleview): th:shadowPoints asks a rect or disk light's shadow points; 16 for a hero (TP #139) (`4cb8fa4e`)
+- feat(tumbleview): rect and disk lights cast their shadows from nine points (`3a52843e`)
+- feat(playblast): a DOF method on the playblast LOP and the farm look (TP #135) (`5e71e09d`)
+- feat(tumbleview): th:dof off/kernel/accumulate and Karma's lens shape (TP #135) (`35171b15`)
+- feat(tumbleview): the bokeh kernel on the GPU, one compute pass (TP #135) (`89b789bf`)
+- feat(tumbleview): a bokeh kernel for depth of field (TP #135) (`e4171c79`)
+
+### Fixes
+- fix(tumbleview): the LOP viewport hook reads only what changed on the stage, and is no longer marked experimental (TP #133) (`3b970fc7`)
+- fix(tumbleview): a normal turns to the side of its face the camera sees, not to the camera (`bdb53385`)
+- fix(tumbleview): a large bokeh keeps a sharp edge and an even fill (TP #137) (`5c9369f2`)
+- fix(tumbleview): a sharp subject shows through a blurred foreground's edge (TP #137) (`0ef5e4e4`)
+- fix(tumbleview): deforming points blur through their samples inside the shutter, as Karma does (TP #138) (`ee8d37ab`)
+- fix(tumbleview): accumulated depth of field samples the kernel's aperture (TP #140) (`d8abab56`)
+- fix(tumbleview): the bounce test counts the light a hidden side can take, not only the lit pixels it sees (`ed9bfb75`)
+- fix(tumbleview): motion blur samples transforms at the shutter's open and close, as Karma does (`99c86660`)
+- fix(tumbleview): a bokeh level keeps a highlight where it is (TP #135) (`5bfc0ce2`)
+- fix(tumbleview): the GPU buffer's distance comes from the clip w (`d2b4648e`)
+- fix(tumbleview): the CPU buffer's distance comes from the clip w (`a0493a34`)
+- fix(tumbleview): the brightest lights get the shadow layers, whatever their order (`1f37b09c`)
+- fix(tumbleview): a hidden side carries a later bounce too (`ae6838eb`)
+- fix(tumbleview): the cascades' rays hit only on the way behind, and light a hidden side (`53a450b4`)
+- fix(tumbleview): motion-blurred transforms turn rigidly between keys (TP #136) (`43738bb8`)
+- fix(tumbleview): fill_blocks calls nothing for an empty output (`029ba7d4`)
+
+### Performance
+- perf(delegate): the bokeh kernel's level gathers back under budget (TP #137) (`e99fc6fc`)
+- perf(tumbleview): a ninth's shadow filter takes 16 taps, and an empty search none (`7757c91e`)
+- perf(tumbleview): large bokeh gathers at half and quarter resolution (TP #135) (`07b53b2b`)
+
+### Refactors
+- refactor(tumbleview): a local light's PCSS radii live on the plan (`6143c244`)
+
+### Documentation
+- docs(development, upgrading): viewport drafts keep the look, the schedule in the core, the GPU mesh cache contract (`ad7238db`)
+- docs(upgrading): v1.144.0: smooth faces seen edge-on keep their normal (`f5789683`)
+- docs(upgrading): v1.144.0: viewport drafts keep the look (`4cc4a4e2`)
+- docs(compositing, upgrading): v1.144.0: large bokeh edges and the seam under a blurred foreground (TP #137) (`e74e8b03`)
+- docs(upgrading): v1.144.0: the GPU renderer keeps its distances far from the origin too (`88fad0b7`)
+- docs: what the bokeh levels cost and soften, and the step under a blurred edge (TP #135) (`29a4e4b6`)
+- docs(upgrading): what the bokeh kernel costs (TP #135) (`bd06cc2b`)
+- docs: the bokeh depth of field kernel (TP #135) (`4b2d2e83`)
+- docs(upgrading): v1.144.0 notes for the shadow-layer order and the far-origin CPU distance (`687be050`)
+- docs(tumbleview): the cascades' hits, hidden sides and post-pass timings against Karma (`71de5122`)
+
+### Tests
+- test(animate): the hython harnesses read the figure's render shape off TumbleRig as installed (`7453e4a8`)
+- test(tumbleview): the GPU cache draws as from scratch across any sequence of mesh edits; its caller contract written down (`805a8003`)
+- test(tumbleview): the viewport's frame scheduling decided in the core and property-tested (`94ba5add`)
+- test(tumbleview): the header declares the 16 exports, the shared-frame ones too (TP #133) (`37d73b1e`)
+- test(tumbleview): the core exports 16 C functions with the shared-frame ones; rustfmt and clippy (TP #133) (`61663ecb`)
+- test(tumbleview): the header and build tests count th_draft_frame among the core's exports (`f2fc5c40`)
+- test(farm): TH_PLAYBLAST_DOF is a word now; the cat eye is in no look (TP #135) (`b98f4a95`)
+- test(farm): re-record the Farm Submit grid rows for the DOF method (TP #135) (`81a6ab12`)
+- test(tumbleview): a Karma bench for the soft shadows (`ff77fe55`)
+- test(tumbleview): a tall box's wall shadow has no gradient steps (`37297e30`)
+- test(tumbleview): the shadow CPU/GPU check allows upright edges decided apart (`b210c353`)
+- test(tumbleview): a moving camera's world reference follows its rigid path (`37657155`)
+
+### Chores
+- chore: changelog and HDA parm snapshot for v1.143.0 (`d67bfb3f`)
+
+### Other Changes
+- spike(tumbleview): native OBJ/SOP viewport render hook, measured (TP #133) (`e16e193f`)
+- style(tumbleview): iterate the bounce bound's channels (clippy) (`f59c2a5f`)
+- style(tumbleview): the bokeh module names its two gathers; rustfmt and clippy (TP #135) (`8d596cb7`)
+
 ## v1.143.0 — 2026-12-01
 
 ### Features

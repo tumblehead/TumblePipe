@@ -8,3 +8,4 @@ Help	Help
 Tools.shelf	Tools.shelf
 OnCreated	OnCreated
 ExtraFileOptions	ExtraFileOptions
+OnLoaded	OnLoaded

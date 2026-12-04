@@ -13,6 +13,19 @@ The on-disk layout is ``<location>:/<workspace>/<STORAGE_SEGMENT>/<name>/
 <version>/<version><EXTENSION>``; ``cache_file_path`` is the only place that
 builds it, so a version is only ever read in the format it was written in.
 
+The inner File Cache never holds that path as typed. Its file is the
+version's folder as a storage URI, resolved by :func:`cache_folder` each time
+Houdini evaluates the parm, then the file name (with its ``$F4``)::
+
+    `pythonexprs("__import__('tumblepipe.pipe.houdini.cache', ...)
+        .cache_folder('project:/assets/SET/desert/model/cache/land/v0001')")`/v0001.$F4.bgeo.sc
+
+so a project moved to another drive, or opened on a machine that mounts it
+elsewhere, reads its caches from where the project is now (wifi_retina,
+2026-12-03: caches kept reading ``N:/...`` after the project moved to
+``E:/``). Scenes saved with the old absolute path are rewritten to this
+form when they load (:func:`on_loaded`, :meth:`CacheBase.heal_inner_cache`).
+
 The HDAs' callbacks call the module-level functions here with their
 ``kwargs``; the node's category picks the class.
 """
@@ -192,11 +205,14 @@ class CacheBase(FrameRangeNode, EntityNode):
     # Actions -----------------------------------------------------------------
 
     def _point_inner_cache(self, output_path: Path):
-        """Aim the inner cache node at ``output_path`` over the node's range."""
+        """Aim the inner cache node at ``output_path`` over the node's range.
+
+        The parm gets ``output_path``'s portable spelling
+        (:func:`portable_file_value`), never the absolute path."""
         native = self.native()
         frame_range = self.get_frame_range()
         render_range = frame_range.full_range()
-        native.parm('cache/file').set(path_str(output_path))
+        native.parm('cache/file').set(portable_file_value(output_path))
         native.parm('cache/f1').set(render_range.first_frame)
         native.parm('cache/f2').set(render_range.last_frame)
         native.parm('cache/f3').set(frame_range.step_size)
@@ -210,6 +226,42 @@ class CacheBase(FrameRangeNode, EntityNode):
         native = self.native()
         native.parm('cache/file').set('')
         native.parm('cache/loadfromdisk').set(0)
+
+    def _inner_file_parm(self):
+        """The parm holding the inner cache's file: the HDA's hidden 'file',
+        which the inner node's 'file' references (``chs("../file")``)."""
+        parm = self.native().parm('cache/file')
+        return parm.getReferencedParm()
+
+    def heal_inner_cache(self) -> bool:
+        """Rewrite an absolute file path a scene was saved with (before
+        v1.146.0) into the portable form, pointing at the same cache name,
+        version and file under where this node's caches are now. True when
+        the parm changed.
+
+        The folder is the node's own (entity, department, location), the
+        one **Open Location** shows; the location the old path was in is
+        kept when it is one of this node's. Anything that is not a cache
+        version's file (empty, already portable, a path typed by hand) is
+        left alone, as is a node whose address does not resolve."""
+        parm = self._inner_file_parm()
+        raw = parm.unexpandedString()
+        try:
+            base_path = self._cache_base_path()
+            if base_path is None: return False
+            preferred = self.get_location_name()
+            caches = {
+                location_name: self.resolve_location(location_name, base_path)
+                for location_name in (Location.Project, Location.Proxy)
+            }
+        except (ns.NodeError, ValueError):
+            return False
+        healed = healed_cache_file(raw, caches, preferred)
+        if healed is None: return False
+        value = portable_file_value(healed)
+        if value == raw: return False
+        parm.set(value)
+        return True
 
     def cache(self, version_name=None):
         """Write the next version, or the named one (a rebuild, see
@@ -541,6 +593,76 @@ def location_refusal(
     return f'nothing is cached here yet ({where}): name a cache and press Cache'
 
 
+# Where the inner cache's file is (see the module docstring) ------------------
+
+#: The portable file's folder part: the folder's URI, resolved at evaluation.
+_FOLDER_EXPRESSION = (
+    "`pythonexprs(\"__import__('tumblepipe.pipe.houdini.cache', "
+    "fromlist=['cache_folder']).cache_folder('{uri}')\")`"
+)
+
+
+def cache_folder(raw_uri: str) -> str:
+    """A cache version's folder in the project as it is now: what the inner
+    cache's file parm evaluates, each time Houdini reads it."""
+    return path_str(api.storage.resolve(Uri.parse(raw_uri)))
+
+
+def portable_file_value(output_path: Path) -> str:
+    """How the inner cache's file parm spells ``output_path``: its folder as
+    a storage URI resolved at evaluation time, then its file name.
+
+    The folder is taken under the project or proxy storage root it is in
+    (the longer root first, should one hold the other). A path under
+    neither, or whose folder is not a valid URI (a cache name with a
+    space), keeps its absolute spelling, as every path did before."""
+    text = path_str(output_path)
+    folder, _, file_name = text.rpartition('/')
+    roots = sorted(
+        (
+            (location_name, path_str(api.storage.resolve(Uri.parse(f'{location_name}:/'))).rstrip('/'))
+            for location_name in (Location.Project, Location.Proxy)
+        ),
+        key=lambda item: len(item[1]), reverse=True,
+    )
+    for location_name, root in roots:
+        if not folder.startswith(root + '/'): continue
+        uri = f'{location_name}:/{folder[len(root) + 1:]}'
+        try:
+            Uri.parse(uri)
+        except ValueError:
+            return text
+        return f'{_FOLDER_EXPRESSION.format(uri=uri)}/{file_name}'
+    return text
+
+
+def healed_cache_file(
+    raw: str, caches: dict[str, Path], preferred_location: str,
+    ) -> Path | None:
+    """Where an absolute inner-cache path a scene was saved with points
+    now: the same ``<name>/<version>/<file>`` under ``caches`` (the node's
+    cache folder at each location). The location is the one whose folder
+    the old path was in, else ``preferred_location`` (the node's own): a
+    moved project's old folder is no location of this one.
+
+    None when ``raw`` is no cache version's file: empty, already portable
+    (it starts with an expression), or not ``.../<name>/vNNNN/vNNNN.*``."""
+    if not raw or raw.startswith('`'): return None
+    parts = raw.replace('\\', '/').split('/')
+    if len(parts) < 4: return None
+    cache_name, version_name, file_name = parts[-3:]
+    if not cache_name: return None
+    if not naming.is_valid_version_name(version_name): return None
+    if not file_name.startswith(f'{version_name}.'): return None
+    old_folder = '/'.join(parts[:-3]).rstrip('/').lower()
+    location_name = next(
+        (name for name, folder in caches.items()
+         if path_str(folder).rstrip('/').lower() == old_folder),
+        preferred_location,
+    )
+    return Path(caches[location_name]) / cache_name / version_name / file_name
+
+
 class LopCache(CacheBase):
     """The LOP th::cache: one ``.usd`` stage per version."""
     CATEGORY = 'Lop'
@@ -606,6 +728,22 @@ def on_created(raw_node):
     # bake a concrete value here — see EntityNode).
     ns.set_node_style(raw_node)
     wrap(raw_node)._update_labels()
+
+
+def on_loaded(raw_node):
+    """A scene saved before v1.146.0 holds the cache's absolute path; point
+    it at the same version where the project is now
+    (:meth:`CacheBase.heal_inner_cache`). Waits for the load to finish, so
+    the workfile the node's address comes from is the one that opened."""
+    from tumblepipe.pipe.houdini import after_load
+    session_id = raw_node.sessionId()
+
+    def heal():
+        native = hou.nodeBySessionId(session_id)
+        if native is not None:
+            wrap(native).heal_inner_cache()
+
+    after_load.run(heal)
 
 
 @button('Cache')

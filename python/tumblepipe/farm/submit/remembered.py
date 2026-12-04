@@ -14,7 +14,8 @@ had to be set again. The window now keeps, per project and tab:
 
 and, for the window as a whole, which settings sections are collapsed,
 whether empty columns collapse by themselves, whether old jobs are cleaned
-up on submit, and its size.
+up on submit, which workers may take each step's jobs (Workers..., #144)
+and its size.
 
 Pure: the dialog reads and writes the prefs file
 (``asset_browser.prefs.PipelinePrefs.farm_submit``) and hands the plain
@@ -25,6 +26,8 @@ or hand-edited file must not put a value into a field that cannot take it.
 from __future__ import annotations
 
 from typing import Any, Callable, Mapping
+
+from tumblepipe.farm import worker_lists
 
 # Pinned settings never carried to the next opening: the frame range is the
 # shots' own, and a remembered 1001-1100 would quietly cut a longer shot.
@@ -50,6 +53,7 @@ UI_DEFAULTS = {
     'collapse_empty': True,       # columns with nothing to do collapse by themselves
     'cleanup': True,              # clean up an entity's old finished jobs on submit
     'size': None,                 # [width, height]
+    'worker_lists': {},           # which workers may take each step (farm.worker_lists.to_json)
 }
 
 _SCALARS = (bool, int, str)
@@ -149,4 +153,6 @@ def ui_settings(stored: Any) -> dict:
         and all(isinstance(v, int) and not isinstance(v, bool) and 200 <= v <= 20000 for v in size)
     ):
         ui['size'] = list(size)
+    # Never the default's own dict; only the lists a job can be submitted with.
+    ui['worker_lists'] = worker_lists.to_json(worker_lists.normalize(stored.get('worker_lists')))
     return ui

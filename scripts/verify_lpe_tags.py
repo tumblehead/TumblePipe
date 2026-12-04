@@ -116,8 +116,21 @@ def main():
         ('off', '/nope/missing'),
     ])
     disabled.parm('enable1').set(0)
+    disabled.stage()  # Status reads the last cook; it never cooks itself
     check("a disabled row is not reported",
           disabled.parm('status').eval(), '')
+
+    # Status is drawn on every selection and on scene open: reading it must
+    # not cook the shot (Remy, 2026-12-02: "any time you interact with the
+    # lpe_tag node, it starts evaluating").
+    uncooked = build(stage_ctx, source, 'uncooked', [('ghost', '/nope/missing')])
+    check("reading Status does not cook the node",
+          (uncooked.parm('status').eval(),
+           uncooked.node('update_lpe_aovs/IN_stage').needsToCook()),
+          ('', True))
+    uncooked.stage()
+    check("once cooked, Status reports the unmatched tag",
+          uncooked.parm('status').eval(), WARNING % 'ghost')
 
     # Status is a convenience; a failed parm expression is reported as a node
     # error, and errors propagate out of an HDA, so it must never raise.
@@ -144,7 +157,7 @@ def main():
           render_vars(generated),
           ['beauty', 'beauty_fill', 'beauty_side', 'beauty_top'])
     check("Status says what Generate did (#42)",
-          generated.parm('status').eval(), 'Generated 3 tags from 4 lights.')
+          generated.parm('status').eval(), 'Last Generate made 3 tags from 4 lights.')
 
     # A new row names no lights until someone picks them (#42): it used to
     # default to the upstream node's prims (in the render template,

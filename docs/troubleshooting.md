@@ -275,6 +275,9 @@ Use **File ▸ Recover Crashed Workfile [TumblePipe]**. It lists the crash
 files Houdini saved and saves the one you pick as the next version of its
 department, in one step; Houdini also offers it when it starts after a
 crash (see [Recovering after a crash](asset-browser/workfiles.md#recovering-after-a-crash)).
+From 1.137 to 1.145 the window listed every crash file as *No workfile of
+this project* and kept **Recover as New Version** greyed; 1.146 matches them
+again. On those versions, **Open As Is** opens the crash file.
 
 SideFX Labs' **File ▸ Crash Recovery [Labs] ▸ Open Crashfile [Labs]** is
 not made for versioned workfiles. It looks only for the crash file of the
@@ -288,6 +291,21 @@ not list it, and you still need New from Current to make it a workfile.
 TumblePipe's Recover leaves the crash file where it is and saves a proper
 version. Labs' **Open Crash Directory** still works for browsing; the crash
 files are in `houdini_temp` inside the folder it opens.
+
+### Caches, renders or rigs load from the old drive after moving a project
+
+Before TumblePipe 1.146 some nodes saved the file they read as a full drive
+path: the File Cache inside `th::cache`, the File COP inside
+`th::import_render`, the File SOPs of `th::import_rig` and `th::layout_rigs`,
+and the root defaults layer of `th::render_debug`. After the project moved
+(`N:/…` to `E:/…`), **Open Location** showed the new folder while the node
+still read the old one, or failed when the old drive was gone.
+
+From 1.146 these nodes keep the location inside the project instead, and a
+scene saved with old paths fixes them when it opens: same cache, render or
+rig, version and file, under the project where it is now. The scene then
+shows as modified; save it once to keep the new form. Nothing needs caching
+or importing again. Pressing **Load** on a `th::cache` fixes that node too.
 
 ### Export or Publish "did nothing"
 

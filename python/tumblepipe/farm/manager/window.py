@@ -24,8 +24,8 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -40,8 +40,10 @@ from tumbletrove.asset_browser.core.theme import (
 
 from tumblepipe.farm.local import queue, runner
 from tumblepipe.farm.manager import (
-    cleanup, deadline_jobs, frames_preview, machine, priority, render_again, rows, sources,
+    cleanup, deadline_jobs, frames_preview, machine, priority, render_again, rows, sources, workers,
 )
+from tumblepipe.farm.manager import layout as panel_layout
+from tumblepipe.farm.manager.workers_panel import WorkerListDialog, WorkersPanel
 from tumblepipe.util import desktop, value_ladder_qt
 
 log = logging.getLogger(__name__)
@@ -51,6 +53,19 @@ FARM_INTERVAL_MS = 8000
 FUTURES_INTERVAL_MS = 150
 # The machine's load is sampled only while the local runner works.
 MACHINE_INTERVAL_MS = 2000
+# The farm's workers are read only while the Workers panel is shown (#144):
+# a GetSlave per worker, so less often than the jobs.
+WORKERS_INTERVAL_MS = 15000
+
+# Deadline's own key for a task's output folder (#146).
+OPEN_OUTPUT_SHORTCUT = 'Ctrl+O'
+# The panel toggles' icons (the asset browser's Lucide set), by panel.
+PANEL_ICONS = {
+    panel_layout.DETAILS: 'panel-right',
+    panel_layout.TASKS: 'list-todo',
+    panel_layout.LOG: 'message-square',
+    panel_layout.WORKERS: 'network',
+}
 
 # Finished work recedes so failed and live work stand out: a list is mostly
 # completed jobs, and a wall of bright green bars hid the one red row.
@@ -229,6 +244,8 @@ QFrame#previewNotice QLabel {{ background: transparent; }}
 _HIGHLIGHT = QColor(ACCENT)
 _HIGHLIGHT.setAlpha(60)
 _ERROR_MESSAGE_STYLE = f'color: {DANGER};'
+# The Filters button while a folded filter is away from its default (#145).
+_CHANGED_FILTERS_STYLE = f'QPushButton {{ color: {ACCENT}; border-color: {ACCENT}; }}'
 _PANE_LABEL_STYLE = f'color: {TEXT_SECONDARY};'
 # What an empty pane asks for.
 _NO_JOB = 'Select a job to see its tasks'
@@ -282,6 +299,29 @@ def status_dot(status: str) -> QIcon:
     if icon is None:
         icon = _DOTS[status] = QIcon(_dot_pixmap(status))
     return icon
+
+
+def _icon_toggle(icon_name: str, tooltip: str, checked: bool) -> QPushButton:
+    """A checkable ghost button whose icon turns the accent colour when
+    checked: the asset browser's panel toggles (``_make_icon_toggle``)."""
+    from tumbletrove.asset_browser.core.icons import icon as make_icon
+    from tumbletrove.asset_browser.core.theme import BUTTON_GHOST_STYLE, scaled
+
+    icon_size = scaled(20)
+    button = QPushButton()
+    button.setToolTip(tooltip)
+    button.setFixedSize(scaled(30), scaled(30))
+    button.setCheckable(True)
+    button.setChecked(checked)
+    button.setStyleSheet(BUTTON_GHOST_STYLE)
+
+    def refresh_icon() -> None:
+        button.setIcon(make_icon(icon_name, icon_size, ACCENT if button.isChecked() else TEXT_SECONDARY))
+
+    button.setIconSize(QSize(icon_size, icon_size))
+    button.toggled.connect(lambda _on: refresh_icon())
+    refresh_icon()
+    return button
 
 
 def _jobs(count: int) -> str:
@@ -457,13 +497,29 @@ class ManagerWindow(QWidget):
         # The project's priority presets for Set priority (read once, off
         # the GUI thread; none outside a project).
         self._presets: list[priority.Preset] = []
+        # The farm's workers (#144), read while the Workers panel shows;
+        # None until the first read.
+        self._worker_rows: list[workers.WorkerRow] | None = None
+        self._workers_loading = False
+        # What the artist left of the layout (#145): panels and the filters' fold.
+        self._remembered = _load_layout()
 
         self._user, self._project = _identity()
+        self._default_filters = panel_layout.default_filters(self._user, self._project)
+
+        # Open output folder (#146): one action, so Ctrl+O, the button and
+        # the right-click menus are enabled together; Deadline's key for it.
+        self._open_output_action = QAction('Open output folder', self)
+        self._open_output_action.setShortcut(QKeySequence(OPEN_OUTPUT_SHORTCUT))
+        self._open_output_action.setShortcutContext(Qt.WindowShortcut)
+        self._open_output_action.triggered.connect(self._on_open_output)
+        self.addAction(self._open_output_action)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 10)
         root.setSpacing(8)
-        root.addLayout(self._build_filters(source))
+        root.addLayout(self._build_toolbar())
+        root.addWidget(self._build_filters(source))
         root.addWidget(self._build_notice())
 
         splitter = QSplitter(Qt.Vertical)
@@ -487,16 +543,31 @@ class ManagerWindow(QWidget):
 
         bottom = QSplitter(Qt.Horizontal)
         bottom.setChildrenCollapsible(False)
-        bottom.addWidget(self._build_tasks_tree())
-        bottom.addWidget(self._build_log_panel())
+        tasks_panel = self._build_tasks_tree()
+        log_panel = self._build_log_panel()
+        bottom.addWidget(tasks_panel)
+        bottom.addWidget(log_panel)
         bottom.setSizes([700, 700])
         splitter.addWidget(bottom)
-        splitter.setSizes([460, 380])
+        # The farm's workers, under the rest, across the window (#144).
+        self._workers_panel = WorkersPanel(PANE_HEADER_HEIGHT, _PANE_LABEL_STYLE)
+        splitter.addWidget(self._workers_panel)
+        splitter.setSizes([460, 380, 260])
         # Each handle is drawn as a line that lights up under the mouse
         # (_STYLE): a handle the colour of the background could not be found.
         for each in (splitter, top, bottom):
             _show_handles(each)
         root.addWidget(splitter, 1)
+        self._bottom_splitter = bottom
+        self._panels = {
+            panel_layout.DETAILS: self._details,
+            panel_layout.TASKS: tasks_panel,
+            panel_layout.LOG: log_panel,
+            panel_layout.WORKERS: self._workers_panel,
+        }
+        for panel, shown in panel_layout.panels_shown(self._remembered).items():
+            self._show_panel(panel, shown)
+        self._update_filters_button()
         root.addLayout(self._build_legend())
 
         # The footer: where both farms stand on the left, refreshed every
@@ -517,19 +588,60 @@ class ManagerWindow(QWidget):
         self._farm_timer = QTimer(self, interval=FARM_INTERVAL_MS, timeout=self._refresh_farm)
         self._futures_timer = QTimer(self, interval=FUTURES_INTERVAL_MS, timeout=self._poll_futures)
         self._machine_timer = QTimer(self, interval=MACHINE_INTERVAL_MS, timeout=self._refresh_machine)
+        self._workers_timer = QTimer(self, interval=WORKERS_INTERVAL_MS, timeout=self._refresh_workers)
+        self._workers_timer.start()
         self._local_timer.start()
         self._farm_timer.start()
         self._futures_timer.start()
         self._machine_timer.start()
         self._refresh_local()
         self._refresh_farm()
+        self._refresh_workers()
         self._submit(_load_presets, on_done=self._presets_read, on_failed=self._presets_failed)
         self._update_actions()
 
     # ── building ──────────────────────────────────────────
 
-    def _build_filters(self, source: str | None) -> QHBoxLayout:
+    def _build_toolbar(self) -> QHBoxLayout:
+        """The top row (#145): the Filters button, the name filter, Refresh
+        and Clean up, then a toggle per panel, as the asset browser's
+        toolbar has. The filters themselves fold away under the button
+        (:meth:`_build_filters`)."""
         bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self._filters_button = QPushButton(panel_layout.filters_button_text([]))
+        self._filters_button.setCheckable(True)
+        self._filters_button.setChecked(panel_layout.filters_open(self._remembered))
+        self._filters_button.toggled.connect(self._on_filters_toggled)
+        bar.addWidget(self._filters_button)
+
+        self._search = QLineEdit()
+        self._search.setPlaceholderText('Filter by name…')
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._on_filters_changed)
+        bar.addWidget(self._search, 1)
+
+        refresh = QPushButton('Refresh')
+        refresh.clicked.connect(self._refresh_all)
+        bar.addWidget(refresh)
+        bar.addWidget(self._build_cleanup())
+        bar.addSpacing(10)
+        shown = panel_layout.panels_shown(self._remembered)
+        self._panel_buttons: dict[str, QPushButton] = {}
+        for panel in panel_layout.PANELS:
+            button = _icon_toggle(PANEL_ICONS[panel], f'Show or hide {panel_layout.PANEL_LABELS[panel]}',
+                                  shown[panel])
+            button.toggled.connect(lambda on, p=panel: self._on_panel_toggled(p, on))
+            bar.addWidget(button)
+            self._panel_buttons[panel] = button
+        return bar
+
+    def _build_filters(self, source: str | None) -> QWidget:
+        """The filters under the Filters button: folded unless the artist
+        left them open (``panel_layout.filters_open``)."""
+        row = QWidget()
+        bar = QHBoxLayout(row)
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(10)
         bar.addWidget(QLabel('Show'))
         self._source = QComboBox()
@@ -560,17 +672,14 @@ class ManagerWindow(QWidget):
         self._hide_finished.toggled.connect(self._on_filters_changed)
         bar.addWidget(self._hide_finished)
 
-        self._search = QLineEdit()
-        self._search.setPlaceholderText('Filter by name…')
-        self._search.setClearButtonEnabled(True)
-        self._search.textChanged.connect(self._on_filters_changed)
-        bar.addWidget(self._search, 1)
-
-        refresh = QPushButton('Refresh')
-        refresh.clicked.connect(self._refresh_all)
-        bar.addWidget(refresh)
-        bar.addWidget(self._build_cleanup())
-        return bar
+        self._reset_filters = QPushButton('Reset filters')
+        self._reset_filters.setToolTip('Put every filter back to its default')
+        self._reset_filters.clicked.connect(self._on_reset_filters)
+        bar.addWidget(self._reset_filters)
+        bar.addStretch(1)
+        row.setVisible(self._filters_button.isChecked())
+        self._filter_row = row
+        return row
 
     def _build_notice(self) -> QFrame:
         """The preview-frames notice: hidden until a local job's preview
@@ -718,7 +827,11 @@ class ManagerWindow(QWidget):
         self._open_job_dir.clicked.connect(self._on_open_job_dir)
         bar.addWidget(self._open_job_dir)
         self._open_output = QPushButton('Open output folder')
-        self._open_output.clicked.connect(self._on_open_output)
+        self._open_output.setToolTip(
+            f'Open the folder the selected job writes to '
+            f'({self._open_output_action.shortcut().toString(QKeySequence.NativeText)})'
+        )
+        self._open_output.clicked.connect(self._open_output_action.trigger)
         bar.addWidget(self._open_output)
         return bar
 
@@ -1197,6 +1310,7 @@ class ManagerWindow(QWidget):
     def _on_filters_changed(self, *_args) -> None:
         if self._closed:
             return
+        self._update_filters_button()
         self._sync_jobs()
         if self._source.currentData() != rows.LOCAL and not self._farm_rows:
             self._refresh_farm()
@@ -1763,8 +1877,10 @@ class ManagerWindow(QWidget):
             )
         menu.addSeparator()
         menu.addAction('Open job folder', self._on_open_job_dir).setEnabled(self._open_job_dir.isEnabled())
-        menu.addAction('Open output folder', self._on_open_output).setEnabled(self._open_output.isEnabled())
+        menu.addAction(self._open_output_action)
         self._add_preview_action(menu, selected)
+        menu.addSeparator()
+        self._add_workers_action(menu, selected)
         menu.addSeparator()
         menu.addAction('Copy job ID' if len(selected) == 1 else 'Copy job IDs',
                        lambda: _copy('\n'.join(row.id for row in selected)))
@@ -1873,6 +1989,8 @@ class ManagerWindow(QWidget):
         if task is None or self._current_job is None:
             return
         menu = QMenu(self)
+        # The job's output folder, as Deadline's task menu has it (#146).
+        menu.addAction(self._open_output_action)
         menu.addAction('Open log folder', self._on_open_log).setEnabled(self._open_log.isEnabled())
         menu.addAction('Copy log', lambda: _copy(self._log.toPlainText())).setEnabled(
             bool(self._log.toPlainText())
@@ -1904,7 +2022,9 @@ class ManagerWindow(QWidget):
         for command, button in self._action_buttons.items():
             button.setEnabled(any(command in rows.ACTIONS[s] for s in sources))
         self._open_job_dir.setEnabled(any(row.job_dir for row in selected))
-        self._open_output.setEnabled(any(row.outputs for row in selected))
+        has_output = any(row.outputs for row in selected)
+        self._open_output.setEnabled(has_output)
+        self._open_output_action.setEnabled(has_output)
         task = self._selected_task()
         self._open_log.setEnabled(bool(task and task.log_path and Path(task.log_path).exists()))
         self._follow.setVisible(self._log_key is not None and self._log_key[0] == 'local')
@@ -2120,13 +2240,184 @@ class ManagerWindow(QWidget):
         if task and task.log_path:
             desktop.open_in_file_browser(Path(task.log_path).parent)
 
+    # ── panels and filters (#145) ────────────────────────
+
+    def _on_panel_toggled(self, panel: str, shown: bool) -> None:
+        self._show_panel(panel, shown)
+        self._remember(panel=panel, shown=shown)
+        if panel == panel_layout.WORKERS and shown:
+            self._refresh_workers()
+
+    def _show_panel(self, panel: str, shown: bool) -> None:
+        """Show or hide a panel; the tasks-and-log row goes when both are hidden."""
+        self._panels[panel].setVisible(shown)
+        button = self._panel_buttons[panel]
+        if button.isChecked() != shown:
+            button.setChecked(shown)
+        self._bottom_splitter.setVisible(
+            self.panel_shown(panel_layout.TASKS) or self.panel_shown(panel_layout.LOG)
+        )
+
+    def panel_shown(self, panel: str) -> bool:
+        return self._panel_buttons[panel].isChecked()
+
+    def _on_filters_toggled(self, opened: bool) -> None:
+        self._filter_row.setVisible(opened)
+        self._remember(opened=opened)
+
+    def _remember(self, **changes) -> None:
+        """Keep a layout change in the artist's prefs (``layout.remember``)."""
+        self._remembered = panel_layout.remember(self._remembered, **changes)
+        try:
+            from tumblepipe.asset_browser.prefs import update_prefs
+            update_prefs(farm_manager=self._remembered)
+        except Exception:
+            log.warning('Farm Manager: could not save its layout', exc_info=True)
+
+    def _current_filters(self) -> panel_layout.Filters:
+        return panel_layout.Filters(
+            source=self._source.currentData(),
+            mine=self._mine.isChecked(),
+            this_project=self._this_project.isChecked(),
+            hide_finished=self._hide_finished.isChecked(),
+        )
+
+    def filters_changed(self) -> list[str]:
+        """The folding filters away from their defaults, worded."""
+        return panel_layout.changed_filters(self._current_filters(), self._default_filters, self._project)
+
+    def _update_filters_button(self) -> None:
+        """The Filters button counts the filters away from their defaults,
+        in the accent colour, so folded ones that hide jobs are seen."""
+        changed = self.filters_changed()
+        self._filters_button.setText(panel_layout.filters_button_text(changed))
+        self._filters_button.setToolTip(panel_layout.filters_tip(changed))
+        self._filters_button.setStyleSheet(_CHANGED_FILTERS_STYLE if changed else '')
+        self._reset_filters.setEnabled(bool(changed))
+
+    def _on_reset_filters(self) -> None:
+        default = self._default_filters
+        self._mine.setChecked(default.mine)
+        self._this_project.setChecked(default.this_project)
+        self._hide_finished.setChecked(default.hide_finished)
+        self._source.setCurrentIndex(max(0, self._source.findData(default.source)))
+
+    # ── workers (#144) ────────────────────────────────────
+
+    def _refresh_workers(self) -> None:
+        """Read the farm's workers off the GUI thread, while the panel shows."""
+        if self._workers_loading or self._closed or not self.panel_shown(panel_layout.WORKERS):
+            return
+        if not self._farm_available:
+            self._workers_panel.set_note(
+                "Workers: no Deadline Client on this machine, so the farm's workers cannot be read"
+            )
+            return
+        self._workers_loading = True
+        if self._worker_rows is None:
+            self._workers_panel.set_note('Workers: reading the farm…')
+        self._submit(deadline_jobs.fetch_workers, on_done=self._workers_read, on_failed=self._workers_failed)
+
+    def _workers_read(self, found: list[workers.WorkerRow]) -> None:
+        self._workers_loading = False
+        self._worker_rows = list(found)
+        self._workers_panel.set_rows(self._worker_rows)
+
+    def _workers_failed(self, error: Exception) -> None:
+        from tumblepipe.apps.deadline import DeadlineNotInstalled
+        self._workers_loading = False
+        if isinstance(error, DeadlineNotInstalled):
+            self._farm_available = False
+        self._workers_panel.set_note(f'Workers: could not read the farm: {error}')
+        log.warning('Farm Manager: reading the workers failed', exc_info=error)
+
+    def _add_workers_action(self, menu: QMenu, selected: list[rows.JobRow]) -> None:
+        """Workers…: which workers may take the selected farm jobs. Greyed,
+        with why, for this machine's jobs and without a Deadline Client."""
+        farm = [row for row in selected if row.source == rows.FARM]
+        action = menu.addAction('Workers…', lambda: self._edit_worker_lists(farm))
+        if not farm:
+            action.setEnabled(False)
+            action.setToolTip(workers.LOCAL_TIP)
+        elif not self._farm_available:
+            action.setEnabled(False)
+            action.setToolTip('No Deadline Client on this machine')
+        else:
+            local = len(selected) - len(farm)
+            action.setToolTip(
+                "Choose the workers that may take the selected farm jobs (Deadline's job "
+                'worker list)' + (f"; this machine's {_jobs(local)} are left out" if local else '')
+            )
+
+    def _edit_worker_lists(self, farm: list[rows.JobRow]) -> None:
+        if not farm:
+            return
+        if self._worker_rows is None:
+            # The dialog lists every worker: read them first.
+            self._say("Reading the farm's workers")
+            self._submit(
+                deadline_jobs.fetch_workers,
+                on_done=lambda found: self._workers_read_for_dialog(found, farm),
+                on_failed=self._workers_failed_for_dialog,
+            )
+            return
+        self._ask_worker_lists(farm)
+
+    def _workers_read_for_dialog(self, found: list[workers.WorkerRow], farm: list[rows.JobRow]) -> None:
+        self._workers_read(found)
+        self._ask_worker_lists(farm)
+
+    def _workers_failed_for_dialog(self, error: Exception) -> None:
+        self._workers_failed(error)
+        QMessageBox.warning(self, 'Farm Manager', f"Could not read the farm's workers:\n\n{error}")
+
+    def worker_names(self, farm: list[rows.JobRow]) -> list[str]:
+        """The dialog's workers: the farm's, then any a job lists that the farm no longer has."""
+        names = [row.name for row in self._worker_rows or ()]
+        known = {name.casefold() for name in names}
+        for row in farm:
+            for name in row.worker_list.workers:
+                if name.casefold() not in known:
+                    known.add(name.casefold())
+                    names.append(name)
+        return names
+
+    def _ask_worker_lists(self, farm: list[rows.JobRow]) -> None:
+        dialog = WorkerListDialog([(row.name, row.worker_list) for row in farm], self.worker_names(farm), self)
+        if dialog.exec() != WorkerListDialog.Accepted:
+            return
+        deny, allow = dialog.changes()
+        if deny or allow:
+            self._apply_worker_lists([row.id for row in farm], deny, allow)
+
+    def _apply_worker_lists(self, job_ids: list[str], deny: list[str], allow: list[str]) -> None:
+        """Plan against a fresh read of the jobs and send, off the GUI thread."""
+        self._submit(
+            _set_worker_lists, job_ids, deny, allow,
+            on_done=self._worker_lists_set, on_failed=self._worker_lists_failed,
+        )
+
+    def _worker_lists_set(self, result: tuple[int, int]) -> None:
+        changed, blocked = result
+        text = f'Workers changed for {_jobs(changed)}'
+        if blocked:
+            them = 'it' if blocked == 1 else 'them'
+            text += f'; {_jobs(blocked)} left unchanged: no worker would be left to take {them}'
+        self._say(text, error=bool(blocked))
+        self._refresh_farm()
+
+    def _worker_lists_failed(self, error: Exception) -> None:
+        QMessageBox.warning(self, 'Farm Manager', f'Changing the workers failed:\n\n{error}')
+        self._refresh_farm()
+
     # ── lifetime ──────────────────────────────────────────
 
     def set_source(self, source: str | None) -> None:
         self._source.setCurrentIndex(max(0, self._source.findData(source)))
 
     def closeEvent(self, event) -> None:
-        for timer in (self._local_timer, self._farm_timer, self._futures_timer, self._machine_timer):
+        for timer in (self._local_timer, self._farm_timer, self._futures_timer, self._machine_timer,
+                      self._workers_timer):
             timer.stop()
         self._closed = True
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -2163,6 +2454,26 @@ def _carry_out_render_again(the_plan: render_again.Plan) -> bool:
 def _plan_run_here(job_id: str):
     from tumblepipe.farm.manager import run_here
     return run_here.plan(deadline_jobs.fetch_job_docs(), job_id)
+
+
+def _set_worker_lists(job_ids: list[str], deny: list[str], allow: list[str]) -> tuple[int, int]:
+    """Apply the dialog's changes to the jobs' lists as the farm has them
+    now: ``(jobs changed, jobs left out)`` (``workers.plan``)."""
+    wanted = set(job_ids)
+    fresh = {row.id: row.worker_list for row in deadline_jobs.fetch_jobs() if row.id in wanted}
+    the_plan = workers.plan(fresh, deny, allow)
+    return deadline_jobs.set_worker_lists(the_plan), len(the_plan.blocked)
+
+
+def _load_layout() -> dict:
+    """The Farm Manager's remembered layout (``PipelinePrefs.farm_manager``);
+    {} when the prefs cannot be read, so the window opens as by default."""
+    try:
+        from tumblepipe.asset_browser.prefs import load_prefs
+        return dict(load_prefs().farm_manager)
+    except Exception:
+        log.warning('Farm Manager: could not read its layout', exc_info=True)
+        return {}
 
 
 def _load_presets() -> list[priority.Preset]:

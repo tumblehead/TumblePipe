@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from tumblepipe.farm.manager import rows
+from tumblepipe.farm.manager import rows, workers
 
 # The window's farm actions, as deadlinecommand verbs.
 COMMANDS = {
@@ -123,6 +123,80 @@ def requeue_tasks(job_id: str, task_ids) -> str:
 def pend(job_id: str) -> str:
     """Put a job back to wait for the jobs it depends on (``PendJob``)."""
     return _command('PendJob', job_id, envelope=False)
+
+
+# ── workers (#144) ────────────────────────────────────────
+
+#: ``GetSlave`` reads at once: it honours only the first of a list of
+#: names, so each worker is its own call (about 0.7 s), as deadline-mcp does.
+WORKER_READS = 4
+
+
+def fetch_workers() -> list[workers.WorkerRow]:
+    """Every worker on the farm, by name (``GetSlaveNames``, then a
+    ``GetSlave`` each, a few at a time). Read only."""
+    from concurrent.futures import ThreadPoolExecutor
+    names = [str(name) for name in read('GetSlaveNames') or [] if name]
+    if not names:
+        return []
+    def one(name: str) -> workers.WorkerRow:
+        # A worker removed between the two reads, or one Deadline will not
+        # describe, is listed with why rather than failing the whole list.
+        try:
+            doc = read('GetSlave', name)
+        except DeadlineError as error:
+            return workers.WorkerRow(name=name, message=str(error))
+        if not isinstance(doc, dict) or not doc:
+            return workers.WorkerRow(name=name)
+        return workers.worker_row({**doc, 'SlaveName': doc.get('SlaveName') or name})
+
+    with ThreadPoolExecutor(max_workers=WORKER_READS, thread_name_prefix='farm-workers') as pool:
+        found = list(pool.map(one, names))
+    return sorted(found, key=lambda row: row.name.casefold())
+
+
+def send_worker_list(job_ids: list[str], names) -> str:
+    """Write the jobs' whole worker list: one ``SetJobMachineLimitListedSlaves
+    <ids> <workers>`` (an empty list clears it). The list's kind (allow or
+    deny) is left as it is."""
+    if not job_ids:
+        return ''
+    return _command(
+        'SetJobMachineLimitListedSlaves', ','.join(job_ids), ','.join(names), envelope=False,
+    )
+
+
+class WorkerListNotApplied(DeadlineError):
+    """A fresh read of the farm did not show the worker list sent."""
+
+
+def set_worker_lists(the_plan: workers.Plan, send=None, fetch=None) -> int:
+    """Send ``the_plan``'s writes (``workers.plan``), one call per list,
+    then read the farm again and raise when a job does not show its list.
+    Returns how many jobs were changed."""
+    send = send_worker_list if send is None else send
+    fetch = fetch_jobs if fetch is None else fetch
+    wanted: dict[str, workers.WorkerList] = {}
+    for names, job_ids in the_plan.writes:
+        send(list(job_ids), list(names))
+        for job_id in job_ids:
+            wanted[job_id] = names
+    if not wanted:
+        return 0
+    fresh = {row.id: row.worker_list for row in fetch()}
+    # The kind of list is never changed, so the fresh read's is the one sent.
+    wanted_lists = {
+        job_id: workers.WorkerList(tuple(names), fresh[job_id].allow)
+        for job_id, names in wanted.items() if job_id in fresh
+    }
+    missed = workers.unapplied(fresh, wanted_lists)
+    if missed:
+        more = f' and {len(missed) - 3} more' if len(missed) > 3 else ''
+        raise WorkerListNotApplied(
+            f'Deadline did not take the worker list for {len(missed)} of {len(wanted)} '
+            f'job(s): {", ".join(missed[:3])}{more}'
+        )
+    return len(wanted)
 
 
 # ── reports ───────────────────────────────────────────────

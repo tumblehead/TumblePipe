@@ -12,3 +12,4 @@ OnCreated	OnCreated
 Version	Version
 SyncNodeVersion	SyncNodeVersion
 ExtraFileOptions	ExtraFileOptions
+OnLoaded	OnLoaded

@@ -145,6 +145,42 @@ def main() -> int:
     check("3. an emptied field is unpinned and sends nothing",
           not camera.pinned and all(resolve.CAMERA_KEY not in r.settings for r in rows))
 
+    # ── 3b: Samples is typed into, not selected away ──────
+    # Its unset state was special value text the artist had to select
+    # before typing (Remy, 2026-12-02): now an empty field, a placeholder.
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtTest import QTest
+    samples = pane._rnd_samples
+    samples_entry = pane._fields["samples"]
+    samples_edit = samples.lineEdit()
+    check("3b. unset Samples is empty, its placeholder says what unset means",
+          samples.text() == "" and samples_edit.placeholderText() == samples.placeholder() != ""
+          and samples_entry.value() is resolve.MIXED,
+          f"text {samples.text()!r} placeholder {samples_edit.placeholderText()!r}")
+    samples.setFocus()
+    QTest.keyClicks(samples, "64")
+    refresh(pane)
+    rows = pane._resolved_rows()
+    check("3b. typing a number straight in pins it and the ticked row sends it",
+          samples_entry.pinned and samples.value() == 64
+          and [r.settings.get("samples") for r in rows] == [64],
+          f"value {samples.value()} pinned {samples_entry.pinned} "
+          f"{[r.settings.get('samples') for r in rows]}")
+    samples_edit.selectAll()
+    QTest.keyClick(samples, _Qt.Key_Backspace)
+    refresh(pane)
+    rows = pane._resolved_rows()
+    check("3b. emptying it unsets it: unpinned, and nothing is sent",
+          not samples_entry.pinned and samples.value() == samples.minimum()
+          and all("samples" not in r.settings for r in rows),
+          f"value {samples.value()} pinned {samples_entry.pinned}")
+    samples.set_placeholder("from scene: 32")
+    width = samples_edit.fontMetrics().horizontalAdvance("from scene: 32")
+    check("3b. the field is wide enough to show its placeholder whole",
+          samples.sizeHint().width() > width and samples.minimumSizeHint().width() > width,
+          f"{samples.sizeHint().width()} vs {width}")
+    samples.set_placeholder(mod.FROM_SCENE_TEXT)
+
     # ── 4: what the field says about the scene's camera ───
     keys = pane._camera_keys()
     for key in keys:
@@ -217,8 +253,10 @@ def main() -> int:
           and f"sh020: /cameras/b  (anim, {by_uri[without_last][1]})" in tip, tip)
     samples = pane._rnd_samples
     check("6. Samples says the scene's values vary, low to high",
-          samples.specialValueText() == resolve.scene_placeholder([64, 256], "int"),
-          samples.specialValueText())
+          samples.placeholder() == resolve.scene_placeholder([64, 256], "int")
+          and samples.lineEdit().placeholderText() == samples.placeholder()
+          and samples.text() == "",
+          f"{samples.placeholder()!r} text {samples.text()!r}")
     check("6. Samples' tooltip names each shot's value and where it is authored",
           "sh010: 64  (light)" in samples.toolTip() and "sh020: 256  (anim)" in samples.toolTip(),
           samples.toolTip())
@@ -237,8 +275,8 @@ def main() -> int:
           "sh020: none named" in pane._rnd_camera.toolTip(), pane._rnd_camera.toolTip())
     show({plain: a})
     check("6. one shot still being read: the field says so, the scene values are plain",
-          edit.placeholderText() == "Reading…" and samples.specialValueText() == mod.FROM_SCENE_TEXT,
-          f"{edit.placeholderText()} {samples.specialValueText()}")
+          edit.placeholderText() == "Reading…" and samples.placeholder() == mod.FROM_SCENE_TEXT,
+          f"{edit.placeholderText()} {samples.placeholder()}")
 
     # ── 7: what Submit refuses before the review ─────────
     notices: list[str] = []

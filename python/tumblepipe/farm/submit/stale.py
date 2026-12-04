@@ -53,9 +53,16 @@ def stale_review_line(departments: Sequence[str]) -> str:
     )
 
 
+#: The review sheet's label over rows with stale departments. Short: the
+#: whole sentence wrapped into a box that took the list's room (Remy,
+#: 2026-12-02); it is the label's tooltip instead (:func:`stale_banner`).
+STALE_REVIEW_LABEL = "Stale Publishes"
+
+
 def stale_banner(count: int, noun: tuple[str, str]) -> str:
-    """The review sheet's banner over ``count`` rows with stale departments;
-    ``noun`` is the context's (singular, plural)."""
+    """The review sheet's explanation, as the Stale Publishes label's
+    tooltip, over ``count`` rows with stale departments; ``noun`` is the
+    context's (singular, plural)."""
     return (
         f"{count} {noun[count != 1]} will preview some departments from their "
         "latest export, though their workfile was saved since. If that work "

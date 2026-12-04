@@ -19,6 +19,22 @@
 		"type":"string",
 		"value":""
 	},
+	"OnLoaded/IsExpr":{
+		"type":"bool",
+		"value":false
+	},
+	"OnLoaded/IsPython":{
+		"type":"bool",
+		"value":true
+	},
+	"OnLoaded/IsScript":{
+		"type":"bool",
+		"value":true
+	},
+	"OnLoaded/Source":{
+		"type":"string",
+		"value":""
+	},
 	"SyncNodeVersion/Cursor":{
 		"type":"intarray",
 		"value":[3,21]

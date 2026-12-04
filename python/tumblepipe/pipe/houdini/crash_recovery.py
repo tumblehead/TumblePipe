@@ -59,7 +59,10 @@ def crash_dir() -> Path:
 
 
 def _resolve(uri) -> Path:
-    from tumblepipe import api
+    # The client proxy, not the ``tumblepipe.api`` module: the module has no
+    # ``storage``, and that AttributeError once read as "No workfile of this
+    # project" for every crash file.
+    from tumblepipe.api import api
     return Path(api.storage.resolve(uri))
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from tumblepipe.farm import stamp
 from tumblepipe.farm.local import previews, queue
+from tumblepipe.farm.manager import workers as worker_lists
 
 LOCAL = 'local'
 FARM = 'farm'
@@ -89,6 +90,9 @@ class JobRow:
     preview_ready: str = ''
     preview_summary: str = ''
     preview_folder: str = ''
+    # Farm: the workers that may take it (Deadline's ListedSlaves and White,
+    # #144); any worker when empty and not an allow list.
+    worker_list: worker_lists.WorkerList = worker_lists.WorkerList()
 
 
 @dataclass(frozen=True)
@@ -339,6 +343,7 @@ def farm_job_row(doc: dict) -> JobRow:
         project=project,
         entity=entity,
         live_tasks=live,
+        worker_list=worker_lists.job_list(props),
     )
 
 
@@ -849,6 +854,8 @@ def job_details(
         Detail('Priority', '' if row.priority is None else str(row.priority)),
         Detail('Pool', row.pool),
         Detail('Group', row.group),
+        Detail('Workers', worker_lists.summary(row.worker_list),
+               'Right-click the job > Workers… to change which workers may take it'),
         Detail('Depends on', ', '.join(names.get(dep, dep) for dep in row.deps)),
         Detail('Task timeout', duration_text(row.timeout) if row.timeout else ''),
     ]
