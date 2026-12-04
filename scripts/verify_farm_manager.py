@@ -50,6 +50,11 @@ real farm (read only: no farm command is sent). Checks:
      machine's jobs; the dialog ticks partly where jobs differ and refuses
      to leave a job no worker; OK sends one SetJobMachineLimitListedSlaves
      per resulting list and checks the farm took it
+ 16. Houdini's UI scale (live check 2026-12-04, HOUDINI_UISCALE=200): at
+     the theme's UI_SCALE 1, 1.5 and 2 the task, Progress and details
+     columns are scaled, the pane headers fit Open log file, the window
+     opens at its default size scaled on a large screen with no job action
+     narrower than its text, and a small screen holds the size to itself
 
 Run (no Houdini licence: Houdini's bundled Python, not hython; see
 ``headless-qt-verify`` in the repo notes):
@@ -1251,6 +1256,86 @@ def verify_close(app: QApplication) -> None:
     check('closing a window on This machine raises nothing in its slots', not errors, '; '.join(errors))
 
 
+def verify_ui_scale(app: QApplication) -> None:
+    """Houdini's UI scale reaches every size the window sets (live check,
+    2026-12-04, HOUDINI_UISCALE=200: "Statu", "Retry faile", "Job detai"
+    and a cut-off Open log file, all bare pixels at 1x beside 2x text).
+
+    At each scale (the theme's UI_SCALE, read by `scaled` at call time) a
+    window is built on a screen large enough for it, then the default is
+    held to a small screen."""
+    from tumbletrove.common import theme
+    from tumblepipe.farm.manager import layout as panel_layout
+    from tumblepipe.farm.manager import window as mw
+
+    saved_scale, saved_screen = theme.UI_SCALE, mw._available_size
+    large = (6000, 4000)
+    try:
+        for scale in (1.0, 1.5, 2.0):
+            theme.UI_SCALE = scale
+            s = theme.scaled
+            mw._available_size = lambda _parent: large
+            win = mw.ManagerWindow(None, rows.LOCAL)
+            win.show()
+            pump(app, 0.6)
+            tag = f'at {scale}x:'
+            tasks = win._task_tree
+            want = {c: s(w) for c, w in mw.TASK_WIDTHS.items()}
+            got = {c: tasks.columnWidth(c) for c in want}
+            check(f'{tag} the task list\'s fixed columns are scaled', got == want, f'{got} != {want}')
+            check(f'{tag} the job list\'s Progress column is scaled',
+                  win._jobs.columnWidth(mw.PROGRESS) == s(mw.PROGRESS_WIDTH),
+                  str(win._jobs.columnWidth(mw.PROGRESS)))
+            check(f'{tag} the details\' key column and least width are scaled',
+                  win._details.columnWidth(mw.D_KEY) == s(mw.DETAILS_KEY_WIDTH)
+                  and win._details.minimumWidth() == s(mw.DETAILS_MIN_WIDTH),
+                  f'{win._details.columnWidth(mw.D_KEY)}, {win._details.minimumWidth()}')
+            heights = {head.height() for head in win._pane_heads}
+            tallest = max(w.sizeHint().height() for w in (
+                win._open_log, win._follow, win._report_combo, win._log_label, win._tasks_label))
+            check(f'{tag} the pane headers share a height that fits Open log file',
+                  len(heights) == 1 and min(heights) >= tallest and min(heights) >= s(mw.PANE_HEADER_HEIGHT),
+                  f'headers {sorted(heights)}, tallest widget {tallest}')
+            default = tuple(s(side) for side in panel_layout.DEFAULT_SIZE)
+            check(f'{tag} on a large screen the window opens at the default size, scaled',
+                  (win.width(), win.height()) == default, f'{win.width()}x{win.height()} != {default}')
+            bar = win._action_bar
+            check(f'{tag} the job actions\' row asks no more than the default width',
+                  max(bar.sizeHint().width(), bar.minimumSize().width()) <= default[0],
+                  f'{bar.sizeHint().width()} > {default[0]}')
+            buttons = list(win._action_buttons.values()) + [win._open_job_dir, win._open_output]
+            narrow = [f'{b.text()} {b.width()} < {b.sizeHint().width()}'
+                      for b in buttons if b.width() < b.sizeHint().width()]
+            check(f'{tag} at the default size no job action is narrower than its text', not narrow,
+                  '; '.join(narrow))
+            # The stylesheet's text size is what the buttons above are sized
+            # by, so they are checked against text as large as Houdini's.
+            check(f'{tag} the text is scaled', win._open_log.font().pixelSize() == s(mw.BODY_FONT_PX),
+                  str(win._open_log.font().pixelSize()))
+            win.close()
+            pump(app, 0.2)
+
+            small = (1280, 720)
+            margin = s(panel_layout.SCREEN_MARGIN)
+            minimum, fitted = mw.default_window_sizes(small)
+            check(f'{tag} on a small screen the default and least sizes fit it',
+                  fitted == panel_layout.fit_to_screen(default, small, margin)
+                  and all(f <= a for f, a in zip(fitted, small))
+                  and all(m <= f for m, f in zip(minimum, fitted)),
+                  f'default {fitted}, least {minimum}, screen {small}')
+        theme.UI_SCALE = 1.0
+        mw._available_size = lambda _parent: (1280, 720)
+        win = mw.ManagerWindow(None, rows.LOCAL)
+        win.show()
+        pump(app, 0.4)
+        check('at 1x a window opened on a 1280x720 screen stays on it',
+              win.width() <= 1280 and win.height() <= 720, f'{win.width()}x{win.height()}')
+        win.close()
+        pump(app, 0.2)
+    finally:
+        theme.UI_SCALE, mw._available_size = saved_scale, saved_screen
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     root = queue.root()
@@ -1428,6 +1513,9 @@ def main() -> int:
 
     print('15. workers: the panel and Workers… (a fake farm, #144)')
     verify_workers(app, win, project)
+
+    print('16. Houdini\'s UI scale: column widths, pane headers, the job actions, the size')
+    verify_ui_scale(app)
 
     if len(sys.argv) > 1 and not sys.argv[1].startswith('--'):
         win.resize(1500, 900)

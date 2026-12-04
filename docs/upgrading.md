@@ -5,6 +5,40 @@ TumblePipe beyond `tumblepipe.api` and the names the
 shipped HDAs call (those keep working). Each entry also leads its release's
 notes under **Breaking Changes** in the [changelog](changelog.md).
 
+## v1.146.1
+
+### The Farm Manager follows Houdini's UI scale
+
+Houdini runs Qt at devicePixelRatio 1 and scales only its own widgets, so
+the Farm Manager's bare pixel sizes stayed 1x beside 2x text at
+`HOUDINI_UISCALE=200`: headers read "Statu" and "Job detai", the job
+actions "Retry faile", and **Open log file** was cut off. Every size the
+window sets now goes through the theme's `scaled`, when the window is built.
+
+- The window opens at 1400 x 860 times the UI scale (2800 x 1720 at 2x),
+  held to the free area of the screen it opens on, less a margin
+  (`farm.manager.layout.fit_to_screen`, `DEFAULT_SIZE`, `MINIMUM_SIZE`,
+  `SCREEN_MARGIN`); its least size is scaled and held the same way.
+- The module constant `farm.manager.window._STYLE` is now the function
+  `_style()`, and `_NOTICE_STYLE` is `_notice_style()`: both read the UI
+  scale when called.
+- The size constants in `farm.manager.window` (`PANE_HEADER_HEIGHT`,
+  `DOT_SIZE`, the new `TASK_WIDTHS`, `PROGRESS_WIDTH`,
+  `DETAILS_KEY_WIDTH`, `DETAILS_MIN_WIDTH`, `BODY_FONT_PX`) are at UI
+  scale 1; pass them through `scaled` for the size on screen. The pane
+  headers share `pane_header_height(...)`, which is at least the tallest
+  widget in them. `WorkersPanel.head` is the Workers panel's header.
+
+### Recover Crashed Workfile says it lists the last 30 days
+
+The window lists only the crash files of the last 30 days
+(`crash_files.LIST_MAX_AGE`), but with only older ones in the folder it
+said "No crash files in ...". The status line now says
+`No crash files from the last 30 days in <folder>.` and
+`3 crash files from the last 30 days in <folder>, newest first.`; the
+words follow `LIST_MAX_AGE` (`crash_files.list_status`,
+`crash_files.recent_words`). Scripts matching the old text match the new.
+
 ## v1.146.0
 
 ### th::cache follows a moved project

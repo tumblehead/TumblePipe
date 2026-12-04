@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from tumblepipe.pipe.crash_files import CrashRow
+from tumblepipe.pipe.crash_files import CrashRow, list_status
 
 COLUMNS = ("Workfile", "Entity", "Department", "Crashed", "Since the crash")
 
@@ -201,14 +201,10 @@ class CrashRecoveryDialog(QDialog):
                 f"Could not read the crash files in {self._folder}: "
                 f"{type(error).__name__}: {error}"
             )
-        elif not self._rows:
-            self.status.setText(f"No crash files in {self._folder}.")
         else:
-            count = len(self._rows)
-            self.status.setText(
-                f"{count} crash file{'s' if count != 1 else ''} in "
-                f"{self._folder}, newest first."
-            )
+            # Only the last LIST_MAX_AGE's are listed: say so, or a folder
+            # of older ones reads as empty (69 of them, 2026-12-04).
+            self.status.setText(list_status(len(self._rows), self._folder))
         if self._rows:
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
         self._update_buttons()

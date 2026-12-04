@@ -12,6 +12,45 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.146.0 — 2026-12-04
+
+### Features
+- feat(farm-submit): Workers... chooses which workers take each step (#144) (`8a9d2bc1`)
+- feat(farm): submit jobs with a worker list per step, passed on to the jobs they submit (#144) (`f8e792b9`)
+- feat(farm-manager): panel toggles, folding filters, a Workers panel, Workers... and Ctrl+O (#144, #145, #146) (`0bc0f1ad`)
+- feat(farm-manager): remember the panels and the filters' fold, count changed filters (#145) (`fa9a8cc0`)
+- feat(farm-manager): read the farm's workers and edit a job's worker list (#144) (`d0dff3ad`)
+- feat(cinedex): Cut, Copy and Paste on a clip's right-click menu; a bin row right-clicked is picked (TP #143) (`31e6b6a3`)
+- feat(preflight): load only the test modules the footprints say a change reaches (`c473e0fd`)
+- feat(preflight): choose property tests by minigun footprints under --changed and --release (`9a97a37a`)
+
+### Fixes
+- fix(import): imported renders, rigs and root defaults follow a moved project (`c639d1fc`)
+- fix(ci): find TumbleView in a checkout beside this one when hpm has none (`da0fcdd0`)
+- fix(cinedex): the playhead stands on its frame's edge, where a cut at it lands (`edef10cd`)
+- fix(farm-submit): grid in Houdini's UI scale, short Stale Publishes label, Samples as a placeholder (`c57be7fc`)
+- fix(lpe_tags): Status no longer cooks the shot; one fast stage scan per cook (`0b7f0f9d`)
+- fix(crash-recovery): match crash files to the project's workfiles again (`02ed16d1`)
+- fix(cache): th::cache reads its caches from where the project is now (`352c78d0`)
+- fix(tests): module-scope subprocesses read their output from files (`1b05e53a`)
+
+### Documentation
+- docs: caches, renders and rigs after a project move; crash recovery on 1.137-1.145 (`ad34729b`)
+- docs: upgrading and README entries for the moved-project import paths (`e36db698`)
+- docs: footprint_modules is kept; minigun 7.1.2 timings (`10ef656f`)
+- docs: README rows for the new cache, lpe_tags and Farm Manager tests; drop stale harness counts (`fcc27a33`)
+- docs: Farm Submit's Workers per step (#144) (`b5baa835`)
+- docs: the Farm Manager's toolbar, folding filters, Workers and Ctrl+O (#144, #145, #146) (`1e1cdf9e`)
+
+### Tests
+- test(import_render): held-frame names may sit under the project location (`5a2d5019`)
+- test: minigun 7.1.2; drop the _importsafe import-time workaround (`c0e79a39`)
+- test(cache): hython harness for th::cache following a moved project (`eaf616cb`)
+- test(preflight): footprint_modules picks a module whose files changed since they were recorded (`e128e1f7`)
+
+### Chores
+- chore: CHANGELOG.md through v1.145.0, and the released HDA parms at v1.145.0 (`6c28afec`)
+
 ## v1.145.0 — 2026-12-02
 
 ### Refactors

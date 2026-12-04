@@ -8,7 +8,7 @@ edits which workers may take the selected farm jobs (``workers.plan``).
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from tumbletrove.asset_browser.core.theme import (
-    DANGER, TEXT_DIM, TEXT_PRIMARY, TEXT_SECONDARY, WARNING,
+    DANGER, TEXT_DIM, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, scaled,
 )
 
 from tumblepipe.farm.manager import workers
@@ -35,8 +35,8 @@ STATE_COLOURS = {
     'housecleaning': WARNING,
     workers.DISABLED.lower(): '#b48ad8',
 }
-_DOT_SIZE = 10
-_DOTS: dict[str, QIcon] = {}
+_DOT_SIZE = 10  # At UI scale 1: scaled when drawn.
+_DOTS: dict[tuple[str, int], QIcon] = {}
 
 
 def state_colour(state: str) -> str:
@@ -45,19 +45,20 @@ def state_colour(state: str) -> str:
 
 def state_dot(state: str) -> QIcon:
     colour = state_colour(state)
-    icon = _DOTS.get(colour)
+    size = scaled(_DOT_SIZE)
+    icon = _DOTS.get((colour, size))
     if icon is None:
         ratio = QApplication.instance().devicePixelRatio() if QApplication.instance() else 1.0
-        pixmap = QPixmap(int(_DOT_SIZE * ratio), int(_DOT_SIZE * ratio))
+        pixmap = QPixmap(int(size * ratio), int(size * ratio))
         pixmap.setDevicePixelRatio(ratio)
         pixmap.fill(Qt.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(colour))
-        painter.drawEllipse(1, 1, _DOT_SIZE - 2, _DOT_SIZE - 2)
+        painter.drawEllipse(1, 1, size - 2, size - 2)
         painter.end()
-        icon = _DOTS[colour] = QIcon(pixmap)
+        icon = _DOTS[(colour, size)] = QIcon(pixmap)
     return icon
 
 
@@ -65,12 +66,15 @@ class WorkersPanel(QWidget):
     """The farm's workers, refreshed in place (selection survives)."""
 
     def __init__(self, header_height: int, label_style: str, parent: QWidget | None = None) -> None:
+        """``header_height`` is already in the UI scale; the window sets
+        :attr:`head` to the height its other panes' headers share."""
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(scaled(4))
         head = QWidget()
         head.setFixedHeight(header_height)
+        self.head = head
         head_layout = QHBoxLayout(head)
         head_layout.setContentsMargins(0, 0, 0, 0)
         self._label = QLabel('Workers')
@@ -83,6 +87,8 @@ class WorkersPanel(QWidget):
         tree.setRootIsDecorated(False)
         tree.setAlternatingRowColors(True)
         tree.setUniformRowHeights(True)
+        side = scaled(16)  # The state dots: Qt's 16 px icon, in the UI scale.
+        tree.setIconSize(QSize(side, side))
         tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         header = tree.header()
         for column in (W_NAME, W_STATE, W_TASK, W_PROGRESS):
@@ -171,7 +177,7 @@ class WorkerListDialog(QDialog):
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle('Workers')
-        self.setMinimumSize(420, 480)
+        self.setMinimumSize(scaled(420), scaled(480))
         self._lists = [listed for _name, listed in jobs]
         layout = QVBoxLayout(self)
         intro = QLabel(

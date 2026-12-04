@@ -147,7 +147,8 @@ def main() -> int:
           len(texts) == 3 and texts[2][4] == 'v0003 saved after it', str(texts[2:]))
     check('an untitled crash file says so',
           len(texts) == 3 and texts[1][4] == 'An untitled scene' and texts[1][1] == '', str(texts[1:2]))
-    check('the count is shown', '3 crash files' in window.status.text(), window.status.text())
+    check('the count is shown, of the last 30 days', '3 crash files from the last 30 days' in window.status.text(),
+          window.status.text())
     check('the newest row is selected', window.selected_row() is ROWS[0])
 
     # 3: Recover only for a matched row.
@@ -195,8 +196,9 @@ def main() -> int:
     )
     empty.show()
     pump(app, until=lambda: 'No crash files' in empty.status.text())
-    check('no crash files says so, with nothing to press',
-          'No crash files' in empty.status.text() and not empty.open_button.isEnabled(),
+    check('no crash files says so, of the last 30 days, with nothing to press',
+          'No crash files from the last 30 days in C:/temp/houdini_temp.' == empty.status.text()
+          and not empty.open_button.isEnabled(),
           empty.status.text())
     empty.close()
 

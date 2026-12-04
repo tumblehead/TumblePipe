@@ -299,6 +299,27 @@ LIST_MAX_AGE = 30 * 24 * 3600
 #: How long after a crash the start-up notice still mentions it, in seconds.
 NOTICE_MAX_AGE = 7 * 24 * 3600
 
+
+def recent_words(max_age: float = LIST_MAX_AGE) -> str:
+    """How far back the Recover window lists, in words: ``the last 30
+    days``, ``the last day``, ``the last 12 hours``."""
+    hours = max(1, round(max_age / 3600))
+    if hours < 24:
+        return 'the last hour' if hours == 1 else f'the last {hours} hours'
+    days = round(hours / 24)
+    return 'the last day' if days == 1 else f'the last {days} days'
+
+
+def list_status(count: int, folder, max_age: float = LIST_MAX_AGE) -> str:
+    """The Recover window's line under its list once the folder is read:
+    how many crash files it lists, and that they are those of the last
+    ``max_age`` only, so a folder of older ones does not read as empty."""
+    recent = recent_words(max_age)
+    if not count:
+        return f'No crash files from {recent} in {folder}.'
+    plural = 's' if count != 1 else ''
+    return f'{count} crash file{plural} from {recent} in {folder}, newest first.'
+
 #: How many crash file names the start-up notice remembers having offered.
 SEEN_KEPT = 50
 

@@ -303,9 +303,10 @@ still read the old one, or failed when the old drive was gone.
 
 From 1.146 these nodes keep the location inside the project instead, and a
 scene saved with old paths fixes them when it opens: same cache, render or
-rig, version and file, under the project where it is now. The scene then
-shows as modified; save it once to keep the new form. Nothing needs caching
-or importing again. Pressing **Load** on a `th::cache` fixes that node too.
+rig, version and file, under the project where it is now. This happens each
+time the scene opens (on the farm too), and Houdini does not mark the scene
+modified for it, so save it once when you next save anyway to keep the new
+form. Nothing needs caching or importing again. Pressing **Load** on a `th::cache` fixes that node too.
 
 ### Export or Publish "did nothing"
 

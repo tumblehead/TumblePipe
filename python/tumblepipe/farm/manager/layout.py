@@ -10,6 +10,9 @@ as the asset browser's panels do. The filters fold away under a **Filters**
 button, which counts the filters that are not at their defaults, so a
 folded filter that hides jobs is never a surprise.
 
+The window's size on a first opening is here too (:func:`fit_to_screen`):
+its default grows with Houdini's UI scale and is held to the screen.
+
 Pure: no Qt, no prefs file. The window reads and writes one dict
 (``PipelinePrefs.farm_manager``, written with ``update_prefs``, so the
 artist's own), shaped here::
@@ -129,3 +132,29 @@ def filters_tip(changed: list[str]) -> str:
     if not changed:
         return 'Show the filters (all at their defaults)'
     return 'Filters not at their defaults:\n' + '\n'.join(f'  {line}' for line in changed)
+
+
+# ── the window's size ─────────────────────────────────────
+
+#: The window's size on a first opening, and the least it shrinks to, at
+#: Houdini's UI scale 1: the window multiplies both by the scale (2.0 is
+#: 2800 x 1720), since its text and buttons grow with it.
+DEFAULT_SIZE = (1400, 860)
+MINIMUM_SIZE = (980, 620)
+#: What a size fitted to the screen leaves clear on each side, at UI scale
+#: 1: room for the window's title bar and frame, which its size leaves out.
+SCREEN_MARGIN = 32
+
+
+def fit_to_screen(size: tuple[int, int], available: tuple[int, int],
+                  margin: int) -> tuple[int, int]:
+    """``size`` made to fit a screen whose free area (the taskbar left out)
+    is ``available``: each side as wanted when it fits with ``margin``
+    clear either side, else the screen's side less the margins. A margin
+    bigger than a quarter of a small screen gives way to it, so the window
+    keeps at least half of that side. Never above ``size`` or the screen,
+    never below 1."""
+    return tuple(
+        max(1, min(want, max(side - 2 * margin, side // 2)))
+        for want, side in zip(size, available)
+    )

@@ -34,8 +34,8 @@ from PySide6.QtWidgets import (
 )
 
 from tumbletrove.asset_browser.core.theme import (
-    ACCENT, BG_DARK, BG_DARKEST, BG_LIGHT, BORDER, DANGER, FONT_BODY, FONT_FAMILY,
-    TEXT_DIM, TEXT_PRIMARY, TEXT_SECONDARY, WARNING,
+    ACCENT, BG_DARK, BG_DARKEST, BG_LIGHT, BORDER, DANGER, FONT_FAMILY,
+    TEXT_DIM, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, scaled,
 )
 
 from tumblepipe.farm.local import queue, runner
@@ -91,12 +91,25 @@ STATUS_TIPS = {
     queue.COMPLETED: 'Done',
     queue.CANCELLED: 'Stopped before it finished',
 }
+WHERE = {rows.LOCAL: 'This machine', rows.FARM: 'Farm'}
+
+# Every size from here on is at Houdini's UI scale 1 and goes through the
+# theme's `scaled` where it is used, when the window is built: Houdini runs
+# Qt at devicePixelRatio 1 and scales only its own widgets, so a bare pixel
+# stayed 1x beside 2x text ("Statu", "Retry faile" at HOUDINI_UISCALE=200).
 # The status dot before each row's name, and the legend's.
 DOT_SIZE = 10
-WHERE = {rows.LOCAL: 'This machine', rows.FARM: 'Farm'}
 # The headers above the task list and the log share a height, so the two
-# panes start on the same line whether or not a header holds buttons.
+# panes start on the same line whether or not a header holds buttons: this,
+# or the tallest widget in them (Open log file) when that is taller.
 PANE_HEADER_HEIGHT = 30
+# The text the window's stylesheet sets: the theme's FONT_BODY before its
+# scale, scaled when the window is built.
+BODY_FONT_PX = 14
+# The job list's Progress column; the details' key column and least width.
+PROGRESS_WIDTH = 140
+DETAILS_KEY_WIDTH = 128
+DETAILS_MIN_WIDTH = 260
 
 # Job tree columns.
 NAME, WHERE_COL, STATUS, PROGRESS, TASKS, ERRORS, PRIORITY, USER, SUBMITTED = range(9)
@@ -107,6 +120,10 @@ JOB_HEADERS = ['Job', 'Where', 'Status', 'Progress', 'Tasks', 'Errors', 'Priorit
  T_ERROR) = range(9)
 TASK_HEADERS = ['Task', 'Frames', 'Status', 'Progress', 'Worker', 'Started', 'Finished',
                 'Render time', 'Error']
+# The task list's fixed columns, narrow enough that the Error column, the
+# one worth reading, keeps the spare width instead of scrolling off the side.
+TASK_WIDTHS = {T_TASK: 44, T_FRAMES: 84, T_STATUS: 80, T_PROGRESS: 90, T_WORKER: 90,
+               T_STARTED: 96, T_FINISHED: 96, T_TIME: 90}
 # Details columns.
 D_KEY, D_VALUE = range(2)
 
@@ -159,17 +176,21 @@ def _handle_line(axis: str, colour: str) -> str:
     )
 
 
-_STYLE = f"""
+def _style() -> str:
+    """The window's stylesheet, its sizes in Houdini's UI scale as it is when
+    the window is built (`scaled`); borders stay hairlines."""
+    s = scaled
+    return f"""
 QWidget {{
     background-color: {BG_DARKEST};
     color: {TEXT_PRIMARY};
     font-family: "{FONT_FAMILY}";
-    font-size: {FONT_BODY}px;
+    font-size: {s(BODY_FONT_PX)}px;
 }}
 QTreeWidget, QPlainTextEdit {{
     background-color: {BG_DARKEST};
     border: 1px solid {BORDER};
-    border-radius: 6px;
+    border-radius: {s(6)}px;
     alternate-background-color: #1f1f1f;
     outline: none;
 }}
@@ -180,13 +201,13 @@ QHeaderView::section {{
     border: none;
     border-bottom: 1px solid #4a4a4a;
     border-right: 1px solid #3a3a3a;
-    padding: 4px 8px;
+    padding: {s(4)}px {s(8)}px;
 }}
 QPushButton {{
     background-color: {BG_DARK};
     border: 1px solid {BORDER};
-    border-radius: 4px;
-    padding: 5px 14px;
+    border-radius: {s(4)}px;
+    padding: {s(5)}px {s(14)}px;
 }}
 QPushButton:hover {{ border-color: {ACCENT}; }}
 QPushButton:disabled {{ color: #5a5a5a; border-color: #2e2e2e; }}
@@ -194,37 +215,37 @@ QPushButton::menu-indicator {{ image: none; width: 0; }}
 QLineEdit, QComboBox {{
     background-color: {BG_DARK};
     border: 1px solid {BORDER};
-    border-radius: 4px;
-    padding: 4px 8px;
+    border-radius: {s(4)}px;
+    padding: {s(4)}px {s(8)}px;
 }}
-QComboBox::drop-down {{ border: none; width: 16px; }}
+QComboBox::drop-down {{ border: none; width: {s(16)}px; }}
 QComboBox QAbstractItemView {{ background-color: {BG_DARK}; border: 1px solid {BORDER}; }}
-QSplitter::handle:vertical {{ height: 7px; background: {_handle_line('y', _HANDLE)}; }}
-QSplitter::handle:horizontal {{ width: 7px; background: {_handle_line('x', _HANDLE)}; }}
+QSplitter::handle:vertical {{ height: {s(7)}px; background: {_handle_line('y', _HANDLE)}; }}
+QSplitter::handle:horizontal {{ width: {s(7)}px; background: {_handle_line('x', _HANDLE)}; }}
 QSplitter::handle:vertical:hover, QSplitter::handle:vertical:pressed {{
     background: {_handle_line('y', ACCENT)};
 }}
 QSplitter::handle:horizontal:hover, QSplitter::handle:horizontal:pressed {{
     background: {_handle_line('x', ACCENT)};
 }}
-QPlainTextEdit {{ padding: 4px; }}
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
-QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}
-QScrollBar::handle {{ background-color: {BG_LIGHT}; border-radius: 4px; margin: 2px; }}
+QPlainTextEdit {{ padding: {s(4)}px; }}
+QScrollBar:vertical {{ background: transparent; width: {s(10)}px; margin: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: {s(10)}px; margin: 0; }}
+QScrollBar::handle {{ background-color: {BG_LIGHT}; border-radius: {s(4)}px; margin: {s(2)}px; }}
 QScrollBar::handle:hover {{ background-color: #4a4a4a; }}
-QScrollBar::handle:vertical {{ min-height: 30px; }}
-QScrollBar::handle:horizontal {{ min-width: 30px; }}
+QScrollBar::handle:vertical {{ min-height: {s(30)}px; }}
+QScrollBar::handle:horizontal {{ min-width: {s(30)}px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 QMenu {{
     background-color: {BG_DARK};
     border: 1px solid {BORDER};
-    padding: 4px 0;
+    padding: {s(4)}px 0;
 }}
-QMenu::item {{ padding: 5px 22px 5px 14px; }}
+QMenu::item {{ padding: {s(5)}px {s(22)}px {s(5)}px {s(14)}px; }}
 QMenu::item:selected {{ background-color: #2f3f55; }}
 QMenu::item:disabled {{ color: #5a5a5a; }}
-QMenu::separator {{ height: 1px; background: {BORDER}; margin: 4px 8px; }}
+QMenu::separator {{ height: 1px; background: {BORDER}; margin: {s(4)}px {s(8)}px; }}
 """
 
 # Cancel, Remove and Delete stop or throw away work: red under the pointer,
@@ -233,11 +254,12 @@ _DANGER_BUTTON_STYLE = f'QPushButton:hover {{ color: {DANGER}; border-color: {DA
 _MESSAGE_STYLE = f'color: {TEXT_PRIMARY};'
 # The preview-frames notice (#75): a band above the jobs in the accent's
 # colour, and the job it is about tinted with it until looked at.
-_NOTICE_STYLE = f"""
+def _notice_style() -> str:
+    return f"""
 QFrame#previewNotice {{
     background-color: {BG_LIGHT};
     border: 1px solid {ACCENT};
-    border-radius: 4px;
+    border-radius: {scaled(4)}px;
 }}
 QFrame#previewNotice QLabel {{ background: transparent; }}
 """
@@ -256,7 +278,7 @@ _MACHINE_SECTION = 'This machine'
 
 
 def _show_handles(splitter: QSplitter) -> None:
-    """Let `splitter`'s handles light up under the mouse: _STYLE draws each
+    """Let `splitter`'s handles light up under the mouse: _style() draws each
     as a 1px line with 3px to grab either side, highlighted on hover, which
     Qt reports to a handle only with WA_Hover set."""
     for index in range(1, splitter.count()):
@@ -276,36 +298,91 @@ def status_colour(status: str) -> str:
     return STATUS_COLOURS.get(status, TEXT_SECONDARY)
 
 
-_DOTS: dict[str, QIcon] = {}
+_DOTS: dict[tuple[str, int], QIcon] = {}
 
 
-def _dot_pixmap(status: str) -> QPixmap:
+def dot_pixmap(colour: str, size: int) -> QPixmap:
+    """A dot in `colour`, `size` pixels across (already scaled), with a
+    pixel clear around it."""
     ratio = QApplication.instance().devicePixelRatio() if QApplication.instance() else 1.0
-    pixmap = QPixmap(int(DOT_SIZE * ratio), int(DOT_SIZE * ratio))
+    pixmap = QPixmap(int(size * ratio), int(size * ratio))
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
     painter.setPen(Qt.NoPen)
-    painter.setBrush(QColor(status_colour(status)))
-    painter.drawEllipse(1, 1, DOT_SIZE - 2, DOT_SIZE - 2)
+    painter.setBrush(QColor(colour))
+    painter.drawEllipse(1, 1, size - 2, size - 2)
     painter.end()
     return pixmap
 
 
+def _dot_pixmap(status: str) -> QPixmap:
+    return dot_pixmap(status_colour(status), scaled(DOT_SIZE))
+
+
 def status_dot(status: str) -> QIcon:
-    """A dot in the state's colour, drawn once per state."""
-    icon = _DOTS.get(status)
+    """A dot in the state's colour, drawn once per state (and UI scale)."""
+    key = (status, scaled(DOT_SIZE))
+    icon = _DOTS.get(key)
     if icon is None:
-        icon = _DOTS[status] = QIcon(_dot_pixmap(status))
+        icon = _DOTS[key] = QIcon(_dot_pixmap(status))
     return icon
+
+
+def _available_size(parent: QWidget | None) -> tuple[int, int] | None:
+    """The free area (the taskbar left out) of the screen the window opens
+    on: its parent's (Houdini's main window), else the one under the
+    pointer, else the primary; None without a screen."""
+    from PySide6.QtGui import QCursor, QGuiApplication
+    screen = None
+    if parent is not None:
+        screen = parent.screen()
+    if screen is None:
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+    if screen is None:
+        return None
+    area = screen.availableGeometry()
+    return area.width(), area.height()
+
+
+def default_window_sizes(available: tuple[int, int] | None,
+                         ) -> tuple[tuple[int, int], tuple[int, int]]:
+    """``(minimum, default)``: the window's least and first size in
+    Houdini's UI scale, each fitted to ``available`` (``panel_layout.fit_to_screen``)
+    when the screen is known."""
+    minimum = tuple(scaled(side) for side in panel_layout.MINIMUM_SIZE)
+    default = tuple(scaled(side) for side in panel_layout.DEFAULT_SIZE)
+    if available is None:
+        return minimum, default
+    margin = scaled(panel_layout.SCREEN_MARGIN)
+    return (panel_layout.fit_to_screen(minimum, available, margin),
+            panel_layout.fit_to_screen(default, available, margin))
+
+
+def pane_header_height(heads: list[QWidget]) -> int:
+    """The height the panes' headers share: ``PANE_HEADER_HEIGHT`` scaled,
+    or the tallest widget in any of them when taller (Open log file was cut
+    off at 2x), hidden ones too (the log's report list shows later)."""
+    tallest = max(
+        (child.sizeHint().height() for head in heads
+         for child in head.children() if isinstance(child, QWidget)),
+        default=0,
+    )
+    return max(scaled(PANE_HEADER_HEIGHT), tallest)
+
+
+def item_icon_size() -> QSize:
+    """The trees' icon size (their status dots): Qt's 16 px, scaled."""
+    side = scaled(16)
+    return QSize(side, side)
 
 
 def _icon_toggle(icon_name: str, tooltip: str, checked: bool) -> QPushButton:
     """A checkable ghost button whose icon turns the accent colour when
     checked: the asset browser's panel toggles (``_make_icon_toggle``)."""
     from tumbletrove.asset_browser.core.icons import icon as make_icon
-    from tumbletrove.asset_browser.core.theme import BUTTON_GHOST_STYLE, scaled
+    from tumbletrove.asset_browser.core.theme import BUTTON_GHOST_STYLE
 
     icon_size = scaled(20)
     button = QPushButton()
@@ -374,10 +451,11 @@ class ProgressDelegate(QStyledItemDelegate):
 
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = option.rect.adjusted(6, 5, -6, -5)
+        pad_x, pad_y, radius = scaled(6), scaled(5), scaled(3)
+        rect = option.rect.adjusted(pad_x, pad_y, -pad_x, -pad_y)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(255, 255, 255, 14))
-        painter.drawRoundedRect(rect, 3, 3)
+        painter.drawRoundedRect(rect, radius, radius)
         colour = index.data(Qt.ForegroundRole)
         fill = QColor(colour.color() if hasattr(colour, 'color') else ACCENT)
         finished = bool(index.data(FINISHED_ROLE))
@@ -385,7 +463,7 @@ class ProgressDelegate(QStyledItemDelegate):
         width = int(rect.width() * max(0.0, min(100.0, float(value))) / 100)
         if width > 0:
             painter.setBrush(fill)
-            painter.drawRoundedRect(QRect(rect.x(), rect.y(), width, rect.height()), 3, 3)
+            painter.drawRoundedRect(QRect(rect.x(), rect.y(), width, rect.height()), radius, radius)
         painter.setPen(QColor(TEXT_SECONDARY if finished else TEXT_PRIMARY))
         # The text gets the row's full height; the bar's would clip it.
         painter.drawText(option.rect, Qt.AlignCenter, index.data(Qt.DisplayRole) or '')
@@ -443,9 +521,12 @@ class ManagerWindow(QWidget):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle('Farm Manager')
-        self.setMinimumSize(980, 620)
-        self.resize(1400, 860)
-        self.setStyleSheet(_STYLE)
+        # Its sizes grow with Houdini's UI scale (at 2x the job actions need
+        # some 2200 px), held to the screen it opens on (panel_layout).
+        minimum, default = default_window_sizes(_available_size(parent))
+        self.setMinimumSize(*minimum)
+        self.resize(*default)
+        self.setStyleSheet(_style())
 
         self._root = queue.root()
         self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix='farm-manager')
@@ -516,8 +597,8 @@ class ManagerWindow(QWidget):
         self.addAction(self._open_output_action)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(scaled(12), scaled(12), scaled(12), scaled(10))
+        root.setSpacing(scaled(8))
         root.addLayout(self._build_toolbar())
         root.addWidget(self._build_filters(source))
         root.addWidget(self._build_notice())
@@ -531,14 +612,14 @@ class ManagerWindow(QWidget):
         jobs_panel = QWidget()
         top_layout = QVBoxLayout(jobs_panel)
         top_layout.setContentsMargins(0, 0, 0, 0)
-        top_layout.setSpacing(6)
+        top_layout.setSpacing(scaled(6))
         self._jobs = self._build_jobs_tree()
         top_layout.addWidget(self._jobs, 1)
         top_layout.addLayout(self._build_actions())
         top.addWidget(jobs_panel)
         top.addWidget(self._build_details())
         top.setStretchFactor(0, 1)
-        top.setSizes([1000, 380])
+        top.setSizes([scaled(1000), scaled(380)])
         splitter.addWidget(top)
 
         bottom = QSplitter(Qt.Horizontal)
@@ -547,17 +628,22 @@ class ManagerWindow(QWidget):
         log_panel = self._build_log_panel()
         bottom.addWidget(tasks_panel)
         bottom.addWidget(log_panel)
-        bottom.setSizes([700, 700])
+        bottom.setSizes([scaled(700), scaled(700)])
         splitter.addWidget(bottom)
         # The farm's workers, under the rest, across the window (#144).
-        self._workers_panel = WorkersPanel(PANE_HEADER_HEIGHT, _PANE_LABEL_STYLE)
+        self._workers_panel = WorkersPanel(scaled(PANE_HEADER_HEIGHT), _PANE_LABEL_STYLE)
         splitter.addWidget(self._workers_panel)
-        splitter.setSizes([460, 380, 260])
+        splitter.setSizes([scaled(460), scaled(380), scaled(260)])
         # Each handle is drawn as a line that lights up under the mouse
-        # (_STYLE): a handle the colour of the background could not be found.
+        # (_style()): a handle the colour of the background could not be found.
         for each in (splitter, top, bottom):
             _show_handles(each)
         root.addWidget(splitter, 1)
+        # In the window, so its stylesheet sizes the headers' buttons.
+        self._pane_heads = [self._tasks_head, self._log_head, self._workers_panel.head]
+        height = pane_header_height(self._pane_heads)
+        for head in self._pane_heads:
+            head.setFixedHeight(height)
         self._bottom_splitter = bottom
         self._panels = {
             panel_layout.DETAILS: self._details,
@@ -575,7 +661,7 @@ class ManagerWindow(QWidget):
         # the next one (it used to share the left label and was overwritten
         # within a second).
         footer = QHBoxLayout()
-        footer.setSpacing(16)
+        footer.setSpacing(scaled(16))
         self._status = QLabel()
         self._status.setStyleSheet(f'color: {TEXT_SECONDARY};')
         footer.addWidget(self._status, 1)
@@ -608,7 +694,7 @@ class ManagerWindow(QWidget):
         toolbar has. The filters themselves fold away under the button
         (:meth:`_build_filters`)."""
         bar = QHBoxLayout()
-        bar.setSpacing(8)
+        bar.setSpacing(scaled(8))
         self._filters_button = QPushButton(panel_layout.filters_button_text([]))
         self._filters_button.setCheckable(True)
         self._filters_button.setChecked(panel_layout.filters_open(self._remembered))
@@ -625,7 +711,7 @@ class ManagerWindow(QWidget):
         refresh.clicked.connect(self._refresh_all)
         bar.addWidget(refresh)
         bar.addWidget(self._build_cleanup())
-        bar.addSpacing(10)
+        bar.addSpacing(scaled(10))
         shown = panel_layout.panels_shown(self._remembered)
         self._panel_buttons: dict[str, QPushButton] = {}
         for panel in panel_layout.PANELS:
@@ -642,7 +728,7 @@ class ManagerWindow(QWidget):
         row = QWidget()
         bar = QHBoxLayout(row)
         bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(10)
+        bar.setSpacing(scaled(10))
         bar.addWidget(QLabel('Show'))
         self._source = QComboBox()
         self._source.addItem('All jobs', None)
@@ -686,10 +772,10 @@ class ManagerWindow(QWidget):
         frames are done. Non-modal; it stays until dismissed."""
         frame = QFrame()
         frame.setObjectName('previewNotice')
-        frame.setStyleSheet(_NOTICE_STYLE)
+        frame.setStyleSheet(_notice_style())
         bar = QHBoxLayout(frame)
-        bar.setContentsMargins(10, 6, 6, 6)
-        bar.setSpacing(8)
+        bar.setContentsMargins(scaled(10), scaled(6), scaled(6), scaled(6))
+        bar.setSpacing(scaled(8))
         self._notice_label = QLabel()
         self._notice_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         bar.addWidget(self._notice_label, 1)
@@ -715,11 +801,11 @@ class ManagerWindow(QWidget):
         """What the dots before the rows' names mean, so the list reads at
         a glance without the Status column in view."""
         bar = QHBoxLayout()
-        bar.setSpacing(14)
+        bar.setSpacing(scaled(14))
         self._legend: dict[str, QLabel] = {}
         for status in rows.LEGEND:
             entry = QHBoxLayout()
-            entry.setSpacing(5)
+            entry.setSpacing(scaled(5))
             dot = QLabel()
             dot.setPixmap(_dot_pixmap(status))
             label = QLabel(status)
@@ -760,6 +846,7 @@ class ManagerWindow(QWidget):
         tree.setHeaderLabels(JOB_HEADERS)
         tree.setAlternatingRowColors(True)
         tree.setUniformRowHeights(True)
+        tree.setIconSize(item_icon_size())  # The status dots, in the UI scale.
         tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         # Only a farm row's Priority cell edits, on a double-click: an edit
         # that opens takes the double-click, so a batch row does not fold.
@@ -774,7 +861,7 @@ class ManagerWindow(QWidget):
         for column in (WHERE_COL, STATUS, TASKS, ERRORS, PRIORITY, USER, SUBMITTED):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(PROGRESS, QHeaderView.Interactive)
-        tree.setColumnWidth(PROGRESS, 140)
+        tree.setColumnWidth(PROGRESS, scaled(PROGRESS_WIDTH))
         header.setStretchLastSection(False)
         tree.itemSelectionChanged.connect(self._on_job_selection)
         tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -790,9 +877,9 @@ class ManagerWindow(QWidget):
         tree.setItemsExpandable(False)
         tree.setUniformRowHeights(True)
         tree.setSelectionMode(QAbstractItemView.SingleSelection)
-        tree.setColumnWidth(D_KEY, 128)
+        tree.setColumnWidth(D_KEY, scaled(DETAILS_KEY_WIDTH))
         tree.header().setStretchLastSection(True)
-        tree.setMinimumWidth(260)
+        tree.setMinimumWidth(scaled(DETAILS_MIN_WIDTH))
         tree.setContextMenuPolicy(Qt.CustomContextMenu)
         tree.customContextMenuRequested.connect(self._on_details_menu)
         tree.itemDoubleClicked.connect(self._on_detail_double_clicked)
@@ -802,14 +889,14 @@ class ManagerWindow(QWidget):
 
     def _build_actions(self) -> QHBoxLayout:
         bar = QHBoxLayout()
-        bar.setSpacing(6)
+        bar.setSpacing(scaled(6))
         self._action_buttons: dict[str, QPushButton] = {}
         # Pause and continue, run again, stop for good: a gap between the
         # groups, and the last group red under the pointer.
         groups = (('suspend', 'resume'), ('retry', 'requeue'), ('cancel', 'remove', 'delete'))
         for position, group in enumerate(groups):
             if position:
-                bar.addSpacing(18)
+                bar.addSpacing(scaled(18))
             for command in group:
                 button = QPushButton(ACTION_LABELS[command])
                 button.clicked.connect(lambda _checked=False, c=command: self._run_action(c))
@@ -833,15 +920,16 @@ class ManagerWindow(QWidget):
         )
         self._open_output.clicked.connect(self._open_output_action.trigger)
         bar.addWidget(self._open_output)
+        self._action_bar = bar
         return bar
 
     def _build_tasks_tree(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(scaled(4))
         head = QWidget()
-        head.setFixedHeight(PANE_HEADER_HEIGHT)
+        self._tasks_head = head  # Its height: pane_header_height, once in the window.
         head_layout = QHBoxLayout(head)
         head_layout.setContentsMargins(0, 0, 0, 0)
         self._tasks_label = QLabel(_NO_JOB)
@@ -854,15 +942,13 @@ class ManagerWindow(QWidget):
         tree.setRootIsDecorated(False)
         tree.setAlternatingRowColors(True)
         tree.setUniformRowHeights(True)
+        tree.setIconSize(item_icon_size())
         tree.setItemDelegateForColumn(T_PROGRESS, ProgressDelegate(tree))
         # Several tasks at once for Render again (#92); the log shows the first.
         tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         header = tree.header()
-        # Fixed columns narrow enough that the Error column, the one worth
-        # reading, keeps the spare width instead of scrolling off the side.
-        for column, width in ((T_TASK, 44), (T_FRAMES, 84), (T_STATUS, 80), (T_PROGRESS, 90),
-                              (T_WORKER, 90), (T_STARTED, 96), (T_FINISHED, 96), (T_TIME, 90)):
-            tree.setColumnWidth(column, width)
+        for column, width in TASK_WIDTHS.items():
+            tree.setColumnWidth(column, scaled(width))
         header.setStretchLastSection(True)
         tree.itemSelectionChanged.connect(self._on_task_selection)
         tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -875,9 +961,9 @@ class ManagerWindow(QWidget):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(scaled(4))
         head_widget = QWidget()
-        head_widget.setFixedHeight(PANE_HEADER_HEIGHT)
+        self._log_head = head_widget  # Its height: as the tasks' header's.
         head = QHBoxLayout(head_widget)
         head.setContentsMargins(0, 0, 0, 0)
         self._log_label = QLabel('Log')

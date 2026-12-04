@@ -230,11 +230,13 @@ each property really ran. `--changed` and `--release` then pass
 `--footprints .minigun/footprints.json --since <base>` (the same base the mode
 compares with) and minigun runs only the properties the changed Python files
 reach, committed or not, plus any property without a footprint; it prints how
-many that is. minigun must import every test module to do that, which costs about 70 s
-more (minigun 7.1.2: 130 s against 57 s for a one-line body edit), so `.ci/footprint_modules.py` first reads the footprints file and
-limits the run to the modules whose footprints hold a changed file (or whose
-files changed since they were recorded, or that it does not know); a change
-outside function bodies, or a new Python file, loads every module. A partial run merges into the file (it updates what it
+many that is. minigun 7.2.0 imports only the test modules the changes can reach (a one-line body edit: 16 s,
+the same with or without a pre-selection of modules), from the import record
+(footprint format v2) in the footprints file. A `--since` run records it by
+importing every module, which takes about three minutes once: when the
+file has no import record (a fresh clone, an older minigun's file), a change
+outside function bodies, or a file the imports ran changed outside function
+bodies since, every module is imported. A partial run merges into the file (it updates what it
 evaluated, keeps the rest), so it stays current. `.ci/changed_area.py` still
 chooses every other stage, and it still chooses the modules for paths a
 footprint cannot see (data files, the project template, `hpm.toml`, HDAs: those
