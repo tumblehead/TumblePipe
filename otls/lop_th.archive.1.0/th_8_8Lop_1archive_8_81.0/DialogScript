@@ -3,7 +3,7 @@
 {
     name	th::archive::1.0
     script	th::archive::1.0
-    label	"th archive"
+    label	"TH Archive"
 
     help {
 	""

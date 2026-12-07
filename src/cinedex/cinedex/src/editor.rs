@@ -19,7 +19,7 @@
 //! The master edit (`th_pipe::master`): its Publish lists the shot changes
 //! its cut makes (planned shots made, ranges set, shots it dropped retired),
 //! each ticked or not, flagged where the take it shows no longer covers the
-//! new range; they are written after the publish. "New shot…" in the Shots
+//! new range; they are written after the publish. "New Shot…" in the Shots
 //! bin puts a planned shot in the cut.
 //!
 //! Sound: a shot clip's playblast sound plays under it on a video track;
@@ -81,6 +81,9 @@ pub(crate) mod document_io;
 pub(crate) mod entries;
 mod export_dialog;
 mod file_dialogs;
+mod footer;
+#[cfg(test)]
+mod frames_mode_tests;
 mod gestures;
 mod menu_bar;
 #[cfg(test)]
@@ -110,18 +113,21 @@ mod waves;
 #[cfg(test)]
 mod wiring_tests;
 
-/// The status line's height under everything: a 13 px line and its padding,
-/// as it was laid out when it came and went.
-const STATUS_HEIGHT: f32 = 29.0;
+/// The status line's height under everything, its top hairline included:
+/// the convention's `size.statusline`.
+const STATUS_HEIGHT: f32 = primer::core::Sizes::DEFAULT.statusline;
 /// The player's strip over the picture, where Live and Burn-ins are.
 const PLAYER_HEADER_HEIGHT: f32 = 28.0;
 /// The timer's size: the window's one large word.
-const TIMER_SIZE: f32 = 20.0;
+const TIMER_SIZE: f32 = look::DISPLAY;
 
 /// Decoded frames kept in memory (see `th_media::FrameBuffer`).
 const BUFFER_BYTES: usize = 4 << 30;
 /// How often a changed, named edit is autosaved.
 const AUTOSAVE: Duration = Duration::from_secs(60);
+/// The Frames mode's place in the modes switch (Cut, Board, Frames): shown
+/// only while the window has frames open (#160).
+const FRAMES: usize = 2;
 /// How often the board asks Desktop which workfiles a Houdini has open.
 const SESSIONS_EVERY: Duration = Duration::from_secs(3);
 /// How often the live playblasts the shots play are looked at: a file
@@ -274,6 +280,8 @@ pub enum Message {
     Loaded(Result<Box<opening::Loaded>, String>),
     /// The middle of the window: 0 the cut (bins and viewer), 1 the board.
     Mode(usize),
+    /// A message of the Frames mode's pane ([`crate::frames_view`]).
+    Frames(Box<crate::frames_view::Message>),
     Board(Result<Board, String>),
     PollSessions,
     Sessions(Result<Vec<Session>, String>),
@@ -397,6 +405,14 @@ pub enum Message {
     CloseRequested,
 }
 
+impl Message {
+    /// A message of the Frames mode's pane, boxed: it is far larger than
+    /// the editor's own (`clippy::large_enum_variant`).
+    pub(crate) fn frames(message: crate::frames_view::Message) -> Self {
+        Self::Frames(Box::new(message))
+    }
+}
+
 pub struct Editor {
     paths: ProjectPaths,
     /// The OCIO config it opened, for the windows Open starts.
@@ -490,6 +506,9 @@ pub struct Editor {
     opening: Option<opening::Opening>,
     /// What to read once the window shows: taken by the first `Start`.
     open_request: Option<opening::Request>,
+    /// Frames opened on their own (`--frames`): the Frames mode's pane
+    /// (#160), with its own model, messages and engine.
+    frames: Option<crate::frames_view::FramesView>,
     quit: bool,
     /// Quit once the save under way lands.
     quit_after_save: bool,
@@ -565,6 +584,48 @@ impl Editor {
     /// at `ocio` in the background (`editor/opening.rs`).
     pub fn opening(paths: ProjectPaths, ocio: String, request: opening::Request) -> Result<Self, String> {
         Ok(Self::new(paths, ocio, opening::placeholder(), Colour::raw()?, None).waiting_for(request))
+    }
+
+    /// The window when there is no project or OCIO config to open anything
+    /// in, `why` saying which (#160): the editor's own "Nothing to open"
+    /// state, in place of a window of its own. It reads nothing of a
+    /// project and keeps only this user's panel sizes.
+    pub fn nothing_to_open(why: String) -> Result<Self, String> {
+        Ok(Self::with_no_project(why, Colour::raw()?, Some(layout_prefs::path())))
+    }
+
+    /// This window with `frames` in its Frames mode, shown first (#160):
+    /// the preview frames of a render or a farm batch, or a movie, beside
+    /// the project's cut when there is a project.
+    pub fn with_frames(mut self, frames: crate::frames_view::FramesView) -> Self {
+        self.frames = Some(frames);
+        self.mode = FRAMES;
+        self
+    }
+
+    /// A message for the Frames mode's pane: its own update, its commands
+    /// mapped back; its Quit is the window's close.
+    fn frames_message(&mut self, message: crate::frames_view::Message) -> Command<Message> {
+        if matches!(message, crate::frames_view::Message::Quit) {
+            return self.handle(Message::CloseRequested);
+        }
+        match self.frames.as_mut() {
+            Some(frames) => frames.update(message).map(Message::frames),
+            None => Command::none(),
+        }
+    }
+
+    /// [`Self::nothing_to_open`] with the file its panel sizes are kept in
+    /// given (the tests' are not this user's). No speaker: nothing plays.
+    fn with_no_project(why: String, colour: Colour, layout_path: Option<PathBuf>) -> Self {
+        Self::with(ProjectPaths::at(Path::new("")), String::new(), opening::placeholder(), colour, None, None, layout_path)
+            .without_project(why)
+    }
+
+    /// Whether the window polls, autosaves and serves its project: not
+    /// when it has none ([`opening::Opening::NoProject`]).
+    fn polls_the_project(&self) -> bool {
+        !matches!(self.opening, Some(opening::Opening::NoProject(_)))
     }
 
     /// [`Self::new`] with its sound out and the file its panel sizes are
@@ -649,6 +710,7 @@ impl Editor {
             started: false,
             opening: None,
             open_request: None,
+            frames: None,
             quit: false,
             quit_after_save: false,
             wake_slot,
@@ -1280,7 +1342,7 @@ impl Editor {
         if self.shown.is_none()
             && let Some(card) = self.card()
         {
-            let words = text(card).font_size(15.0).color(look::quiet());
+            let words = text(card).font_size(look::BODY).color(look::quiet());
             layers = layers
                 .push(container(words).width(Length::Fill).height(Length::Fill).align_x(Horizontal::Center).align_y(Vertical::Center));
         }
@@ -1310,24 +1372,54 @@ impl Editor {
     /// the window to its corner (Remy, 2026-11-21). The edit's name (its
     /// version, `*` while it has unsaved changes) is the window's title
     /// (`windows`), not said here again.
+    /// Whether the Frames mode's pane is what the window shows.
+    fn frames_shown(&self) -> bool {
+        self.frames.is_some() && self.mode == FRAMES
+    }
+
+    /// The modes the switch offers, each its mode and word: the Board only
+    /// with a project (it is the project's shots), the Frames only with
+    /// frames open (#160).
+    fn modes_shown(&self) -> Vec<(usize, &'static str)> {
+        let no_project = matches!(self.opening, Some(opening::Opening::NoProject(_)));
+        [(0, "Cut"), (1, "Board"), (FRAMES, "Frames")]
+            .into_iter()
+            .filter(|&(mode, _)| match mode {
+                1 => !no_project,
+                FRAMES => self.frames.is_some(),
+                _ => true,
+            })
+            .collect()
+    }
+
     fn toolbar(&self) -> Element<Message> {
-        let modes = segmented(Id::new("modes"), self.mode).push("Cut").push("Board").on_select(Message::Mode).focusable(false);
+        let shown = self.modes_shown();
+        let at = shown.iter().position(|&(mode, _)| mode == self.mode).unwrap_or(0);
+        let modes = shown.iter().fold(segmented(Id::new("modes"), at), |modes, &(_, label)| modes.push(label));
+        let modes = modes.on_select(move |i| Message::Mode(shown.get(i).map_or(0, |&(mode, _)| mode))).focusable(false);
         let mut tools = row().spacing(24.0).align_y(Vertical::Center);
         let padding = if menu_row::in_window() {
-            tools = tools.push(self.menu_row());
+            tools = tools.push(match (&self.frames, self.mode) {
+                (Some(frames), FRAMES) => frames.host_menu_row(Message::frames),
+                _ => self.menu_row(),
+            });
             // The bar's titles have room of their own around their words.
             Padding { top: 4.0, right: 14.0, bottom: 4.0, left: 4.0 }
         } else {
             Padding::from([8.0, 14.0])
         };
         let mut tools = tools.push(modes).push(space(Length::Fill, Length::Shrink));
+        // The rest is the cut's: the Frames mode's pane has its own.
+        if self.frames_shown() {
+            return container(tools).padding(padding).width(Length::Fill).background(look::panel()).into();
+        }
         if let Origin::Working { name, .. } = &self.doc.origin {
             let is_master = self.bins.master.as_deref() == Some(name.as_str());
             let master = row()
                 .spacing(6.0)
                 .align_y(Vertical::Center)
                 .push(look::tick_box(Id::new("master"), is_master, Message::SetMaster).focusable(false))
-                .push(text("Master edit").font_size(13.0).color(look::quiet()));
+                .push(text("Master edit").font_size(look::BODY).color(look::quiet()));
             tools = tools.push(tooltip(Id::new("master tip"), master, "Publishing the master edit sets the shots' frame ranges"));
         }
         if let Some((start, end)) = self.loop_range() {
@@ -1336,7 +1428,7 @@ impl Editor {
                 editing::timecode(start as EditFrame, &self.doc.edit),
                 editing::timecode(end.saturating_sub(1) as EditFrame, &self.doc.edit)
             );
-            let chip = look::button(Id::new("loop"), text(span).font_size(12.0))
+            let chip = look::button(Id::new("loop"), text(span).font_size(look::SMALL))
                 .padding(Padding::from([3.0, 8.0]))
                 .focusable(false)
                 .on_press(|| Message::ClearLoop);
@@ -1344,7 +1436,7 @@ impl Editor {
                 tools.push(tooltip(Id::new("loop tip"), chip, "Live view loops the shots around the one rendering; click to stop looping"));
         }
         if let Some(kind) = self.show {
-            let chip = look::button(Id::new("show"), text(format!("Showing {}  \u{2715}", show_word(Some(kind)))).font_size(12.0))
+            let chip = look::button(Id::new("show"), text(format!("Showing {}  \u{2715}", show_word(Some(kind)))).font_size(look::SMALL))
                 .padding(Padding::from([3.0, 8.0]))
                 .focusable(false)
                 .on_press(|| Message::Show(None));
@@ -1371,7 +1463,7 @@ impl Editor {
     /// the playhead it reads (`timeline_header`); in the toolbar only while
     /// the timeline is folded away.
     fn timer(&self) -> Element<Message> {
-        text(editing::timecode(self.position as EditFrame, &self.doc.edit)).font_size(TIMER_SIZE).color(look::now()).into()
+        text(editing::timecode(self.position as EditFrame, &self.doc.edit)).font_size(TIMER_SIZE).color(look::playhead()).into()
     }
 
     /// The timeline's top row: the timer, then the clip fields, one
@@ -1396,7 +1488,7 @@ impl Editor {
                 .spacing(6.0)
                 .align_y(Vertical::Center)
                 .push(look::tick_box(Id::new(id), on, send).focusable(false))
-                .push(text(words).font_size(13.0).color(look::quiet()))
+                .push(text(words).font_size(look::BODY).color(look::quiet()))
         };
         let live = switch("live", self.show_live, Message::ShowLive, "Live");
         let burnins = switch("burnins", self.burnins, Message::Burnins, "Burn-ins");
@@ -1421,7 +1513,7 @@ impl Editor {
     fn board_view(&self) -> Element<Message> {
         const NAME: f32 = 150.0;
         const CELL: f32 = 138.0;
-        let quiet = |w: String| text(w).font_size(12.0).color(look::quiet());
+        let quiet = |w: String| text(w).font_size(look::SMALL).color(look::quiet());
         let Some(board) = &self.board else {
             let words = if self.board_loading { "Reading the shots' workfiles…" } else { "The board has not been read" };
             return container(quiet(words.into()))
@@ -1445,7 +1537,7 @@ impl Editor {
             let mut line = row()
                 .spacing(4.0)
                 .align_y(Vertical::Center)
-                .push(container(text(shot.name.clone()).font_size(13.0).color(look::text())).width(Length::fixed(NAME)));
+                .push(container(text(shot.name.clone()).font_size(look::BODY).color(look::text())).width(Length::fixed(NAME)));
             for (department, cell) in board.departments.iter().zip(&shot.cells) {
                 let id = Id::new(format!("board {} {department}", shot.uri));
                 let cell: Element<Message> = match cell {
@@ -1453,8 +1545,8 @@ impl Editor {
                         let (detail, open) = board::detail(workfile, &self.sessions, now);
                         let words = column()
                             .spacing(1.0)
-                            .push(text(workfile.version.clone()).font_size(13.0).color(look::text()))
-                            .push(text(detail).font_size(11.0).color(if open { look::now() } else { look::quiet() }));
+                            .push(text(workfile.version.clone()).font_size(look::BODY).color(look::text()))
+                            .push(text(detail).font_size(look::TINY).color(if open { look::info() } else { look::quiet() }));
                         let (uri, department) = (shot.uri.clone(), department.clone());
                         look::button(id, words)
                             .padding(Padding::from([4.0, 8.0]))
@@ -1463,7 +1555,7 @@ impl Editor {
                             .focusable(false)
                             .into()
                     }
-                    None => container(text("–").font_size(13.0).color(look::quiet()))
+                    None => container(text("–").font_size(look::BODY).color(look::quiet()))
                         .padding(Padding::from([4.0, 8.0]))
                         .width(Length::fixed(CELL))
                         .into(),
@@ -1474,12 +1566,12 @@ impl Editor {
         }
         let mut page = column().spacing(8.0).padding(Padding::from([10.0, 14.0]));
         if self.desktop.is_none() && self.houdini.is_none() {
-            page = page.push(text(NO_DESKTOP).font_size(12.0).color(look::caution()));
+            page = page.push(text(NO_DESKTOP).font_size(look::SMALL).color(look::caution()));
         }
         if board.shots.is_empty() {
             page = page.push(quiet("The project has no shots yet".into()));
         }
-        let refresh = look::button(Id::new("board refresh"), text("Refresh").font_size(12.0))
+        let refresh = look::button(Id::new("board refresh"), text("Refresh").font_size(look::SMALL))
             .padding(Padding::from([3.0, 8.0]))
             .on_press(|| Message::Mode(1))
             .focusable(false);
@@ -1495,7 +1587,7 @@ impl Editor {
     /// The bar under the picture (`display::display_bar`), led by what of
     /// the take on screen shows.
     fn display_controls(&self) -> Element<Message> {
-        let label = |w: String| text(w).font_size(13.0).color(look::quiet());
+        let label = |w: String| text(w).font_size(look::BODY).color(look::quiet());
         let mut controls = row().spacing(8.0).align_y(Vertical::Center);
         // What of the take on screen shows (#58), view only: a render's AOV,
         // a stack's layers.
@@ -1523,7 +1615,7 @@ impl Editor {
                     let shown = !crate::engine::is_hidden(*hidden, i);
                     boxes = boxes
                         .push(look::tick_box(Id::new(format!("layer {i}")), shown, move |on| Message::ShowLayer(i, on)).focusable(false))
-                        .push(text(name.to_owned()).font_size(13.0).color(look::quiet()));
+                        .push(text(name.to_owned()).font_size(look::BODY).color(look::quiet()));
                 }
                 // Many layers scroll sideways in a strip of their own, so the
                 // display and view stay where they are (#58).
@@ -1620,7 +1712,7 @@ impl Editor {
 
     /// Every shot's (sequence, name): the project's (with a frame range or
     /// not: one without is in no bin but holds its name), and the planned
-    /// ones the edit names, for the name New shot… offers.
+    /// ones the edit names, for the name New Shot… offers.
     fn taken_shot_names(&self) -> Vec<(String, String)> {
         let mut taken: Vec<(String, String)> = self.bins.shots.iter().map(|s| (s.sequence.clone(), s.name.clone())).collect();
         taken.extend(self.bins.shot_paths.iter().filter_map(|p| match p.as_slice() {
@@ -1729,9 +1821,12 @@ impl Application for Editor {
         if self.quit {
             return Vec::new();
         }
-        let title = match &self.opening {
-            Some(opening) => format!("{} - Cinedex", opening.title()),
-            None => format!("{} - Cinedex", self.doc.title()),
+        let title = match (&self.frames, self.mode, &self.opening) {
+            (Some(frames), FRAMES, _) => format!("{} - Cinedex", frames.title()),
+            (_, _, opening) => match opening {
+                Some(opening) => format!("{} - Cinedex", opening.title()),
+                None => format!("{} - Cinedex", self.doc.title()),
+            },
         };
         vec![window::Window::new(window::Id::MAIN).title(title).app_id(crate::APP_ID).size(Size::new(1440.0, 940.0)).theme(theme())]
     }
@@ -1743,7 +1838,11 @@ impl Application for Editor {
         if self.quit { Command::batch([command, Command::quit()]) } else { command }
     }
 
-    fn on_key(&self, _window: window::Id, key: Key, modifiers: Modifiers) -> Option<Message> {
+    fn on_key(&self, window: window::Id, key: Key, modifiers: Modifiers) -> Option<Message> {
+        // A dialog open over the cut answers its own keys (Esc, Enter).
+        if let (Some(frames), FRAMES, None) = (&self.frames, self.mode, &self.dialog) {
+            return frames.on_key(window, key, modifiers).map(Message::frames);
+        }
         if let Some(cancel) = self.bin_escape(&key) {
             return Some(cancel);
         }
@@ -1754,7 +1853,10 @@ impl Application for Editor {
     /// draws the menus itself (`menu_row`): given one there, Primer would
     /// stack a bar of its own above the view.
     fn menu(&self) -> Option<primer::menu::Menu<Message>> {
-        (!menu_row::in_window()).then(|| self.menu_bar())
+        (!menu_row::in_window()).then(|| match (&self.frames, self.mode) {
+            (Some(frames), FRAMES) => frames.host_menu_bar(Message::frames),
+            _ => self.menu_bar(),
+        })
     }
 
     fn on_close_requested(&self, _window: window::Id) -> Option<Message> {
@@ -1762,6 +1864,25 @@ impl Application for Editor {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        match &self.frames {
+            Some(frames) => Subscription::batch([self.editor_subscription(), frames.subscription().map(Message::frames)]),
+            None => self.editor_subscription(),
+        }
+    }
+
+    fn view(&self, _window: window::Id) -> Element<Message> {
+        crate::startup_mark("first view");
+        if let (Some(frames), FRAMES) = (&self.frames, self.mode) {
+            let pane = frames.pane().map(Message::frames);
+            return column().push(self.toolbar()).push(pane).push(self.status_line()).width(Length::Fill).height(Length::Fill).into();
+        }
+        self.editor_view()
+    }
+}
+
+impl Editor {
+    /// The cut's and the board's sources, the frames pane's aside.
+    fn editor_subscription(&self) -> Subscription<Message> {
         let slot = Arc::clone(&self.wake_slot);
         let engine_events = subscription::channel(subscription::hash_id(&"cinedex editor engine"), 4, move |sender| async move {
             let mut sender = sender;
@@ -1769,6 +1890,10 @@ impl Application for Editor {
             *slot.lock().unwrap() = Some(sender);
             futures::future::pending::<()>().await;
         });
+        // No project: nothing to poll, autosave or serve.
+        if !self.polls_the_project() {
+            return engine_events;
+        }
         // The endpoint Houdini's Live view reaches this player through,
         // for as long as the editor runs: the slot holds it, and quitting
         // (`leave`) releases it, its file with it. This task never ends,
@@ -1812,8 +1937,8 @@ impl Application for Editor {
         Subscription::batch([engine_events, autosave, time::every(half_frame, || Message::Tick)])
     }
 
-    fn view(&self, _window: window::Id) -> Element<Message> {
-        crate::startup_mark("first view");
+    /// The Cut and Board modes' window.
+    fn editor_view(&self) -> Element<Message> {
         if let Some(opening) = &self.opening {
             return self.view_while_opening(opening);
         }
@@ -1846,6 +1971,9 @@ impl Application for Editor {
         if let Some(view) = self.dialog_view() {
             root = root.dialog(Id::new("dialog"), view).on_dismiss(|| Message::Dismiss);
         }
+        if let Some(enter) = self.dialog.as_ref().and_then(file_dialogs::enter_in) {
+            root = root.on_submit(move || enter.clone());
+        }
         root.into()
     }
 }
@@ -1874,25 +2002,48 @@ impl Editor {
     /// the whole timeline up and down.
     fn status_line(&self) -> Element<Message> {
         let (words, error) = self.status.clone().unwrap_or_default();
-        let colour = if error { look::error() } else { look::text() };
-        let mut line =
-            row().spacing(8.0).align_y(Vertical::Center).push(container(text(words).font_size(13.0).color(colour)).width(Length::Fill));
-        if let Some(busy) = self.activity() {
-            line = line.push(spinner().diameter(12.0).color(look::quiet())).push(text(busy).font_size(12.0).color(look::quiet()));
-        }
-        container(line)
-            .padding(Padding::from([0.0, 14.0]))
-            .width(Length::Fill)
-            .height(Length::fixed(STATUS_HEIGHT))
+        let colour = if error { look::error() } else { look::quiet() };
+        let mut line = row()
+            .spacing(8.0)
             .align_y(Vertical::Center)
-            .background(look::panel())
-            .into()
+            .push(container(text(words).font_size(look::SMALL).color(colour)).width(Length::Fill));
+        if let Some(busy) = self.activity() {
+            line = line.push(spinner().diameter(12.0).color(look::quiet())).push(text(busy).font_size(look::SMALL).color(look::quiet()));
+        }
+        // The convention's status line: its hairline along the top, then
+        // the line, `size.statusline` high in all.
+        let theme = theme();
+        let line = container(line)
+            .padding(Padding::from([0.0, theme.spacing.md]))
+            .width(Length::Fill)
+            .height(Length::fixed(STATUS_HEIGHT - 1.0))
+            .align_y(Vertical::Center)
+            .background(look::panel());
+        column().push(container(space(Length::Fill, Length::fixed(1.0))).width(Length::Fill).background(look::rule())).push(line).into()
     }
 
     /// The model's side of [`Application::update`], which quits the run
     /// once this left (see [`Self::leave`]).
     fn handle(&mut self, message: Message) -> Command<Message> {
-        if self.opening.is_some() && opening::waits(&message) {
+        // The frames pane is its own model: it plays whatever the cut is
+        // doing, opening or not there at all.
+        if let Message::Frames(message) = message {
+            return self.frames_message(*message);
+        }
+        if matches!(self.opening, Some(opening::Opening::NoProject(_))) {
+            if !opening::runs_without_project(&message) {
+                self.wait_for_opening();
+                return Command::none();
+            }
+            if matches!(message, Message::Start) {
+                // No edit to read and no bins: only the window's icon.
+                if !self.started {
+                    self.started = true;
+                    crate::app_icon::apply();
+                }
+                return Command::none();
+            }
+        } else if self.opening.is_some() && opening::waits(&message) {
             self.wait_for_opening();
             return Command::none();
         }
@@ -2104,11 +2255,31 @@ impl Editor {
                     Err(e) => self.status = Some((format!("The bins: {e}"), true)),
                 }
             }
+            // Taken before the opening's gates, above.
+            Message::Frames(message) => return self.frames_message(*message),
             Message::Mode(mode) => {
+                if mode == FRAMES && self.frames.is_none() {
+                    return Command::none();
+                }
+                // One thing plays at a time: the frames stop when they are
+                // left, the cut when the frames are shown.
+                let mut paused = Command::none();
+                if self.mode == FRAMES
+                    && mode != FRAMES
+                    && let Some(frames) = self.frames.as_mut().filter(|f| f.playing())
+                {
+                    paused = frames.update(crate::frames_view::Message::TogglePlay).map(Message::frames);
+                }
                 self.mode = mode;
+                if mode == FRAMES {
+                    self.set_playing(false);
+                }
+                if mode != 1 {
+                    return paused;
+                }
                 if mode == 1 {
                     self.set_playing(false);
-                    return Command::batch([self.refresh_bins(), self.poll_sessions()]);
+                    return Command::batch([paused, self.refresh_bins(), self.poll_sessions()]);
                 }
             }
             Message::Board(result) => {
@@ -2304,6 +2475,11 @@ impl Editor {
                 }
             }
             Message::CloseRequested => {
+                // The question about unsaved changes is the cut's, asked
+                // over the cut: the Frames mode's pane draws no dialog.
+                if self.frames_shown() && self.doc.dirty() && !export_dialog::cancel(&self.dialog) {
+                    self.mode = 0;
+                }
                 if export_dialog::cancel(&self.dialog) {
                     self.status = Some(("Cancelling the export: close again once it has stopped".into(), false));
                 } else if self.doc.dirty() {

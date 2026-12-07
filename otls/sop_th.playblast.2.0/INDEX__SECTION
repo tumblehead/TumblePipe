@@ -1,5 +1,5 @@
 Operator:     th::playblast::2.0
-Label:        th playblast
+Label:        TH Playblast
 Path:         oplib:/th::Sop/playblast::2.0?th::Sop/playblast::2.0
 Icon:         $TH_PIPELINE_PATH/resources/Playblast.png
 Table:        Sop

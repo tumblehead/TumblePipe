@@ -94,12 +94,12 @@ def on_created(raw_node):
         node._update_labels()
 
 
-@button('Import Lop Camera')
+@button('Import LOP Camera')
 def execute(kwargs):
     ImportLopCamera(kwargs['node']).execute()
 
 
-@button('Import Lop Camera')
+@button('Import LOP Camera')
 def select(kwargs):
     """Entity button: pick the shot, then Import (as the Import button
     does). Cancel changes nothing."""

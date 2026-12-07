@@ -1,5 +1,5 @@
 Operator:     th::mesh_outline::1.0
-Label:        th mesh outline
+Label:        TH Mesh Outline
 Path:         oplib:/th::Lop/mesh_outline::1.0?th::Lop/mesh_outline::1.0
 Icon:         VIEW_hiddenline
 Table:        Lop

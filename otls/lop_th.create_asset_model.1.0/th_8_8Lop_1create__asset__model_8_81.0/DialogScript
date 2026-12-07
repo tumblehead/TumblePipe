@@ -3,7 +3,7 @@
 {
     name	th::create_asset_model::1.0
     script	th::create_asset_model::1.0
-    label	"th create asset model"
+    label	"TH Create Asset Model"
 
     help {
 	""
@@ -229,7 +229,7 @@
 
                 parm {
                     name    "variant_name#"
-                    label   "variant"
+                    label   "Variant"
                     type    string
                     joinnext
                     default { "variant#" }

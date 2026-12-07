@@ -3,7 +3,7 @@
 {
     name	th::image_plane_painter::1.1
     script	th::image_plane_painter::1.0
-    label	"th image plane painter"
+    label	"TH Image Plane Painter"
 
     help {
 	""
@@ -116,7 +116,7 @@
             }
             parm {
                 name    "open_location"
-                label   "Open Image Location"
+                label   "Open Folder"
                 type    button
                 default { "0" }
                 export  all
@@ -155,7 +155,7 @@
         }
         parm {
             name    "split_layers"
-            label   "Seperate Prim Per PSD Layer"
+            label   "Separate Prim per PSD Layer"
             type    toggle
             default { "0" }
             parmtag { "script_callback_language" "python" }
@@ -298,7 +298,7 @@
         }
         parm {
             name    "color_points"
-            label   "Add Point Colors from image"
+            label   "Add Point Colors from Image"
             type    toggle
             default { "1" }
             parmtag { "script_callback_language" "python" }

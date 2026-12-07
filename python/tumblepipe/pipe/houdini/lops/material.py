@@ -95,19 +95,19 @@ def on_created(native):
     wrap(native)._update_labels()
 
 
-@button('th material')
+@button('Material')
 def select_entity(kwargs):
     """Entity row's Browse...: pick the asset, or 'from_context'."""
     wrap(kwargs['node']).pick_entity('Select Asset')
 
 
-@button('th material')
+@button('Material')
 def use_workfile_entity(kwargs):
     """Path mode's "Use Workfile Entity": the workfile asset's mtl path."""
     wrap(kwargs['node']).set_path_from_workfile()
 
 
-@button('th material')
+@button('Material')
 def on_mode_changed(kwargs):
     """Switching to Entity refreshes the label, which may be stale from a
     scene saved under another workfile."""

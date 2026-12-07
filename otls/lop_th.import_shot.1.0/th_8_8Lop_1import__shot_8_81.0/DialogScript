@@ -3,7 +3,7 @@
 {
     name	th::import_shot::1.0
     script	th::import_shot::1.0
-    label	"th import shot"
+    label	"TH Import Shot"
 
     help {
 	""

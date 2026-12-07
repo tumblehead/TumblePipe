@@ -3,7 +3,7 @@
 {
     name	th::maps_baker::1.0
     script	th::maps_baker::1.0
-    label	"th maps baker"
+    label	"TH Maps Baker"
 
     help {
 	""

@@ -3,7 +3,7 @@
 {
     name	th::import_layer::1.0
     script	Tumblehead::the_import_layer::1.0
-    label	"th import layer"
+    label	"TH Import Layer"
 
     help {
 	""
@@ -250,7 +250,7 @@
         }
         parm {
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.import_layer as th_node; th_node.open_location(kwargs)" }

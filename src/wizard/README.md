@@ -6,6 +6,7 @@ invokes as package hooks, plus the core they share:
 | crate | binary | hook | when it runs |
 |---|---|---|---|
 | `core/` | — | — | shared: validation, template scaffold, config-DB edits, `_config` migrations |
+| `look/` | — | — | shared: the Tumblehead UI Convention's dark egui look (`th_wizard_look::apply`) |
 | `tt_setup/` | `tt_setup` | `tt_setup` | the **Configure** button, or an unfilled required var |
 | `tt_prepare/` | `tt_prepare` | `tt_prepare` | **every `launch_project`** — migrates `_config` when the project is behind |
 
@@ -16,6 +17,14 @@ member crates are also what lets each app carry only what it uses.
 
 `core/` links no GUI, which keeps the byte-for-byte JSON parity and the
 migration rules unit-testable without spinning up a window.
+
+`look/` gives both apps the convention's dark look whatever the host's
+theme (#160, D11), until they move to primer: egui's visual colours set
+to the convention's tokens as primer's `Theme::dark()` has them, copied by
+hand (a token changed in primer is changed there too; radius, spacing and
+type stay egui's), and the status colours (`DANGER_TEXT`, `SUCCESS`,
+`WARNING`). Its test holds the body, muted, status and selected words and
+a control's words in each state to WCAG AA contrast.
 
 Both binaries ship prebuilt in the package archive as
 `bin/<platform>/<name>[.exe]`, built together by `.ci/build_wizard.py`.

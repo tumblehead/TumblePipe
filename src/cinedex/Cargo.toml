@@ -38,7 +38,7 @@ serde_json = "1"
 # and tray icons): on Linux that feature links GTK and libxdo, which artists'
 # machines would then need installed. cinedex/Cargo.toml turns it on for
 # macOS only, where the editor's menu is the global menu bar.
-primer = { git = "http://10.100.36.15:3000/soren-n/primer.git", rev = "10fdf59fa95ff5a291798270383ce231a6253b1b", default-features = false }
+primer = { git = "http://10.100.36.15:3000/soren-n/primer.git", rev = "146ff259c8090cc7a4134e92289468bc7611992c", default-features = false }
 exr = "1.74"
 half = { version = "2", features = ["bytemuck"] }
 thiserror = "2"

@@ -3,7 +3,7 @@
 {
     name	th::import_texture::1.0
     script	th::import_texture::1.0
-    label	"th import texture"
+    label	"TH Import Texture"
 
     help {
     }

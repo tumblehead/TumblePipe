@@ -1,5 +1,5 @@
 Operator:     th::asset_payload::1.0
-Label:        th asset payload
+Label:        TH Asset Payload
 Path:         oplib:/th::Lop/asset_payload::1.0?th::Lop/asset_payload::1.0
 Icon:         LOP_payload
 Table:        Lop

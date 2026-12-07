@@ -1189,7 +1189,7 @@ impl<Message> Tracks<Message> {
         if slot >= CELL_SHOWN {
             let (x0, x1) = ruler.cell(self.playhead);
             if let Some((x0, x1)) = Self::seen(x0 as f32, x1 as f32, w) {
-                p.rect(Point::new(x0, 0.0), Size::new(x1 - x0, RULER - STRIP), look::now_cell());
+                p.rect(Point::new(x0, 0.0), Size::new(x1 - x0, RULER - STRIP), look::playhead_cell());
             }
         }
         let step = tick_step(slot);
@@ -1228,15 +1228,15 @@ impl<Message> Tracks<Message> {
                 // The one track shown: its name lit, "solo" under it.
                 let name = Rectangle { height: tall / 2.0 + 2.0, ..label };
                 let word = Rectangle { y: top + tall / 2.0 + 1.0, height: 12.0, ..label };
-                p.text(row.name.clone(), name, H::Left, V::Bottom, 13.0, look::text());
-                p.text("solo".to_owned(), word, H::Left, V::Top, 10.0, look::quiet());
+                p.text(row.name.clone(), name, H::Left, V::Bottom, look::BODY, look::text());
+                p.text("solo".to_owned(), word, H::Left, V::Top, look::TINY, look::quiet());
             } else if row.spare {
                 // Not a track yet: its name faint, and what it is for.
-                p.text(row.name.clone(), label, H::Left, V::Center, 13.0, look::tick());
+                p.text(row.name.clone(), label, H::Left, V::Center, look::BODY, look::tick());
                 let hint = Rectangle { x: HEADER + 10.0, y: top, width: (w - HEADER - 20.0).max(1.0), height: tall };
-                p.text("Drag a clip here for a new layer".to_owned(), hint, H::Left, V::Center, 11.0, look::tick());
+                p.text("Drag a clip here for a new layer".to_owned(), hint, H::Left, V::Center, look::TINY, look::tick());
             } else {
-                p.text(row.name.clone(), label, H::Left, V::Center, 13.0, look::quiet());
+                p.text(row.name.clone(), label, H::Left, V::Center, look::BODY, look::quiet());
             }
             for c in &row.clips {
                 let Some(rect) = self.clip_rect(c, top, tall, w) else { continue };
@@ -1276,7 +1276,7 @@ impl<Message> Tracks<Message> {
                 if let (TrackKind::Video, Some(words)) = (row.track.kind, c.preview)
                     && let Some(tag) = badge_box(rect, 86.0)
                 {
-                    over.push(Over::Tag(tag, look::now(), words.to_owned(), look::surround()));
+                    over.push(Over::Tag(tag, look::ready(), words.to_owned(), look::surround()));
                     right = tag.x - INSET;
                 }
                 if let (TrackKind::Video, Some(status)) = (row.track.kind, c.farm) {
@@ -1302,14 +1302,14 @@ impl<Message> Tracks<Message> {
                     // A row dragged too low for both lines keeps the name.
                     let both = rect.height >= FADE_BAND + 16.0 + 13.0;
                     let name_y = if both { FADE_BAND } else { ((rect.height - 15.0) / 2.0).clamp(0.0, FADE_BAND) };
-                    p.text(c.name.clone(), line(name_y, 15.0), H::Left, V::Top, 12.0, look::text());
+                    p.text(c.name.clone(), line(name_y, 15.0), H::Left, V::Top, look::SMALL, look::text());
                     if both {
                         p.text(
                             c.detail.clone(),
                             line(FADE_BAND + 16.0, 13.0),
                             H::Left,
                             V::Top,
-                            10.0,
+                            look::TINY,
                             if c.missing { look::error() } else { look::quiet_on_clip() },
                         );
                     }
@@ -1319,7 +1319,7 @@ impl<Message> Tracks<Message> {
                 for (x, wide, there) in crate::rendering::bars(strip, |frame| self.x(frame, w)) {
                     let y = top + tall - 2.0 - crate::rendering::STRIP;
                     let bar = Rectangle { x, y, width: wide, height: crate::rendering::STRIP };
-                    over.push(Over::Rect(bar, if there { look::now() } else { look::surround() }));
+                    over.push(Over::Rect(bar, if there { look::info() } else { look::surround() }));
                 }
             }
             top += tall;
@@ -1327,7 +1327,7 @@ impl<Message> Tracks<Message> {
         if let Some(note) = &self.note {
             p.rect(Point::new(0.0, top), Size::new(w, NOTE - 1.0), look::panel());
             let line = Rectangle { x: 10.0, y: top, width: (w - 20.0).max(1.0), height: NOTE - 1.0 };
-            p.text(note.clone(), line, H::Left, V::Center, 11.0, look::quiet());
+            p.text(note.clone(), line, H::Left, V::Center, look::TINY, look::quiet());
         }
 
         p.raise();
@@ -1336,7 +1336,7 @@ impl<Message> Tracks<Message> {
                 Over::Rect(r, color) => p.rect(Point::new(r.x, r.y), Size::new(r.width, r.height), color),
                 Over::Tag(tag, ground, words, ink) => {
                     p.rect(Point::new(tag.x, tag.y), Size::new(tag.width, tag.height), ground);
-                    p.text(words, tag, H::Center, V::Center, 10.0, ink);
+                    p.text(words, tag, H::Center, V::Center, look::TINY, ink);
                 }
                 Over::Dot(dot, color) => {
                     p.fill(&Path::circle(Point::new(dot.x + dot.width / 2.0, dot.y + dot.height / 2.0), dot.width / 2.0), color);
@@ -1375,7 +1375,7 @@ impl<Message> Tracks<Message> {
                 let Some(rect) = self.clip_rect(c, top, row.height, w) else { continue };
                 // Fades: a ramp from the clip's corner over its top band;
                 // not drawn for an end that is scrolled out of sight.
-                let ramp = Color::from_rgba8(240, 240, 240, 140);
+                let ramp = look::fade_line();
                 let (head_seen, tail_seen) = (self.x(c.at, w) >= HEADER, self.x(c.at + c.duration, w) <= w);
                 if c.fade_in > 0 && head_seen {
                     let xe = self.x(c.at + c.fade_in, w).min(w);
@@ -1385,7 +1385,7 @@ impl<Message> Tracks<Message> {
                         b.line_to(Point::new(rect.x, rect.y));
                         b.close();
                     });
-                    p.fill(&tri, Color::from_rgba8(0, 0, 0, 90));
+                    p.fill(&tri, look::fade_shade());
                     p.stroke(&Path::line(Point::new(rect.x, rect.y + rect.height), Point::new(xe, rect.y)), Stroke::new(1.0, ramp));
                 }
                 if c.fade_out > 0 && tail_seen {
@@ -1397,7 +1397,7 @@ impl<Message> Tracks<Message> {
                         b.line_to(Point::new(xr, rect.y));
                         b.close();
                     });
-                    p.fill(&tri, Color::from_rgba8(0, 0, 0, 90));
+                    p.fill(&tri, look::fade_shade());
                     p.stroke(&Path::line(Point::new(xs, rect.y), Point::new(xr, rect.y + rect.height)), Stroke::new(1.0, ramp));
                 }
                 if c.selected {
@@ -1420,19 +1420,19 @@ impl<Message> Tracks<Message> {
                 Some(live) => {
                     for &(r, i) in &live.carry {
                         if let Some(rect) = self.clip_rect(&live.rows[r].clips[i], self.row_top(r), live.rows[r].height, w) {
-                            outline(p, rect, 2.0, look::now());
+                            outline(p, rect, 2.0, look::act());
                         }
                     }
                 }
                 // A drop that would be refused: only where it was asked to go.
-                None => outline(p, ghost, 2.0, look::now()),
+                None => outline(p, ghost, 2.0, look::act()),
             }
             if let Some(point) = dragged.snapped.filter(|&point| (HEADER..=w).contains(&self.x(point, w))) {
                 // The line it snapped to, down every row.
-                p.rect(Point::new(self.x(point, w) - 0.5, RULER), Size::new(1.0, h - RULER), look::now());
+                p.rect(Point::new(self.x(point, w) - 0.5, RULER), Size::new(1.0, h - RULER), look::act());
             }
             let mut words = self.drag_words(grab, held, &dragged);
-            let mut colour = look::now();
+            let mut colour = look::act();
             if stop == Some(Stop::Footage) {
                 // The edge is at the end of its source's frames: a bar on
                 // it, and past it the hatching of a clip with nothing to
@@ -1454,7 +1454,7 @@ impl<Message> Tracks<Message> {
                 colour = look::error();
             }
             let tag = Rectangle { x: ghost.x + 4.0, y: ghost.y + ghost.height - 15.0, width: 220.0, height: 14.0 };
-            p.text(words, tag, H::Left, V::Center, 11.0, colour);
+            p.text(words, tag, H::Left, V::Center, look::TINY, colour);
         }
 
         if let Some(gap) = self.gap
@@ -1471,27 +1471,27 @@ impl<Message> Tracks<Message> {
             && let Some((at, end)) = self.swept(row, from.0, state.at.0, w)
             && let Some((x0, x1)) = Self::seen(self.x(at, w), self.x(end, w), w)
         {
-            // The frames swept, outlined in the present's amber, and how
+            // The frames swept, outlined in the accent of an act under way, and how
             // many: what a new shot there would be.
             let rect =
                 Rectangle { x: x0, y: self.row_top(row) + 1.0, width: (x1 - x0 - 1.0).max(1.0), height: self.rows[row].height - 3.0 };
-            outline(p, rect, 1.0, look::now());
+            outline(p, rect, 1.0, look::act());
             let frames = end - at;
             let words = format!("{frames} frame{}: let go for a new shot", if frames == 1 { "" } else { "s" });
             let tag = Rectangle { x: x0 + 4.0, y: rect.y + 2.0, width: 260.0, height: 14.0 };
-            p.text(words, tag, H::Left, V::Center, 11.0, look::now());
+            p.text(words, tag, H::Left, V::Center, look::TINY, look::act());
         }
         if let Some((from, true)) = state.marquee {
             let (x0, x1) = (from.0.min(state.at.0).max(HEADER), from.0.max(state.at.0).max(HEADER));
             let (y0, y1) = (from.1.min(state.at.1).max(RULER), from.1.max(state.at.1).max(RULER));
-            outline(p, Rectangle { x: x0, y: y0, width: (x1 - x0).max(1.0), height: (y1 - y0).max(1.0) }, 1.0, look::now());
+            outline(p, Rectangle { x: x0, y: y0, width: (x1 - x0).max(1.0), height: (y1 - y0).max(1.0) }, 1.0, look::act());
         }
 
         // On the left edge of the frame shown: its tick, where a split at
         // the playhead cuts (`th_edit::ruler`), not half a frame right.
         let line = ruler.line(self.playhead) as f32;
         if (HEADER..=w).contains(&line) {
-            let accent = look::now();
+            let accent = look::playhead();
             p.rect(Point::new(line - 1.0, 0.0), Size::new(2.0, h), accent);
             p.rect(Point::new(line - 4.0, 0.0), Size::new(8.0, 3.0), accent);
         }
@@ -2079,10 +2079,12 @@ mod tests {
                 state.at = (140.0, RULER + 10.0);
             }
             // A fade is drawn where its end is in sight, on the clips as
-            // painted: a drag moves them (TP #130).
+            // painted: a drag moves them (TP #130), and one it carries out
+            // of the view altogether is not painted at all.
             let shown = state.grab.as_ref().and_then(|grab| tracks.live(grab, state.at, width)).map_or_else(|| tracks.rows.clone(), |live| live.rows);
             let faded = shown.iter().flat_map(|r| &r.clips).any(|c| {
-                (c.fade_in > 0 && tracks.x(c.at, width) >= HEADER) || (c.fade_out > 0 && tracks.x(c.at + c.duration, width) <= width)
+                tracks.clip_rect(c, 0.0, height, width).is_some()
+                    && ((c.fade_in > 0 && tracks.x(c.at, width) >= HEADER) || (c.fade_out > 0 && tracks.x(c.at + c.duration, width) <= width))
             });
             let mut painted = Geometry::default();
             tracks.paint(&state, &mut painted, width, tracks.height());
@@ -2128,7 +2130,7 @@ mod tests {
             let h = tracks.height();
             let mut painted = Lines::default();
             tracks.paint(&Pointer::default(), &mut painted, width, h);
-            let line = painted.quads.iter().find(|(_, s, c)| *c == look::now() && s.height == h).map(|(at, s, _)| at.x + s.width / 2.0);
+            let line = painted.quads.iter().find(|(_, s, c)| *c == look::playhead() && s.height == h).map(|(at, s, _)| at.x + s.width / 2.0);
             prop_assert!(line.is_some(), "no playhead painted");
             let line = line.unwrap();
             let after = tracks.clip_rect(&tracks.rows[0].clips[1], RULER, ROW, width).unwrap();

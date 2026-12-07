@@ -56,7 +56,7 @@ by `th::import_model` with Department `blendshape`.
    starter box with your geometry and name the pieces — a primitive `name`
    or `path` attribute becomes the prim path under `<asset>/geo`, see
    [Where model geometry lands under the asset](../composition.md#where-model-geometry-lands-under-the-asset).
-   **Save**, then **Publish** (or press **Export** on `EXPORT_MODEL`). The
+   **Save**, then **Publish** (or press **Publish** on `EXPORT_MODEL`). The
    layer lands under `export/<asset>/default/model/v0001/` and the asset is
    staged.
 2. **Lookdev.** Right-click the `lookdev` row, **New from Template**.
@@ -79,7 +79,7 @@ by `th::import_model` with Department `blendshape`.
 4. **Rig (optional).** Right-click the `rig` row, **New from Template**. The
    network editor opens inside `rigging`'s SOP network; build
    the APEX rig there from `enumerate` (the model
-   with `name` copied onto points and an `index` point attribute), and press **Export**
+   with `name` copied onto points and an `index` point attribute), and press **Publish**
    on `export_rig`. The animation shot template's `th::animate` then lists
    the rig in its `th::import_rigs` —
    [`th::animate`](import-and-export.md#thanimate-lop). A rig built on the
@@ -265,7 +265,7 @@ Source: [`otls/lop_th.create_model.1.0`](../../otls/lop_th.create_model.1.0/th_8
 |---|---|---|
 | Asset | `from_context` | Plain menu of `from_context` plus every asset; the label beside it shows the resolved URI |
 | Import Path Prefix | the asset's prim path (`/char/mom`) | Root of the authored hierarchy; geometry is imported under `<prefix>/geo`. Computed from **Asset**; empty when it resolves to nothing |
-| Load As Reference, Sublayer Style, Adjust Transforms…, Bind Materials, Import Group, Layer Save Path, *Import from SOPs* folders | SOP Import defaults (save path **off**) | Promoted SOP Import parms, forwarded unchanged |
+| Load as Reference, Sublayer Style, Adjust Transforms…, Bind Materials, Import Group, Layer Save Path, *Import from SOPs* folders | SOP Import defaults (save path **off**) | Promoted SOP Import parms, forwarded unchanged |
 | Transform | identity | Placement of the asset prim, bound to the viewport handle |
 | Materials: Auto-fill Materials / Number of Materials | 0 rows | **Auto-fill** scans the SOP geometry's `shop_materialpath` and fills rows (Material VOP, Material Path `<prefix>/mtl/<name>`, Geometry Path). Also runs on creation |
 | Update | button | Regenerate the metadata script that writes `uri` and `instance` onto the asset prim |
@@ -296,17 +296,17 @@ Source: [`otls/sop_th.import_model.1.0`](../../otls/sop_th.import_model.1.0/th_8
 | Department | `model` | `model` or `blendshape` — which department's export to load |
 | Version | `current` | `current` or a `v####` (the embedded `import_layer`'s list; there is no `latest`); the label shows what resolved |
 | Variant | *(empty)* | Which USD variant to select before importing. The menu lists the variants of the variant set **named after Department** on the asset prim — `model` for a model. A blendshape layer has no such set, so the menu is empty there |
-| Unpack To Polygons | on | Unpack the USD packed prims to polygons (adds `path`, `name`, `usdpath`; imports every primvar). Off leaves packed USD prims |
+| Unpack to Polygons | on | Unpack the USD packed prims to polygons (adds `path`, `name`, `usdpath`; imports every primvar). Off leaves packed USD prims |
 | Frame Mode | Static | Static samples one frame; Animated follows `$FF` |
 | Import Frame | `1001` | The frame sampled in Static mode |
 
 Buttons: **Import** runs the embedded import and mirrors its result onto
-this node; **Open Location** opens the export folder.
+this node; **Open Folder** opens the export folder.
 
 The LOP Import only brings `%type:Boundable` prims, so scopes and xforms
 never arrive as empty packed entries. With Department `blendshape` the
 result is packed **by `name`** (one packed prim per blendshape) whatever
-Unpack To Polygons says.
+Unpack to Polygons says.
 
 Gotchas:
 
@@ -442,7 +442,7 @@ An asset is animatable when its **Animatable** box is on or it has a rig
 published in any channel (the Entity Editor's *No, rigged*), so a rigged
 character is found with the box off and a prop needs the box and a rig.
 
-**Rig imports** is a multiparm; each row has:
+**Rig Imports** is a multiparm; each row has:
 
 | Label | Default | What it does |
 |---|---|---|
@@ -627,7 +627,7 @@ Source: [`otls/sop_th.export_rig.1.0`](../../otls/sop_th.export_rig.1.0/th_8_8So
 | Entity | `from_context` | Plain menu of `from_context` plus every asset. `from_context` outside an asset workfile resolves to nothing and the export refuses rather than guessing. In an asset Multi's rig workfile, set it to the member this rig belongs to |
 | Channel | `default` | Channel to publish under |
 
-**Export** opens the *Export Rig* task dialog (the same dialog as Publish).
+**Publish** opens the *Export Rig* task dialog (the same dialog as Publish).
 The task writes the next version,
 `export/<asset>/<channel>/rig/v####/<category>_<asset>_rig_v####.bgeo.sc`,
 as a single-frame File Cache of the current frame, plus a `context.json`.
@@ -644,7 +644,7 @@ A rig can also be built **on the stage** for Houdini's APEX Animate LOP
 (SOP Import APEX Scene in Character mode, APEX SOP Rig Builder, Configure
 APEX Rig) and published as a USD layer: end the rig workfile's stage in a
 [`th::export_layer`](import-and-export.md#thexport_layer-lop) with
-Department `rig`. **Publish** (and the node's **Export**) collects it
+Department `rig`. **Publish** (and the node's own **Publish**) collects it
 alongside any `th::export_rig` (before, a rig workfile only collected
 `th::export_rig` and said there were no export tasks).
 

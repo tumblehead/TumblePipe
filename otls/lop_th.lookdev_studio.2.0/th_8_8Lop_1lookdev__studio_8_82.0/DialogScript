@@ -3,7 +3,7 @@
 {
     name	th::lookdev_studio::2.0
     script	prism::th_LookDevStudio::1
-    label	"th lookdev studio"
+    label	"TH Lookdev Studio"
 
     help {
 	""
@@ -65,7 +65,7 @@
             label   "Primitives"
             type    string
             default { "" }
-            help    "These are the primitives that will be put in the turntable stage"
+            help    "The primitives put in the turntable stage."
             menutoggle {
                 [ "opmenu -l -a ground_asset primpattern" ]
             }
@@ -105,7 +105,7 @@
             type    integer
             joinnext
             default { "0" }
-            help    "By default the turntable camera will frame to the bounding box of the input primitives. You can change it to frame different primitives than the input primitives or you can frame to a box with customizable size"
+            help    "By default the turntable camera will frame to the bounding box of the input primitives. You can change it to frame different primitives than the input primitives or you can frame to a box with customizable size."
             menu {
                 "0" "Input Prims"
                 "1" "Box"
@@ -147,7 +147,7 @@
             nolabel
             joinnext
             default { "0" }
-            help    "Set The Viewport Render Pass"
+            help    "Set the viewport render pass."
             menu {
                 "0" "beauty"
                 "1" "clay"
@@ -164,7 +164,7 @@
             nolabel
             joinnext
             default { "0" }
-            help    "Set the sceneviewer to look through the turntable camera"
+            help    "Set the scene viewer to look through the turntable camera."
             export  all
             parmtag { "button_icon" "LOP_camera" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.lookdev_studio as th_node; th_node.set_view_camera(kwargs)" }
@@ -177,7 +177,7 @@
             nolabel
             joinnext
             default { "0" }
-            help    "Set the timeline start and end frames to the turntable loop"
+            help    "Set the timeline start and end frames to the turntable loop."
             export  all
             parmtag { "button_icon" "PLAYBAR_play_loop" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.lookdev_studio as th_node; th_node.set_timeline_to_loop(kwargs)" }
@@ -190,7 +190,7 @@
             nolabel
             joinnext
             default { "0" }
-            help    "Set Display to 'sRGB - Display' and View to 'ACES1.0 - SDR Video'"
+            help    "Set Display to 'sRGB - Display' and View to 'ACES1.0 - SDR Video'."
             export  all
             parmtag { "button_icon" "COMMON_colorspace" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.lookdev_studio as th_node; th_node.set_view_transform(kwargs)" }
@@ -198,7 +198,7 @@
         }
         parm {
             name    "render_view"
-            label   "Render view"
+            label   "Render View"
             type    button
             nolabel
             joinnext
@@ -252,7 +252,7 @@
         }
         parm {
             name    "look_at_asset"
-            label   "Look At Asset"
+            label   "Look at Asset"
             type    toggle
             default { "1" }
             parmtag { "autoscope" "0000000000000000" }
@@ -260,7 +260,7 @@
         }
         parm {
             name    "Circle_Focus"
-            label   "Look at point"
+            label   "Look at Point"
             type    vector
             size    3
             default { "0" "0" "0" }
@@ -290,7 +290,7 @@
         }
         groupcollapsible {
             name    "xn__camerashake_2ka"
-            label   "Camera shake"
+            label   "Camera Shake"
 
             parm {
                 name    "camera_shake"
@@ -460,10 +460,10 @@
                 }
                 parm {
                     name    "file_path"
-                    label   "Use file path"
+                    label   "Use File Path"
                     type    toggle
                     default { "0" }
-                    help    "By default, LookDev Studio will use a internal Studio HDRI Environment Light. Toggle on to chose file from disk"
+                    help    "By default, LookDev Studio uses an internal studio HDRI environment light. Turn on to choose a file from disk."
                     parmtag { "script_callback_language" "python" }
                 }
                 parm {
@@ -504,7 +504,7 @@
                 type    button
                 nolabel
                 default { "0" }
-                help    "Dive to subnet where you can make manuel edits to the currently selected light setup. Or you can set light setup to \"None\" and build you own setup"
+                help    "Dive into the subnet to edit the selected light setup by hand, or set the light setup to \"None\" and build your own."
                 export  all
                 parmtag { "button_icon" "LOP_lightmixer" }
                 parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.lookdev_studio as th_node; th_node.dive_to_node(kwargs, \"CUSTOM_LIGHTS/CUSTOM_LIGHTS_OUT\")" }
@@ -610,7 +610,7 @@
             }
             parm {
                 name    "show_balls"
-                label   "Show spheres"
+                label   "Show Spheres"
                 type    toggle
                 joinnext
                 default { "0" }
@@ -659,7 +659,7 @@
 
         parm {
             name    "jump_to_slapcomp"
-            label   "Jump To Slapcomp"
+            label   "Jump to Slapcomp"
             type    button
             joinnext
             default { "0" }
@@ -689,7 +689,7 @@
         }
         parm {
             name    "save_slapcomp"
-            label   "Save Slapcomp To Disk"
+            label   "Save Slapcomp to Disk"
             type    button
             default { "0" }
             parmtag { "autoscope" "0000000000000000" }
@@ -740,7 +740,7 @@
 
         parm {
             name    "chromatic_abberation"
-            label   "Chromatic Abberation"
+            label   "Chromatic Aberration"
             type    float
             default { "0.02" }
             range   { 0 0.1 }
@@ -749,7 +749,7 @@
         }
         parm {
             name    "lense_distortion"
-            label   "Lense Distortion"
+            label   "Lens Distortion"
             type    float
             default { "-0.01" }
             range   { -1 1 }
@@ -803,7 +803,7 @@
         }
         parm {
             name    "playblast"
-            label   "Playblast To MPlay"
+            label   "Playblast to MPlay"
             type    button
             joinnext
             default { "0" }
@@ -871,7 +871,7 @@
         }
         parm {
             name    "render_slapcomp"
-            label   "Render With Slapcomp"
+            label   "Render with Slapcomp"
             type    toggle
             default { "on" }
             parmtag { "autoscope" "0000000000000000" }
@@ -899,11 +899,11 @@
         }
         parm {
             name    "farm_frame_settings"
-            label   "Start/End (5 loop lengths)"
+            label   "Start/End (5 Loop Lengths)"
             type    intvector2
             size    2
             default { [ "first_frame = hou.parm('asset_turn_framerangemin').eval()\nreturn first_frame" python ] [ "first_frame = hou.parm('asset_turn_framerangemin').eval()\nlast_frame = hou.parm('light_turn_framerangemax').eval()\nframe_count = (last_frame - first_frame) + 1\nreturn first_frame + (frame_count * 5)" python ] }
-            help    "Not the loop: by default the farm renders from the loop start to five loop lengths past it (1001-2011 for a 1001-1202 loop), every Step size frames, as a preview of the whole turntable. Set First/Last to the loop to render just that."
+            help    "Not the loop: by default the farm renders from the loop start to five loop lengths past it (1001-2011 for a 1001-1202 loop), every Step Size frames, as a preview of the whole turntable. Set First/Last to the loop to render just that."
             range   { 1! 999999! }
             parmtag { "script_callback_language" "python" }
         }
@@ -917,7 +917,7 @@
         }
         parm {
             name    "farm_stepsize"
-            label   "Step size"
+            label   "Step Size"
             type    integer
             default { "10" }
             range   { 1! 10 }
@@ -925,7 +925,7 @@
         }
         parm {
             name    "farm_batchsize"
-            label   "Batch size"
+            label   "Batch Size"
             type    integer
             default { "5" }
             range   { 1! 10 }
@@ -933,7 +933,7 @@
         }
         parm {
             name    "farm_submit"
-            label   "Submit Render To Farm"
+            label   "Submit"
             type    button
             default { "0" }
             parmtag { "button_icon" "" }

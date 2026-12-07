@@ -1,5 +1,5 @@
 Operator:     th::tileable_texture::1.0
-Label:        th tileable texture
+Label:        TH Tileable Texture
 Path:         oplib:/th::Cop/tileable_texture::1.0?th::Cop/tileable_texture::1.0
 Icon:         COP2_tile
 Table:        Cop

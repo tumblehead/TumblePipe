@@ -1,5 +1,5 @@
 Operator:     th::geo_path_builder::1.0
-Label:        th geo path builder
+Label:        TH Geo Path Builder
 Path:         oplib:/th::Sop/geo_path_builder::1.0?th::Sop/geo_path_builder::1.0
 Icon:         VIEW_display_objectnames_path
 Table:        Sop

@@ -16,6 +16,7 @@ use crate::rpc::{self, Refusal};
 use crate::{editing, look, recent_edits};
 
 use super::document_io::edit_listings;
+use super::footer::Footer;
 use super::{Editor, Message, bin_menu, export_dialog, timeline_dialog, timeline_menu};
 
 /// A field of a dialog.
@@ -184,25 +185,47 @@ fn autosave_step(dirty: bool, wrote: bool) -> AutosaveStep {
 }
 
 fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
-    let heading = |w: &str| text(w.to_owned()).font_size(16.0).color(look::text());
-    let label = |w: &str| text(w.to_owned()).font_size(12.0).color(look::quiet());
+    match dialog {
+        Dialog::Export(export) => export_dialog::element(export),
+        Dialog::Timeline(timeline) => timeline_dialog::element(timeline),
+        Dialog::Details(details) => super::details::element(details),
+        _ => {
+            let (page, buttons) = dialog_parts(dialog, title);
+            let page = if buttons.is_empty() { page } else { page.push(buttons.element()) };
+            container(page).surface().border_radius(6.0).into()
+        }
+    }
+}
+
+/// What `Enter` does in `dialog` when no control in it takes the key: a
+/// Delete confirm's default is Cancel, so Enter there never deletes.
+/// None: Enter does only what the focused control does with it.
+pub(super) fn enter_in(dialog: &Dialog) -> Option<Message> {
+    match dialog {
+        Dialog::DeleteEdit { .. } => Some(Message::Dismiss),
+        _ => None,
+    }
+}
+
+/// A dialog's page and its buttons (`footer`), for the dialogs drawn
+/// here (Export, Export Timeline and Details draw their own).
+fn dialog_parts(dialog: &Dialog, title: &str) -> (Column<Message>, Footer<Message>) {
+    let heading = |w: &str| text(w.to_owned()).font_size(look::TITLE).semibold().color(look::text());
+    let label = |w: &str| text(w.to_owned()).font_size(look::SMALL).color(look::quiet());
     let field = |id: &'static str, value: &str, f: Field, hint: &str| {
         text_input(Id::new(id), value.to_owned())
             .placeholder(hint.to_owned())
             .on_input(move |s| Message::Text(f, s))
             .on_submit(|| Message::Confirm)
-            .width(Length::fixed(420.0))
+            .width(Length::Fill)
     };
-    let choice = |id: &'static str, w: &str, m: Message| {
-        look::button(Id::new(id), text(w.to_owned()).font_size(13.0)).padding(Padding::from([5.0, 14.0])).on_press(move || m.clone())
-    };
-    let mut page = column().spacing(8.0).padding(16.0);
-    let mut buttons = row().spacing(8.0);
+    let mut page = column().spacing(8.0).padding(16.0).width(Length::fixed(primer::widget::SHEET_WIDTH));
+    let mut buttons = Footer::new();
     match dialog {
         Dialog::OpenEdit { edits, problem } => {
             page = page.push(heading("Open an edit"));
             if let Some(problem) = problem {
-                page = page.push(text(problem.clone()).font_size(12.0).color(look::error()));
+                page = page.push(text(problem.clone()).font_size(look::SMALL).color(look::error()));
             } else if edits.is_empty() {
                 page = page.push(label("The project has no edits yet: Save As names one."));
             } else {
@@ -214,9 +237,9 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                     let mut line = row()
                         .spacing(8.0)
                         .align_y(Vertical::Center)
-                        .push(text(e.name.clone()).font_size(13.0).color(look::text()).width(Length::fixed(160.0)))
+                        .push(text(e.name.clone()).font_size(look::BODY).color(look::text()).width(Length::fixed(160.0)))
                         .push(
-                            look::button(Id::new(format!("open {i}")), text(format!("Open ({working})")).font_size(12.0))
+                            look::button(Id::new(format!("open {i}")), text(format!("Open ({working})")).font_size(look::SMALL))
                                 .padding(Padding::from([3.0, 10.0]))
                                 .on_press({
                                     let uri = uri.clone();
@@ -226,14 +249,14 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                     if let Some(version) = &e.published {
                         let published = format!("{uri}@{version}");
                         line = line.push(
-                            look::button(Id::new(format!("play {i}")), text(format!("Published {version}")).font_size(12.0))
+                            look::button(Id::new(format!("play {i}")), text(format!("Published {version}")).font_size(look::SMALL))
                                 .padding(Padding::from([3.0, 10.0]))
                                 .on_press(move || Message::OpenEdit(published.clone())),
                         );
                     }
                     let name = e.name.clone();
                     line = line.push(
-                        look::button(Id::new(format!("delete {i}")), text("Delete\u{2026}").font_size(12.0))
+                        look::button(Id::new(format!("delete {i}")), text("Delete\u{2026}").font_size(look::SMALL))
                             .padding(Padding::from([3.0, 10.0]))
                             .on_press(move || Message::AskDeleteEdit(name.clone())),
                     );
@@ -241,17 +264,17 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                 }
                 page = page.push(rows);
             }
-            buttons = buttons.push(choice("cancel", "Close", Message::Dismiss));
+            buttons = buttons.cancel("cancel", "Close", Message::Dismiss);
         }
         Dialog::Save { note, warning, name, version } => {
             // The version the save writes, not the one open (Remy: it said
             // v0001 and wrote v0002).
             page = page.push(heading(&format!("Save {name} {version}")));
             if let Some(w) = warning {
-                page = page.push(text(w.clone()).font_size(12.0).color(look::caution()));
+                page = page.push(text(w.clone()).font_size(look::SMALL).color(look::caution()));
             }
             page = page.push(label("Note (what changed)")).push(field("note", note, Field::Note, "optional"));
-            buttons = buttons.push(choice("ok", "Save", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "Save", Message::Confirm);
         }
         Dialog::SaveAs { name, note, tried, edits } => {
             page = page
@@ -262,7 +285,7 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
             // Under the field as it is typed, not in the status bar (#25).
             match save_as_target(name, edits) {
                 Err(problem) if *tried || !name.trim().is_empty() => {
-                    page = page.push(text(problem).font_size(12.0).color(look::error()));
+                    page = page.push(text(problem).font_size(look::SMALL).color(look::error()));
                 }
                 Ok(SaveTarget::Existing(into)) => {
                     let version = edits.iter().find(|(e, _)| *e == into).map_or("", |(_, v)| v.as_str());
@@ -270,7 +293,7 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                         text(format!(
                             "{into} is one of the project's edits: this cut becomes its next version, {version}. Its earlier versions stay."
                         ))
-                        .font_size(12.0)
+                        .font_size(look::SMALL)
                         .color(look::caution()),
                     );
                     save = format!("Save into {into}");
@@ -283,7 +306,7 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                 for (i, (edit, _)) in edits.iter().enumerate() {
                     let picked = edit.clone();
                     names = names.push(
-                        look::button(Id::new(format!("into {i}")), text(edit.clone()).font_size(12.0))
+                        look::button(Id::new(format!("into {i}")), text(edit.clone()).font_size(look::SMALL))
                             .padding(Padding::from([3.0, 10.0]))
                             .on_press(move || Message::Text(Field::Name, picked.clone())),
                     );
@@ -291,7 +314,7 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                 page = page.push(names);
             }
             page = page.push(label("Note")).push(field("note", note, Field::Note, "optional"));
-            buttons = buttons.push(choice("ok", &save, Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", &save, Message::Confirm);
         }
         Dialog::DeleteEdit { name, master, here } => {
             page = page
@@ -303,15 +326,15 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
             if *here {
                 page = page.push(label("This window keeps the cut as an untitled edit: Save As names it again."));
             }
-            buttons = buttons.push(choice("ok", "Delete", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "Delete", Message::Confirm);
         }
         Dialog::Publish { note, changes, problem } => {
             page = page
                 .push(heading(&format!("Publish {title}")))
                 .push(label("Every take resolves to the version it shows now; the publish holds the edit and its OTIO."));
             if let Some(problem) = problem {
-                page = page.push(text(format!("Cannot publish: {problem}")).font_size(12.0).color(look::error()));
-                buttons = buttons.push(choice("cancel", "Close", Message::Dismiss));
+                page = page.push(text(format!("Cannot publish: {problem}")).font_size(look::SMALL).color(look::error()));
+                buttons = buttons.cancel("cancel", "Close", Message::Dismiss);
             } else {
                 if !changes.is_empty() {
                     page = page.push(label("The master edit: these shot changes are written after the publish (untick to skip)."));
@@ -322,27 +345,27 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                             row_.ticked,
                             move |on| Message::TickChange(i, on),
                         ));
-                        line = line.push(text(row_.change.describe()).font_size(12.0).color(look::text()));
+                        line = line.push(text(row_.change.describe()).font_size(look::SMALL).color(look::text()));
                         if let Some(flag) = &row_.flag {
-                            line = line.push(text(format!("({flag})")).font_size(11.0).color(look::caution()));
+                            line = line.push(text(format!("({flag})")).font_size(look::TINY).color(look::caution()));
                         }
                         rows = rows.push(line);
                     }
                     page = page.push(rows);
                 }
                 page = page.push(label("Note")).push(field("note", note, Field::Note, "optional"));
-                buttons = buttons.push(choice("ok", "Publish", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+                buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "Publish", Message::Confirm);
             }
         }
         Dialog::NewShot { sequence, name, frames, place, now, flat } => {
-            page = page.push(heading("New shot"));
+            page = page.push(heading("New Shot"));
             if let Some(place) = place {
                 page = page.push(label(&super::range_shot::place_words(place)));
             }
             page = page.push(
                 row().spacing(8.0).align_y(Vertical::Center).push(look::tick_box(Id::new("new shot now"), *now, Message::NewShotNow)).push(
                     text("Create the shot now (else it is planned: made when the master edit is published)")
-                        .font_size(12.0)
+                        .font_size(look::SMALL)
                         .color(look::text()),
                 ),
             );
@@ -368,23 +391,25 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
             );
             buttons = match place {
                 // Convert to Shot: the clip there is a placeholder already.
-                Some(p) if p.replaces => buttons
-                    .push(choice("ok", if *now { "Create Shot" } else { "Plan Shot" }, Message::Confirm))
-                    .push(choice("cancel", "Cancel", Message::Dismiss)),
+                Some(p) if p.replaces => buttons.cancel("cancel", "Cancel", Message::Dismiss).primary(
+                    "ok",
+                    if *now { "Create Shot" } else { "Plan Shot" },
+                    Message::Confirm,
+                ),
                 // Over the swept frames: a shot, or a placeholder of them.
                 Some(_) => buttons
-                    .push(choice("ok", if *now { "Create Shot" } else { "Plan Shot" }, Message::Confirm))
-                    .push(choice("placeholder", "Placeholder", Message::Alternate))
-                    .push(choice("cancel", "Cancel", Message::Dismiss)),
-                None => buttons.push(choice("ok", "Insert", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss)),
+                    .extra("placeholder", "Placeholder", Message::Alternate)
+                    .cancel("cancel", "Cancel", Message::Dismiss)
+                    .primary("ok", if *now { "Create Shot" } else { "Plan Shot" }, Message::Confirm),
+                None => buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "Insert", Message::Confirm),
             };
         }
         Dialog::RenameTrack { name, others, tried, .. } => {
             page = page.push(heading("Rename track")).push(label("Name")).push(field("name", name, Field::Name, "V1"));
             if let Some(problem) = timeline_menu::rename_problem(name, others).filter(|_| *tried || !name.is_empty()) {
-                page = page.push(text(problem).font_size(12.0).color(look::error()));
+                page = page.push(text(problem).font_size(look::SMALL).color(look::error()));
             }
-            buttons = buttons.push(choice("ok", "Rename", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "Rename", Message::Confirm);
         }
         Dialog::Import { path, item, note } => {
             page = page
@@ -395,20 +420,21 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                 .push(field("item", &item.text, Field::Item, "animatic"))
                 .push(label("Note"))
                 .push(field("note", note, Field::Note, "optional"));
-            buttons = buttons.push(choice("ok", "Import", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "Import", Message::Confirm);
         }
         Dialog::Recover { name } => {
             page = page
                 .push(heading(&format!("{name} has unsaved changes")))
                 .push(label("An autosave newer than the saved version is there."));
-            buttons = buttons.push(choice("ok", "Recover", Message::Confirm)).push(choice("discard", "Discard it", Message::Alternate));
+            buttons = buttons.extra("discard", "Discard it", Message::Alternate).primary("ok", "Recover", Message::Confirm);
         }
         Dialog::Unsaved => {
             page = page.push(heading(&format!("{title}: save the changes?")));
-            buttons = buttons
-                .push(choice("ok", "Save", Message::Confirm))
-                .push(choice("discard", "Discard", Message::Alternate))
-                .push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.extra("discard", "Discard", Message::Alternate).cancel("cancel", "Cancel", Message::Dismiss).primary(
+                "ok",
+                "Save",
+                Message::Confirm,
+            );
         }
         Dialog::Busy(what) => page = page.push(heading(what)),
         Dialog::MediaEdit(edit) => {
@@ -418,13 +444,12 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
                 .push(field("item", &edit.name, Field::Item, "animatic"))
                 .push(label("Note"))
                 .push(field("note", &edit.note, Field::Note, "optional"));
-            buttons = buttons.push(choice("ok", "OK", Message::Confirm)).push(choice("cancel", "Cancel", Message::Dismiss));
+            buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "OK", Message::Confirm);
         }
-        Dialog::Export(export) => return export_dialog::element(export),
-        Dialog::Timeline(timeline) => return timeline_dialog::element(timeline),
-        Dialog::Details(details) => return super::details::element(details),
+        // Drawn by their own modules (`dialog_element`).
+        Dialog::Export(_) | Dialog::Timeline(_) | Dialog::Details(_) => {}
     }
-    container(page.push(buttons)).surface().border_radius(6.0).into()
+    (page, buttons)
 }
 
 impl Editor {
@@ -1039,5 +1064,87 @@ mod autosave_tests {
                 prop_assert!(wrote == (file == Some(true)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod button_order_tests {
+    use super::super::footer::Role;
+    use super::super::footer::tests::follows_the_rule;
+    use super::super::range_shot::Place;
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Every dialog drawn here, in each of its states that has buttons.
+    fn dialogs(now: bool, problem: bool) -> Vec<Dialog> {
+        let edits = vec![EditListing { name: "Main".into(), working: Some("v0002".into()), published: None }];
+        let place = |replaces| Some(Place { track: 0, at: 10, frames: 24, replaces });
+        let new_shot = |place| Dialog::NewShot {
+            sequence: "S".into(),
+            name: editing::Offered::new("SH010".into()),
+            frames: "48".into(),
+            place,
+            now,
+            flat: false,
+        };
+        vec![
+            Dialog::OpenEdit { edits, problem: problem.then(|| "no project".into()) },
+            Dialog::Save { note: String::new(), warning: None, name: "Main".into(), version: "v0003".into() },
+            Dialog::SaveAs { name: "Main".into(), note: String::new(), tried: problem, edits: vec![("Main".into(), "v0003".into())] },
+            Dialog::DeleteEdit { name: "Main".into(), master: now, here: problem },
+            Dialog::Publish { note: String::new(), changes: Vec::new(), problem: problem.then(|| "unsaved".into()) },
+            Dialog::RenameTrack { track: TrackRef::video(0), name: "V1".into(), others: vec!["V2".into()], tried: problem },
+            new_shot(None),
+            new_shot(place(false)),
+            new_shot(place(true)),
+            Dialog::Import { path: String::new(), item: editing::Offered::default(), note: String::new() },
+            Dialog::Recover { name: "Main".into() },
+            Dialog::Unsaved,
+            Dialog::MediaEdit(bin_menu::MediaEdit {
+                item: "animatic".into(),
+                version: "v0001".into(),
+                name: "animatic".into(),
+                note: String::new(),
+                noted: String::new(),
+            }),
+        ]
+    }
+
+    proptest! {
+        /// In every dialog, extras sit far left, Cancel (or Close) comes
+        /// right before the primary, and the primary ends the row.
+        #[test]
+        fn every_dialog_ends_with_its_primary(now in any::<bool>(), problem in any::<bool>()) {
+            for dialog in dialogs(now, problem) {
+                let (_, footer) = dialog_parts(&dialog, "Main v0002");
+                let order = footer.order();
+                prop_assert!(follows_the_rule(&order).is_ok(), "{:?}: {:?}", dialog, order);
+                let words: Vec<&str> = order.iter().map(|(_, w)| *w).collect();
+                // Something to leave by, in every dialog but the autosave's
+                // question, which must be answered.
+                if !matches!(dialog, Dialog::Recover { .. }) {
+                    prop_assert!(order.iter().any(|(r, w)| *r == Role::Cancel && ["Cancel", "Close"].contains(w)), "{:?}: {:?}", dialog, words);
+                }
+            }
+        }
+    }
+
+    /// A Delete confirm's default is Cancel: Enter there dismisses it, and
+    /// no other dialog here gets an Enter of its own.
+    #[test]
+    fn enter_never_deletes() {
+        for dialog in dialogs(true, false) {
+            let enter = enter_in(&dialog);
+            match dialog {
+                Dialog::DeleteEdit { .. } => assert!(matches!(enter, Some(Message::Dismiss)), "{enter:?}"),
+                _ => assert!(enter.is_none(), "{dialog:?}"),
+            }
+        }
+    }
+
+    /// The Busy dialog has no buttons: the window waits.
+    #[test]
+    fn busy_has_no_buttons() {
+        assert!(dialog_parts(&Dialog::Busy("Saving".into()), "x").1.is_empty());
     }
 }

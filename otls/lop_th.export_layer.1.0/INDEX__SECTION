@@ -1,5 +1,5 @@
 Operator:     th::export_layer::1.0
-Label:        th export layer
+Label:        TH Export Layer
 Path:         oplib:/th::Lop/export_layer::1.0?th::Lop/export_layer::1.0
 Icon:         $TH_PIPELINE_PATH/resources/ExportShotLayer.png
 Table:        Lop

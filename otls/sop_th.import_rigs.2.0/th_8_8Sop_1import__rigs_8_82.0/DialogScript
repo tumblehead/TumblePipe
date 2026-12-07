@@ -3,7 +3,7 @@
 {
     name	th::import_rigs::2.0
     script	th::import_rigs::1.0
-    label	"th import rigs"
+    label	"TH Import Rigs"
 
     help {
 	""
@@ -88,7 +88,7 @@
 
         multiparm {
             name    "rig_imports"
-            label    "Rig imports"
+            label    "Rig Imports"
 
             parm {
                 name    "entity_select#"

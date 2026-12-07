@@ -1,5 +1,5 @@
 Operator:     th::import_layer::1.0
-Label:        th import layer
+Label:        TH Import Layer
 Path:         oplib:/th::Lop/import_layer::1.0?th::Lop/import_layer::1.0
 Icon:         $TH_PIPELINE_PATH/resources/ImportShotLayer.png
 Table:        Lop

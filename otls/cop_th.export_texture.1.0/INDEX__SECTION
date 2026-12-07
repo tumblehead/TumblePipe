@@ -1,5 +1,5 @@
 Operator:     th::export_texture::1.0
-Label:        th export texture
+Label:        TH Export Texture
 Path:         oplib:/th::Cop/export_texture::1.0?th::Cop/export_texture::1.0
 Icon:         $TH_PIPELINE_PATH/resources/ImportAssetLayer.png
 Table:        Cop

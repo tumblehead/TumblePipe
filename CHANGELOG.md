@@ -12,6 +12,21 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.146.1 — 2026-12-04
+
+### Fixes
+- fix(farm-manager): sizes in Houdini's UI scale, default size held to the screen (`0ffa0d7c`)
+- fix(crash-recovery): the status says the list is the last 30 days' (`4551e0da`)
+
+### Documentation
+- docs: a moved scene's paths fix on every open, and Houdini does not mark it modified (`13f16248`)
+
+### Chores
+- chore(ci): preflight no longer needs json (`5c19aa49`)
+- chore(ci): drop footprint_modules, minigun 7.2.0 selects the modules to import (`f1e8a290`)
+- chore(tests): minigun 7.2.0 for import-selective --since (`434e020d`)
+- chore: CHANGELOG.md through v1.146.0, and the released HDA parms at v1.146.0 (`2bf88b20`)
+
 ## v1.146.0 — 2026-12-04
 
 ### Features

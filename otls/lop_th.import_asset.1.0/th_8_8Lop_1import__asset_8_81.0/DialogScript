@@ -3,7 +3,7 @@
 {
     name	th::import_asset::1.0
     script	th::import_asset::1.0
-    label	"th import asset"
+    label	"TH Import Asset"
 
     help {
 	""
@@ -162,7 +162,7 @@
 
         parm {
             name    "departments"
-            label   "Exclude departments"
+            label   "Exclude Departments"
             type    string
             default { "" }
             menutoggle {

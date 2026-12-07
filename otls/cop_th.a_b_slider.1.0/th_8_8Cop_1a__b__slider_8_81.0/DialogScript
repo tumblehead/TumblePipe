@@ -3,7 +3,7 @@
 {
     name	th::a_b_slider::1.0
     script	th::a_b_slider::1.0
-    label	"th a b slider"
+    label	"TH A/B Slider"
 
     input	input1	A
     input	input2	B

@@ -3,7 +3,7 @@
 {
     name	th::karmafogbox::1.0
     script	karmafogbox
-    label	"th karma fog box"
+    label	"TH Karma Fog Box"
 
     help {
 	""

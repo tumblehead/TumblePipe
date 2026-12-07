@@ -3,7 +3,7 @@
 {
     name	th::layer_split::1.0
     script	th::layer_split::1.0
-    label	"th layer split"
+    label	"TH Layer Split"
 
     help {
 	""
@@ -25,7 +25,7 @@
 
             parm {
                 name    "set_metadata_fps"
-                label   "fps"
+                label   "FPS"
                 type    color
                 size    1
                 default { "24" }
@@ -192,7 +192,7 @@
         }
         parm {
             name    "export"
-            label   "Export"
+            label   "Publish"
             type    button
             joinnext
             default { "0" }
@@ -201,7 +201,7 @@
         }
         parm {
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.layer_split as th_node; th_node.open_location(kwargs)" }

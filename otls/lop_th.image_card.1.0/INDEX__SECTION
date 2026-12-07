@@ -1,5 +1,5 @@
 Operator:     th::image_card::1.0
-Label:        th image card
+Label:        TH Image Card
 Path:         oplib:/th::Lop/image_card::1.0?th::Lop/image_card::1.0
 Icon:         hicon:/SVGIcons.index?PARTS_image.svg
 Table:        Lop

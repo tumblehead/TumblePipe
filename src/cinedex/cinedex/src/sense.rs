@@ -89,7 +89,7 @@ const OUTLINE: f32 = 2.0;
 
 fn mark_nodes(mark: &Mark, origin: Point, nodes: &mut Vec<RenderNode>) {
     let r = Rectangle::new(Point::new(origin.x + mark.rect.x, origin.y + mark.rect.y), mark.rect.size());
-    let colour = if mark.refused { look::error() } else { look::now() };
+    let colour = if mark.refused { look::error() } else { look::act() };
     let wash = Color { a: 0.18, ..colour };
     nodes.push(RenderNode::quad(r, BoxStyle::solid(wash)));
     let sides = [
@@ -101,7 +101,7 @@ fn mark_nodes(mark: &Mark, origin: Point, nodes: &mut Vec<RenderNode>) {
     nodes.extend(sides.into_iter().map(|side| RenderNode::quad(side, BoxStyle::solid(colour))));
     if !mark.words.is_empty() && r.width > 24.0 {
         let inside = Rectangle::new(Point::new(r.x + 5.0, r.y + 3.0), Size::new(r.width - 10.0, 14.0));
-        nodes.push(RenderNode::clip(r, RenderNode::text(TextNode::new(mark.words.clone(), inside, 11.0, look::text()))));
+        nodes.push(RenderNode::clip(r, RenderNode::text(TextNode::new(mark.words.clone(), inside, look::TINY, look::text()))));
     }
 }
 
@@ -159,8 +159,9 @@ impl<Message: Clone + 'static> Widget<Message> for Sense<Message> {
         }
         let float = self.float.as_ref()?;
         let colour = if float.caution { look::caution() } else { look::text() };
-        let words =
-            container(text(float.words.clone()).font_size(12.0).color(colour)).padding(Padding::from([4.0, 8.0])).background(look::band());
+        let words = container(text(float.words.clone()).font_size(look::SMALL).color(colour))
+            .padding(Padding::from([4.0, 8.0]))
+            .background(look::band());
         Some(Overlay {
             placement: Placement::At { position: float.at, anchor: float.anchor },
             content: words.into(),

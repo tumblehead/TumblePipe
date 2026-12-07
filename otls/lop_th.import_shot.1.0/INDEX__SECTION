@@ -1,5 +1,5 @@
 Operator:     th::import_shot::1.0
-Label:        th import shot
+Label:        TH Import Shot
 Path:         oplib:/th::Lop/import_shot::1.0?th::Lop/import_shot::1.0
 Icon:         opdef:/th::Lop/import_shot::1.0?IconImage
 Table:        Lop

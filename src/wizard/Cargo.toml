@@ -8,7 +8,7 @@
 # for byte-for-byte JSON parity without spinning up a window.
 [workspace]
 resolver = "2"
-members = ["core", "tt_setup", "tt_prepare"]
+members = ["core", "look", "tt_setup", "tt_prepare"]
 
 # Small, fast release binaries. They unwind on panic: tt_prepare's launch hook
 # catches one rather than fail the launch. Profiles are

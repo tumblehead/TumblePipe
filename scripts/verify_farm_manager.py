@@ -369,6 +369,18 @@ def verify_preview_notice(app: QApplication, win, root: Path, project: str) -> N
         (review_playlist.find_player, review_playlist.project_ocio, review_playlist._start) = saved
     check('Open in player starts Cinedex on the batch folder (--frames)',
           started == [['cinedex', '--ocio', 'config.ocio', '--frames', str(folder)]], str(started))
+    started.clear()
+    review_playlist.find_player = lambda: Path('cinedex')
+    review_playlist.project_ocio = lambda: 'config.ocio'
+    review_playlist._start = lambda player, argv: started.append(argv)
+    os.environ['TH_PROJECT_PATH'] = 'P:/show'
+    try:
+        win._notice_play.click()
+    finally:
+        os.environ.pop('TH_PROJECT_PATH', None)
+        (review_playlist.find_player, review_playlist.project_ocio, review_playlist._start) = saved
+    check('with a current project it opens the frames beside its cut (--project)',
+          started == [['cinedex', '--project', 'P:/show', '--ocio', 'config.ocio', '--frames', str(folder)]], str(started))
 
     win._notice_show.click()
     pump(app, 0.3)
@@ -1338,6 +1350,10 @@ def verify_ui_scale(app: QApplication) -> None:
 
 def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    # The command lines below are a session's with no current project: one
+    # (`$TH_PROJECT_PATH`) adds `--project`, which `verify_preview_notice` checks
+    # on its own (#160).
+    os.environ.pop('TH_PROJECT_PATH', None)
     root = queue.root()
     project = 'VerifyProj'
     done = make_batch(root, f'{project} render sh010 tester', [[queue.COMPLETED] * 2, [queue.FAILED, queue.COMPLETED]], [[], [0]])

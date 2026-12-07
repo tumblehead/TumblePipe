@@ -3,7 +3,7 @@
 {
     name	th::light_mix::1.0
     script	th::light_mix::1.0
-    label	"th light mix"
+    label	"TH Light Mix"
 
     input	rgba	rgba
     input	lpe	lpe

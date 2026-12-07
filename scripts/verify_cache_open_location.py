@@ -7,7 +7,8 @@ node please". On a real ``th::cache`` SOP and LOP in the template project,
 with the OS file browser stood in for (``util.desktop.open_in_file_browser``
 is replaced, so nothing opens on the desktop):
 
-- both HDAs have the button, labelled **Open Location**, in the Action row
+- both HDAs have the button, labelled **Open Folder** (the convention's
+  verb since #151), in the Action row
   after **Load** (which joins it), calling ``cache.open_location``;
 - a node that has cached nothing refuses, saying the folder that is not
   there yet and to press Cache, and opens nothing;
@@ -62,7 +63,7 @@ def check_interface(native, label):
     parm = native.parm('open_location')
     check(f'{label}: the node has an Open Location button',
           parm is not None and parm.parmTemplate().type() == hou.parmTemplateType.Button
-          and parm.parmTemplate().label() == 'Open Location')
+          and parm.parmTemplate().label() == 'Open Folder')
     if parm is None: return
     group = native.type().definition().parmTemplateGroup()
     action = group.find('action')

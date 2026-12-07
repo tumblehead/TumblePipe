@@ -98,7 +98,7 @@ is on the clip (up to 1.112.0 the clip said only "No take fits its rule"):
 | **Nothing from lighting yet** | The clip is set to a department that has no playblast or finished render of this shot. Right-click > **Best available** shows what the shot has. |
 | **No render yet**, **No playblast yet**, **Render not finished** | The clip is set to a source (render or playblast) the shot has none of yet. |
 | **v0012 is not there** | The clip is pinned to a version that was removed, or to a render that no longer has every frame. Choose another version. |
-| **Planned: made when the edit is published** | A planned shot (**New shot…**): the project gets it when the master edit is published. |
+| **Planned: made when the edit is published** | A planned shot (**New Shot…**): the project gets it when the master edit is published. |
 | **Cannot play: …** | The take was found but would not open; the words after say why. When its file is simply gone it says **its file is not on disk** and the path (moved or deleted, or the share is offline). |
 
 While a take opens, which can take a few seconds on the file server, its
@@ -329,10 +329,19 @@ so previews from farm (Deadline) jobs give no badge. A batch removed from
 the Farm Manager takes its badge with it.
 
 To look at the frames, press **Open in player** on the Farm Manager's
-*Preview frames ready* notice. A window of their own opens with the
-preview's frames, through the project's OCIO config. From a shell,
-`cinedex --frames <folder>` opens the same window (see
-[Running it by hand](#running-it-by-hand)).
+*Preview frames ready* notice. Cinedex opens on the preview's frames,
+through the project's OCIO config, in its **Frames** mode: the third
+place on the Cut | Board switch, there only while frames are open. The
+project's cut opens beside them in the same window, so Cut and Board are
+a click away; with no project (none named and `$TH_PROJECT_PATH` not set)
+the window says there is nothing to open there, and only the frames
+play. From a shell, `cinedex --frames <folder>` opens the same window
+(see [Running it by hand](#running-it-by-hand)).
+
+While the Frames mode is shown, the menus and the keys are the frames'
+(the Version menu among them); in Cut and Board they are the cut's. The
+frames keep their place when you switch away and back. Exit closes the
+window, frames and cut together.
 
 Any render's frames open the same way, local or from the farm: right-click
 a render, denoise, composite or slapcomp job (or a batch row) in the Farm Manager ▸
@@ -340,7 +349,7 @@ a render, denoise, composite or slapcomp job (or a batch row) in the Farm Manage
 
 #### The preview window
 
-The preview window plays the frames as the editor plays a cut, with the
+The preview window (the Frames mode) plays the frames as the editor plays a cut, with the
 same transport and a timeline under the picture:
 
 - **Play** (Space, or the Up arrow) plays from the frame shown at the shot's
@@ -586,7 +595,7 @@ strip is not there either. A ticked box is filled light, an unticked one
 an empty frame. Under the picture are the transport bar and, below it, the
 display, view and exposure.
 
-The playhead's timecode, large and in amber, heads the timeline, at its
+The playhead's timecode, large and in the accent green, heads the timeline, at its
 left over the tracks' names and beside the clip fields, so a timing is
 read where the playhead is. With the timeline folded away (see
 [Making room](#making-room)) it moves to the right end of the toolbar.
@@ -766,7 +775,7 @@ why. Every clip has a thin light edge, so two touching clips of the same
 colour still show where one ends and the next starts; a clip with nothing
 to play yet (not rendered, say) has a brighter grey edge, which reads
 against the hatching of a neighbour. The ruler marks the markers, the
-playhead, and in a lighter strip the frames already decoded. Amber means *now*: the playhead, the timecode, a
+playhead, and in a lighter strip the frames already decoded. The accent green means *now*: the playhead, the timecode, a
 clip being dragged.
 
 Each frame is a cell of the ruler, and everything that names a frame
@@ -1029,13 +1038,13 @@ of where a split cut.)
   at a time. Letting go sets it, as one step of undo. Ctrl + middle-click
   puts the field back to its default: no fade, 100% opacity, no move or
   turn, 100% scale. The
-  **Frames** field of **New shot…** steps the same way (its default is 48).
+  **Frames** field of **New Shot…** steps the same way (its default is 48).
 - Any of these fields takes maths: type `100/2` and Enter sets 50. `+ - * /`
   and brackets work (`(1001+48)*2`), with or without the field's `%` or `°`
   at the end. `+=10`, `-=10`, `*=2` and `/=2` change what the field holds
   (`+=10` on a fade of 5 sets 15). A leading sign is not that: `+10` is 10
   and `-10` is minus 10, since X, Y and Rotate take negative numbers. A
-  fade, and **New shot…**'s **Frames**, round to whole frames, a half
+  fade, and **New Shot…**'s **Frames**, round to whole frames, a half
   upwards (`7/2` is 4). A sum with no answer (`1/0`, `2+`) is refused like
   any text that is no number: the status line says why and the clip keeps
   its value. There are no names, exponents or decimal commas. TumblePipe's
@@ -1460,7 +1469,7 @@ cut the shots' frame ranges follow, and the one **Open Cinedex** in TumbleTrove
 Desktop opens. Publishing it lists the shot changes its
 cut makes, each with a tick box:
 
-- a planned shot (**New shot…** in the Shots bin puts one in the cut, with
+- a planned shot (**New Shot…** in the Shots bin puts one in the cut, with
   its sequence, name and length; the name offered is the sequence's next
   free one in its style, ten above the highest, so SH050 after SH040, or
   SH010 in a new sequence, and follows the sequence field until you type a
@@ -1501,8 +1510,8 @@ audio, so the animation is timed against the cut's dialogue. See
 [The edit's sound in a shot scene](index.md#the-edits-sound-in-a-shot-scene).
 
 **A new shot from the timeline.** Hold **Alt** and drag along an empty
-stretch of a video track: an amber outline shows the frames, with how many.
-Let go, and **New shot** opens over them: its **Frames** are the frames
+stretch of a video track: an outline in the accent green shows the frames, with how many.
+Let go, and **New Shot** opens over them: its **Frames** are the frames
 dragged, the name is the sequence's next free one, and **Create the shot
 now** is ticked. **Create Shot** makes the shot in the project at once (its
 frames from the project's start frame, 1001 unless the project sets
@@ -1547,7 +1556,7 @@ The editor ships inside the TumblePipe package, as
 cinedex [--project <root>] [--ocio <config>] [--edit entity:/edits/<name>[@vNNNN] [--view <shot uri> [--at <frame>]] | --shots <shot uri>...]
 cinedex [--project <root>] --mcp
 cinedex [--project <root>] --shot-audio entity:/edits/<name>[@vNNNN | @vNNNN_working] --shot <shot uri> --out <wav> [--tracks <A1 | name,...>] [--first <frame> --last <frame>]
-cinedex [--ocio <config>] --frames <batch folder | frames folder | frame | movie> [--fps <rate>] [--expect <frame list>]
+cinedex [--project <root>] [--ocio <config>] --frames <batch folder | frames folder | frame | movie> [--fps <rate>] [--expect <frame list>]
 ```
 
 `--edit` opens the edit's newest working version, or with `@vNNNN` that
@@ -1594,7 +1603,9 @@ recorded as ready, every preview of the batch in job order, back to back;
 given any other folder, the EXR and JPG frames in it, in frame order, with
 any frame missing between the first and the last shown as a gap; given a
 frame file, that frame; given a movie (a playblast's `.mp4`), its pictures.
-It needs only the OCIO config. `--fps` is the rate
+It needs only the OCIO config; with a project (`--project`, else
+`$TH_PROJECT_PATH`) the project's cut opens beside the frames, in the
+same window (TumblePipe passes the current project). `--fps` is the rate
 it plays at (1 to 240, default 24). `--expect` (with a folder) is the frame
 list the render writes, as Deadline spells one (`1001-1100`,
 `1001,1050,1100`, `1-99x2`): frames of it not in the folder yet are gaps,

@@ -3,7 +3,7 @@
 {
     name	th::export_texture::1.0
     script	th::export_texture::1.0
-    label	"th export texture"
+    label	"TH Export Texture"
 
     input	input1	basecolor
     input	input2	roughness

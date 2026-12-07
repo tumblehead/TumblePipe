@@ -3,7 +3,7 @@
 {
     name	th::cache::1.0
     script	th::cache::1.0
-    label	"th cache"
+    label	"TH Cache"
 
     help {
 	""
@@ -181,11 +181,11 @@
         }
         parm {
             name    "browse"
-            label   "Browse"
+            label   "Browse..."
             type    button
             nolabel
             default { "0" }
-            help    "Pick an existing cache of this entity, from any department or location"
+            help    "Pick an existing cache of this entity, from any department or location."
             parmtag { "button_icon" "hicon:/SVGIcons.index?BUTTONS_chooser_folder.svg" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.cache as th_cache; th_cache.browse(kwargs)" }
             parmtag { "script_callback_language" "python" }
@@ -209,7 +209,7 @@
         }
         parm {
             name    "latest"
-            label   "Latest"
+            label   "Update"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.cache as th_cache; th_cache.latest(kwargs)" }
@@ -293,7 +293,7 @@
         }
         parm {
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             default { "0" }
             help    "Show the folder of the picked Version in the file browser; with no Version picked, the folder of the cache (its versions)."

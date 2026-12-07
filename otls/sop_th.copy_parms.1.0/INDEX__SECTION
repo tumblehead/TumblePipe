@@ -1,5 +1,5 @@
 Operator:     th::copy_parms::1.0
-Label:        th copy parms
+Label:        TH Copy Parms
 Path:         oplib:/th::Sop/copy_parms::1.0?th::Sop/copy_parms::1.0
 Icon:         SOP_subnet
 Table:        Sop

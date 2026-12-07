@@ -3,7 +3,7 @@
 {
     name	th::geo_path_builder::1.0
     script	th::geo_path_builder::1.0
-    label	"th geo path builder"
+    label	"TH Geo Path Builder"
 
     help {
 	""

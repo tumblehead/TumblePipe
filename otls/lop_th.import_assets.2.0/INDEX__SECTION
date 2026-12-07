@@ -1,5 +1,5 @@
 Operator:     th::import_assets::2.0
-Label:        th import assets
+Label:        TH Import Assets
 Path:         oplib:/th::Lop/import_assets::2.0?th::Lop/import_assets::2.0
 Icon:         $TH_PIPELINE_PATH/resources/ImportAssets.png
 Table:        Lop

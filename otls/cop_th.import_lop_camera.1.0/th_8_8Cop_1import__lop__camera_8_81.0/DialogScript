@@ -3,7 +3,7 @@
 {
     name	th::import_lop_camera::1.0
     script	th::import_lop_camera::1.0
-    label	"th import lop camera"
+    label	"TH Import LOP Camera"
 
     input	input1	src
     output	output1	dst

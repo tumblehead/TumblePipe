@@ -1,5 +1,5 @@
 Operator:     th::export_rig::1.0
-Label:        th export rig
+Label:        TH Export Rig
 Path:         oplib:/th::Sop/export_rig::1.0?th::Sop/export_rig::1.0
 Icon:         SOP_subnet
 Table:        Sop

@@ -223,7 +223,7 @@ impl<Message> Overview<Message> {
                 p.rect(Point::new(gx, 4.0), Size::new(1.0, h - 8.0), look::quiet());
             }
         }
-        p.rect(Point::new(x(self.playhead as f64), 0.0), Size::new(1.0, h), look::now());
+        p.rect(Point::new(x(self.playhead as f64), 0.0), Size::new(1.0, h), look::playhead());
     }
 }
 

@@ -14,6 +14,7 @@ use th_edit::document::WorkingEdit;
 use th_pipe::movie::{self, Codec, Quality};
 
 use super::file_dialogs::Dialog;
+use super::footer::Footer;
 use super::{Editor, Message, waker};
 use crate::export::{self, Exported, Progress, Request, Shared};
 use crate::export_settings::{self, Form, Plan, Settings, SizeKind, SpanKind, Spans};
@@ -381,13 +382,21 @@ impl Editor {
 
 /// The dialog's page.
 pub(super) fn element(dialog: &ExportDialog) -> Element<Message> {
-    let heading = |w: &str| text(w.to_owned()).font_size(16.0).color(look::text());
-    let label = |w: &str| text(w.to_owned()).font_size(12.0).color(look::quiet());
+    let (page, buttons) = parts(dialog);
+    container(page.push(buttons.element())).surface().border_radius(6.0).into()
+}
+
+/// The dialog's page and its buttons.
+fn parts(dialog: &ExportDialog) -> (Column<Message>, Footer<Message>) {
+    let heading = |w: &str| text(w.to_owned()).font_size(look::TITLE).semibold().color(look::text());
+    let label = |w: &str| text(w.to_owned()).font_size(look::SMALL).color(look::quiet());
     let choice = |id: &'static str, w: &str, m: ExportMessage| {
-        look::button(Id::new(id), text(w.to_owned()).font_size(13.0)).padding(Padding::from([5.0, 14.0])).on_press(move || wrap(m.clone()))
+        look::button(Id::new(id), text(w.to_owned()).font_size(look::BODY))
+            .padding(Padding::from([5.0, 14.0]))
+            .on_press(move || wrap(m.clone()))
     };
     let mut page = column().spacing(8.0).padding(16.0).width(Length::fixed(560.0));
-    let mut buttons = row().spacing(8.0);
+    let mut buttons = Footer::new();
     match dialog {
         ExportDialog::Setup { path, form, spans, summary, hffmpeg, problem, choosing } => {
             page = page.push(heading("Export movie")).push(label("The edit as it plays here, saved or not."));
@@ -458,7 +467,7 @@ pub(super) fn element(dialog: &ExportDialog) -> Element<Message> {
                     .spacing(8.0)
                     .align_y(Vertical::Center)
                     .push(look::tick_box(Id::new(id), on, move |on| wrap(m(on))))
-                    .push(text(words.to_owned()).font_size(12.0).color(look::text()))
+                    .push(text(words.to_owned()).font_size(look::SMALL).color(look::text()))
             };
             page = page
                 .push(size)
@@ -472,24 +481,24 @@ pub(super) fn element(dialog: &ExportDialog) -> Element<Message> {
                     ExportMessage::Burnins,
                 )));
             page = match summary {
-                Ok(summary) => page.push(text(summary.clone()).font_size(12.0).color(look::text())),
-                Err(why) => page.push(text(why.clone()).font_size(12.0).color(look::error())),
+                Ok(summary) => page.push(text(summary.clone()).font_size(look::SMALL).color(look::text())),
+                Err(why) => page.push(text(why.clone()).font_size(look::SMALL).color(look::error())),
             };
             if movie::movie_path(path).is_ok_and(|p| p.is_file()) {
-                page = page.push(text("A file is there already: the export replaces it.").font_size(12.0).color(look::caution()));
+                page = page.push(text("A file is there already: the export replaces it.").font_size(look::SMALL).color(look::caution()));
             }
             if let Err(why) = hffmpeg {
-                page = page.push(text(why.clone()).font_size(12.0).color(look::error()));
+                page = page.push(text(why.clone()).font_size(look::SMALL).color(look::error()));
             }
             if let Some(problem) = problem {
-                page = page.push(text(problem.clone()).font_size(12.0).color(look::error()));
+                page = page.push(text(problem.clone()).font_size(look::SMALL).color(look::error()));
             }
             if *choosing {
                 page = page.push(label("Choose where in the Save dialog…"));
             } else {
-                buttons = buttons.push(choice("ok", "Export", ExportMessage::Start));
+                buttons = buttons.primary("ok", "Export", wrap(ExportMessage::Start));
             }
-            buttons = buttons.push(choice("cancel", "Cancel", ExportMessage::Close));
+            buttons = buttons.cancel("cancel", "Cancel", wrap(ExportMessage::Close));
         }
         ExportDialog::Running { path, progress } => {
             page = page
@@ -501,9 +510,9 @@ pub(super) fn element(dialog: &ExportDialog) -> Element<Message> {
                         .border(1.0, look::quiet())
                         .border_radius(4.0),
                 )
-                .push(text(export::progress_line(progress)).font_size(12.0).color(look::text()));
+                .push(text(export::progress_line(progress)).font_size(look::SMALL).color(look::text()));
             let words = if progress.cancelled() { "Cancelling…" } else { "Cancel" };
-            buttons = buttons.push(choice("cancel", words, ExportMessage::Cancel));
+            buttons = buttons.cancel("cancel", words, wrap(ExportMessage::Cancel));
         }
         ExportDialog::Done(e) => {
             let sound = if e.audio { ", with sound" } else { ", no sound" };
@@ -516,22 +525,33 @@ pub(super) fn element(dialog: &ExportDialog) -> Element<Message> {
                     e.frames,
                     export::duration(e.frames, e.fps)
                 ))
-                .font_size(12.0)
+                .font_size(look::SMALL)
                 .color(look::text()),
             );
             buttons = buttons
-                .push(choice("play", "Play", ExportMessage::Play))
-                .push(choice("reveal", "Show in Folder", ExportMessage::Reveal))
-                .push(choice("ok", "Close", ExportMessage::Close));
+                .extra("reveal", "Show in Folder", wrap(ExportMessage::Reveal))
+                .cancel("ok", "Close", wrap(ExportMessage::Close))
+                .primary("play", "Play", wrap(ExportMessage::Play));
         }
     }
-    container(page.push(buttons)).surface().border_radius(6.0).into()
+    (page, buttons)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// "Movie exported": Show in Folder far left, then Close, then Play.
+    #[test]
+    fn movie_exported_ends_with_play() {
+        let done = ExportDialog::Done(Exported { path: "cut.mp4".into(), frames: 24, width: 64, height: 36, fps: 24, audio: false });
+        let footer = parts(&done).1;
+        let order = footer.order();
+        assert!(super::super::footer::tests::follows_the_rule(&order).is_ok(), "{order:?}");
+        let words: Vec<&str> = order.iter().map(|(_, w)| *w).collect();
+        assert_eq!(words, ["Show in Folder", "Close", "Play"]);
+    }
 
     /// Export renders the edit document, the cut with its own takes, as
     /// Render Edit does: never what the window only shows (View > Show).

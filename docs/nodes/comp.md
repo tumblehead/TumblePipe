@@ -184,7 +184,7 @@ then show its first or last frame instead of black.
 | Outputs › AOV Outputs | off | Keeps a Cable Unpack beside the node for each cable that has fields (`<node>_lpe`, `<node>_aov`, `<node>_matte`, `<node>_cryptomaterials`, `<node>_cryptoprimitives`, `<node>_extra`), with one typed output per field, and keeps its fields in step when the version changes. Turning it off removes the unpacks unless something reads them |
 
 Buttons: **Update** re-resolves (opening the workfile does it too, for an
-import on `latest`) and imports the scene; **Open Location** opens the resolved version's folder;
+import on `latest`) and imports the scene; **Open Folder** opens the resolved version's folder;
 **Render** opens [Farm Submit](../asset-browser/submit-jobs.md) on the
 Shots tab with this shot's Render cell ticked and this import's Channel
 checked in the Render settings (every channel for **All channels**). A
@@ -349,7 +349,7 @@ Buttons:
   as one composite version, with every import frozen at what it resolved.
   Unread channels are listed and asked about first. In a Multi's workfile,
   one version per member.
-- **Open Location** — the folder the Layer writes into.
+- **Open Folder** — the folder the Layer writes into.
 
 Gotchas:
 

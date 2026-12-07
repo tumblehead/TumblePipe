@@ -3,7 +3,7 @@
 {
     name	th::asset_payload::1.0
     script	th::asset_payload::1.0
-    label	"th asset payload"
+    label	"TH Asset Payload"
 
     help {
 	""

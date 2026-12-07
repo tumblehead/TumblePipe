@@ -1,5 +1,5 @@
 Operator:     th::mattes::1.0
-Label:        th mattes
+Label:        TH Mattes
 Path:         oplib:/th::Lop/mattes::1.0?th::Lop/mattes::1.0
 Icon:         $TH_PIPELINE_PATH/resources/PuzzleMattes.png
 Table:        Lop

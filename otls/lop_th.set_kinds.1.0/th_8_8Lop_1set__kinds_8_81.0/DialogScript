@@ -3,7 +3,7 @@
 {
     name	th::set_kinds::1.0
     script	th::set_kinds::1.0
-    label	"th set kinds"
+    label	"TH Set Kinds"
 
     help {
 	""

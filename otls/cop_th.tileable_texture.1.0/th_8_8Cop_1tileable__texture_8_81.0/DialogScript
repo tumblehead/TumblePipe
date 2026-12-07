@@ -3,7 +3,7 @@
 {
     name	th::tileable_texture::1.0
     script	th::tileable_texture::1.0
-    label	"th tileable texture"
+    label	"TH Tileable Texture"
 
     input	source	source
     output	source	source

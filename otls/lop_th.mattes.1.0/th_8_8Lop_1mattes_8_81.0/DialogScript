@@ -3,7 +3,7 @@
 {
     name	th::mattes::1.0
     script	th::mattes::1.0
-    label	"th mattes"
+    label	"TH Mattes"
 
     help {
     }

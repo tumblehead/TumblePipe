@@ -3,7 +3,7 @@
 {
     name	th::asset_thumbnail::1.0
     script	th::asset_thumbnail::1.0
-    label	"th asset thumbnail"
+    label	"TH Asset Thumbnail"
 
     help {
 	""
@@ -50,7 +50,7 @@
     }
     parm {
         name    "Type"
-        label   "type"
+        label   "Type"
         type    ordinal
         default { "0" }
         menu usetokenvalue {

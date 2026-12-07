@@ -3,7 +3,7 @@
 {
     name	th::import_render::1.0
     script	th::import_render::1.0
-    label	"th import render"
+    label	"TH Import Render"
 
     output	rgba	"rgba"
     output	rgba2	"rgba 2"
@@ -397,7 +397,7 @@
         }
         parm {
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             joinnext
             default { "0" }

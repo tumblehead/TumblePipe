@@ -3,7 +3,7 @@
 {
     name	th::lop_import::1.0
     script	th::lop_import::1.0
-    label	"th lop import"
+    label	"TH LOP Import"
 
     output	geometry	geometry
     signature	default	Default	{ }	{ Geometry }

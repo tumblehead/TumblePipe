@@ -1,0 +1,16 @@
+[package]
+name = "th_wizard_look"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "The Tumblehead UI Convention's dark look for the egui hook apps, until they move to primer (#160, D11)"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "th_wizard_look"
+path = "src/lib.rs"
+
+# egui only: the hook apps already link it, and the core stays GUI-free.
+[dependencies]
+egui = "0.37"

@@ -56,10 +56,10 @@ use th_project_core::{
 /// How many projects found inside a picked folder are offered as fixes.
 const MAX_SUGGESTED_PROJECTS: usize = 5;
 
-/// Status colors chosen to contrast on both light and dark themes (egui
-/// follows the host theme). Mirror the old wizard's STATUS_ERROR/STATUS_OK.
-const STATUS_ERROR: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x6c, 0x75);
-const STATUS_OK: egui::Color32 = egui::Color32::from_rgb(0x98, 0xc3, 0x79);
+/// Status colours: the convention's `danger-text` and `success`
+/// (`th_wizard_look`).
+const STATUS_ERROR: egui::Color32 = th_wizard_look::DANGER_TEXT;
+const STATUS_OK: egui::Color32 = th_wizard_look::SUCCESS;
 
 /// What the wizard produces. `Cancelled` is the default so closing the window
 /// via the [x] (or Cancel) is treated as a cancel.
@@ -78,16 +78,18 @@ fn main() -> ExitCode {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([680.0, 420.0]).with_min_inner_size([560.0, 360.0]),
-        // Leave follow_system_theme at its default (true) so the wizard adopts
-        // the host light/dark theme — the reason the Qt version had to fight
-        // the white banner panel.
+        // The look is the convention's dark one whatever the host's theme
+        // (`th_wizard_look::apply`, #160 D11).
         ..Default::default()
     };
 
     let run = eframe::run_native(
         "TumblePipe — Project Setup",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(WizardApp::new(template_dir, app_outcome)))),
+        Box::new(move |cc| {
+            th_wizard_look::apply(&cc.egui_ctx);
+            Ok(Box::new(WizardApp::new(template_dir, app_outcome)))
+        }),
     );
 
     if let Err(err) = run {

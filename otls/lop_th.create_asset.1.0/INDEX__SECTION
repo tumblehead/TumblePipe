@@ -1,5 +1,5 @@
 Operator:     th::create_asset::1.0
-Label:        th create asset
+Label:        TH Create Asset
 Path:         oplib:/th::Lop/create_asset::1.0?th::Lop/create_asset::1.0
 Icon:         COMMON_component
 Table:        Lop

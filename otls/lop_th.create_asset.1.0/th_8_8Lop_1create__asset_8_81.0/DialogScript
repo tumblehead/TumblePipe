@@ -3,7 +3,7 @@
 {
     name	th::create_asset::1.0
     script	th::create_asset::1.0
-    label	"th create asset"
+    label	"TH Create Asset"
 
     help {
 	""

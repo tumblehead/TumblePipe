@@ -3,7 +3,7 @@
 {
     name	th::export_comp::1.0
     script	th::export_comp::1.0
-    label	"th export comp"
+    label	"TH Export Comp"
 
     input	comp	comp
     output	comp	comp
@@ -223,7 +223,7 @@
         }
         parm {
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.cops.export_comp as th_node; th_node.open_location(kwargs)" }

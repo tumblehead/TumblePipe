@@ -63,7 +63,7 @@ never both ``render`` and ``turntable``.
 A ``turntable`` is an asset's render (#53): the worker snapshots the asset
 and builds a ``th::lookdev_studio`` workfile per channel, exports it as the
 export job exports a studio's (``export_houdini``), then submits the render
-a studio's Submit Render To Farm does, on its ``step_size``. Its preview
+a studio's Submit does, on its ``step_size``. Its preview
 frames sit on that step, and it carries no composite.
 """
 

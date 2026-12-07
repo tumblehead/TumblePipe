@@ -2308,7 +2308,7 @@ def unpack_changed(kwargs):
         node.sync_unpacks(None)
 
 
-@button('Open Location')
+@button('Open Folder')
 def open_location(kwargs):
     node = ImportRender(kwargs['node'])
     node.open_location()

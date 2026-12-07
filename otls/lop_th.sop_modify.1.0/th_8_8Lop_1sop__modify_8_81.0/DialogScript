@@ -3,7 +3,7 @@
 {
     name	th::sop_modify::1.0
     script	th::sop_modify::1.0
-    label	"th sop modify"
+    label	"TH SOP Modify"
 
     help {
 	""
@@ -23,7 +23,6 @@
             label   "Import Prim Paths"
             type    string
             default { "" }
-            help    "None"
             hidewhen "{ createprims == on }"
             menutoggle {
                 [ "import loputils" ]
@@ -91,7 +90,7 @@
         }
         parm {
             name    "latest"
-            label   "Latest"
+            label   "Update"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.sop_modify as th_node; th_node.latest(kwargs)" }
@@ -152,7 +151,6 @@
                     label   "Prim Path"
                     type    string
                     default { "" }
-                    help    "None"
                     hidewhen "{ createprims == on }"
                     menureplace {
                         [ "import loputils" ]

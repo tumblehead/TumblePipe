@@ -3,7 +3,7 @@
 {
     name	th::lpe_tags::1.0
     script	th::lpe_tags::1.0
-    label	"th lpe tags"
+    label	"TH LPE Tags"
 
     help {
 	""
@@ -32,7 +32,7 @@
     }
     parm {
         name    "generate_lpes"
-        label   "Generate LPEs from scene"
+        label   "Generate LPEs from Scene"
         type    button
         default { "0" }
         parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.lpe_tags as th_node; th_node.generate(kwargs)" }

@@ -1,5 +1,5 @@
 Operator:     th::import_scene::1.0
-Label:        th import scene
+Label:        TH Import Scene
 Path:         oplib:/th::Cop/import_scene::1.0?th::Cop/import_scene::1.0
 Icon:         $TH_PIPELINE_PATH/resources/ImportAssetLayer.png
 Table:        Cop

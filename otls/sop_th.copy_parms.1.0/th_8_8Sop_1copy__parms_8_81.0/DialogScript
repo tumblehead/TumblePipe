@@ -3,7 +3,7 @@
 {
     name	th::copy_parms::1.0
     script	th::copy_parms::1.0
-    label	"th copy parms"
+    label	"TH Copy Parms"
 
     help {
 	""

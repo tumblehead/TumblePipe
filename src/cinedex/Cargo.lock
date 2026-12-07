@@ -3445,8 +3445,8 @@ dependencies = [
 
 [[package]]
 name = "primer"
-version = "0.21.0"
-source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=10fdf59fa95ff5a291798270383ce231a6253b1b#10fdf59fa95ff5a291798270383ce231a6253b1b"
+version = "0.24.0"
+source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=146ff259c8090cc7a4134e92289468bc7611992c#146ff259c8090cc7a4134e92289468bc7611992c"
 dependencies = [
  "primer-core",
  "primer-renderer",
@@ -3456,8 +3456,8 @@ dependencies = [
 
 [[package]]
 name = "primer-core"
-version = "0.21.0"
-source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=10fdf59fa95ff5a291798270383ce231a6253b1b#10fdf59fa95ff5a291798270383ce231a6253b1b"
+version = "0.24.0"
+source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=146ff259c8090cc7a4134e92289468bc7611992c#146ff259c8090cc7a4134e92289468bc7611992c"
 dependencies = [
  "bytemuck",
  "profiling",
@@ -3465,8 +3465,8 @@ dependencies = [
 
 [[package]]
 name = "primer-renderer"
-version = "0.21.0"
-source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=10fdf59fa95ff5a291798270383ce231a6253b1b#10fdf59fa95ff5a291798270383ce231a6253b1b"
+version = "0.24.0"
+source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=146ff259c8090cc7a4134e92289468bc7611992c#146ff259c8090cc7a4134e92289468bc7611992c"
 dependencies = [
  "bytemuck",
  "foldhash",
@@ -3482,8 +3482,8 @@ dependencies = [
 
 [[package]]
 name = "primer-runtime"
-version = "0.21.0"
-source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=10fdf59fa95ff5a291798270383ce231a6253b1b#10fdf59fa95ff5a291798270383ce231a6253b1b"
+version = "0.24.0"
+source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=146ff259c8090cc7a4134e92289468bc7611992c#146ff259c8090cc7a4134e92289468bc7611992c"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3508,8 +3508,8 @@ dependencies = [
 
 [[package]]
 name = "primer-widgets"
-version = "0.21.0"
-source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=10fdf59fa95ff5a291798270383ce231a6253b1b#10fdf59fa95ff5a291798270383ce231a6253b1b"
+version = "0.24.0"
+source = "git+http://10.100.36.15:3000/soren-n/primer.git?rev=146ff259c8090cc7a4134e92289468bc7611992c#146ff259c8090cc7a4134e92289468bc7611992c"
 dependencies = [
  "foldhash",
  "primer-core",

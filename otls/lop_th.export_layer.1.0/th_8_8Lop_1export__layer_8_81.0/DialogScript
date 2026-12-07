@@ -3,7 +3,7 @@
 {
     name	th::export_layer::1.0
     script	Tumblehead::th_export_layer::1.0
-    label	"th export layer"
+    label	"TH Export Layer"
 
     help {
 	""
@@ -25,7 +25,7 @@
 
             parm {
                 name    "set_metadata_fps"
-                label   "fps"
+                label   "FPS"
                 type    color
                 size    1
                 default { "24" }
@@ -357,7 +357,7 @@
         }
         parm {
             name    "export"
-            label   "Export"
+            label   "Publish"
             type    button
             joinnext
             default { "0" }
@@ -366,7 +366,7 @@
         }
         parm {
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.lops.export_layer as th_node; th_node.open_location(kwargs)" }

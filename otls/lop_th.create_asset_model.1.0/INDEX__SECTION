@@ -1,5 +1,5 @@
 Operator:     th::create_asset_model::1.0
-Label:        th create asset model
+Label:        TH Create Asset Model
 Path:         oplib:/th::Lop/create_asset_model::1.0?th::Lop/create_asset_model::1.0
 Icon:         LOP_componentgeometry
 Table:        Lop

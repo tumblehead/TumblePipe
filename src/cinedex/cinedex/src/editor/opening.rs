@@ -31,6 +31,10 @@ pub(super) enum Opening {
     Reading(String),
     /// It did not open, and why. Nothing to edit: the window says so.
     Failed(String),
+    /// No project or OCIO config to open anything in, and why
+    /// ([`Editor::nothing_to_open`]): the window says so and waits to be
+    /// closed, reading nothing of a project, since there is none.
+    NoProject(String),
 }
 
 impl Opening {
@@ -38,7 +42,7 @@ impl Opening {
     pub(super) fn title(&self) -> String {
         match self {
             Opening::Reading(what) => format!("Opening {what}\u{2026}"),
-            Opening::Failed(_) => "Nothing to open".into(),
+            Opening::Failed(_) | Opening::NoProject(_) => "Nothing to open".into(),
         }
     }
 }
@@ -141,6 +145,24 @@ pub fn read(paths: &ProjectPaths, ocio: &str, request: &Request, recent: Option<
     Ok(Loaded { doc, recovered, config })
 }
 
+/// Whether `message` still does something in a window with no project
+/// ([`Opening::NoProject`]): starting, drawing, closing and its dialogs.
+/// Everything else has no project to act on, the polls and reads included.
+pub(super) fn runs_without_project(message: &Message) -> bool {
+    // The modes switch too, but not to the board: it is the project's.
+    matches!(message, Message::Mode(mode) if *mode != 1)
+        || matches!(
+            message,
+            Message::Start
+                | Message::Wake
+                | Message::Tick
+                | Message::CloseRequested
+                | Message::Dismiss
+                | Message::Answer(..)
+                | Message::TimelinePanel(_)
+        )
+}
+
 /// Whether `message` waits for the edit while it opens: every edit, key,
 /// button and dialog does. What goes on meanwhile is reading the project
 /// (the bins, the board, the journals, the farm), the panels' sizes, and
@@ -215,6 +237,13 @@ pub(super) fn placeholder() -> Document {
 }
 
 impl Editor {
+    /// This editor (on [`placeholder`]) has no project to open anything
+    /// in, `why` saying which ([`Opening::NoProject`]).
+    pub(super) fn without_project(mut self, why: String) -> Self {
+        self.opening = Some(Opening::NoProject(why));
+        self
+    }
+
     /// This editor (on [`placeholder`]) waits for what `request` asks
     /// for: its first `Start` reads it.
     pub(super) fn waiting_for(mut self, request: Request) -> Self {
@@ -266,7 +295,7 @@ impl Editor {
     pub(super) fn wait_for_opening(&mut self) {
         match &self.opening {
             Some(Opening::Reading(what)) => self.status = Some((format!("{WAIT}still opening {what}\u{2026}"), false)),
-            Some(Opening::Failed(why)) => self.status = Some((format!("Nothing to open: {why}"), true)),
+            Some(Opening::Failed(why) | Opening::NoProject(why)) => self.status = Some((format!("Nothing to open: {why}"), true)),
             None => {}
         }
     }
@@ -285,7 +314,10 @@ impl Editor {
     /// are read, what is opening in the viewer and the timeline, the reads
     /// under way in the status line.
     pub(super) fn view_while_opening(&self, opening: &Opening) -> Element<Message> {
-        let middle = if self.mode == 1 {
+        let middle = if matches!(opening, Opening::NoProject(_)) {
+            // No project: no bins to list beside it, nor a board.
+            self.opening_view(opening, false)
+        } else if self.mode == 1 {
             self.board_view()
         } else {
             panels::bins_split(self.bins_view(), self.opening_view(opening, false), &self.layout, Message::BinsPanel).into()
@@ -303,12 +335,20 @@ impl Editor {
             Opening::Reading(what) => {
                 words = words.push(spinner().diameter(if timeline { 16.0 } else { 24.0 }).color(look::quiet()));
                 let line = if timeline { "Reading the tracks\u{2026}".to_owned() } else { format!("Opening {what}\u{2026}") };
-                words = words.push(text(line).font_size(14.0).color(look::quiet()));
+                words = words.push(text(line).font_size(look::BODY).color(look::quiet()));
             }
             Opening::Failed(why) => {
-                words = words.push(text(format!("Nothing to open: {why}")).font_size(14.0).color(look::error()));
+                words = words.push(text(format!("Nothing to open: {why}")).font_size(look::BODY).color(look::error()));
                 if !timeline {
-                    words = words.push(text("Close this window, or start Cinedex on another edit").font_size(13.0).color(look::quiet()));
+                    words =
+                        words.push(text("Close this window, or start Cinedex on another edit").font_size(look::BODY).color(look::quiet()));
+                }
+            }
+            Opening::NoProject(why) => {
+                words = words.push(text(format!("Nothing to open: {why}")).font_size(look::BODY).color(look::error()));
+                if !timeline {
+                    let how = "Start Cinedex with --project and --ocio, or set TH_PROJECT_PATH and OCIO";
+                    words = words.push(text(how).font_size(look::BODY).color(look::quiet()));
                 }
             }
         }

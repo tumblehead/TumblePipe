@@ -3,7 +3,7 @@
 {
     name	th::light_blocker::1.0
     script	prism::Lightblocker::1
-    label	"th light blocker"
+    label	"TH Light Blocker"
 
     help {
 	""

@@ -1,5 +1,5 @@
 Operator:     th::import_render::1.0
-Label:        th import render
+Label:        TH Import Render
 Path:         oplib:/th::Cop/import_render::1.0?th::Cop/import_render::1.0
 Icon:         $TH_PIPELINE_PATH/resources/ImportAssetLayer.png
 Table:        Cop

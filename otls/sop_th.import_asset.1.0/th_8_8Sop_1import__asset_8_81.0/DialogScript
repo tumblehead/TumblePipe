@@ -3,7 +3,7 @@
 {
     name	th::import_asset::1.0
     script	th::import_asset::1.0
-    label	"th import asset"
+    label	"TH Import Asset"
 
     help {
 	""
@@ -102,7 +102,7 @@
 
         parm {
             name    "departments"
-            label   "Exclude departments"
+            label   "Exclude Departments"
             type    string
             default { "" }
             menutoggle {
@@ -136,7 +136,7 @@
         }
         parm {
             name    "unpack"
-            label   "Unpack To Polygons"
+            label   "Unpack to Polygons"
             type    toggle
             default { "1" }
             parmtag { "script_callback_language" "python" }

@@ -39,6 +39,12 @@ Editing rules learned the hard way:
   moving `import_assets`' `layout_assets` Edit out of `dive/` silently
   turned its `xformcommon` channel reference into `constant()`. Diff
   `p.expression()` over every parm of the moved node, old build vs new.
+- **Labels are Title Case** (UI convention D13, #151): `TH Import Shot`,
+  acronyms in capitals (`COP`, `LOP`, `SOP`, `LPE`, `A/B`). Set it in
+  both `INDEX__SECTION` and the `DialogScript`, then regenerate hpm.toml's
+  `[[operators]]` with `.ci/gen_operators.py`; `tests/test_hda_labels.py`
+  and `test_operator_index` check all three. Only the label: never the
+  type name, which saved scenes hold.
 - **Never delete `*.orig` files** (e.g. `ViewerStateName.orig`) — they
   are load-bearing for compile-hdas.
 - **Callbacks call `tumblepipe` directly.** A pipeline HDA's button

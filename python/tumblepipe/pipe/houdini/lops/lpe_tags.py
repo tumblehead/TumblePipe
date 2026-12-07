@@ -97,7 +97,7 @@ def generate_report(proposals, source_path: str) -> str:
     return f"Last Generate made {tag_count} {tags} from {light_count} {lights}."
 
 
-@button('Lpe Tags')
+@button('LPE Tags')
 def generate(kwargs):
     """Fill the tag rows from how the lights in the stage are named.
 

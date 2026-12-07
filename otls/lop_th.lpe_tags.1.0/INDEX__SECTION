@@ -1,5 +1,5 @@
 Operator:     th::lpe_tags::1.0
-Label:        th lpe tags
+Label:        TH LPE Tags
 Path:         oplib:/th::Lop/lpe_tags::1.0?th::Lop/lpe_tags::1.0
 Icon:         $TH_PIPELINE_PATH/resources/lpeTags.png
 Table:        Lop

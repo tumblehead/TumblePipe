@@ -363,3 +363,70 @@ proptest! {
         prop_assert_eq!(behind.recovered.is_some(), before.recovered.is_some());
     }
 }
+
+/// The editor with no project or OCIO config (`why`), as
+/// [`Editor::nothing_to_open`] makes it, its prefs in `prefs` (no speaker).
+fn no_project_editor(prefs: &Path, why: &str) -> Editor {
+    Editor::with_no_project(why.into(), Colour::raw().expect("OCIO's raw config"), Some(prefs.join("layout.json")))
+}
+
+/// A read's answer or an ask that would open something, were the window
+/// to act on it: an edit opened, the bins filled, the farm and previews
+/// polled.
+fn opening_something() -> impl Strategy<Value = Message> {
+    let shot = || BinShot { uri: "entity:/shots/010/sh010".into(), sequence: "010".into(), name: "sh010".into(), first: 1001, last: 1010 };
+    prop_oneof![
+        Just(Message::OpenEdit("entity:/edits/cut".into())),
+        Just(()).prop_map(move |()| {
+            let mut bins = BinData::default();
+            bins.shots.push(shot());
+            Message::Bins(Ok(bins))
+        }),
+        Just(Message::PollFarm),
+        Just(Message::PollPreviews),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// With no project, "Nothing to open" is the editor's own state
+    /// (#160): whatever is pressed, polled or handed over, it reads
+    /// nothing (no bins, no edit), edits nothing, opens no dialog and never
+    /// plays; it says why, draws, and closes when asked.
+    #[test]
+    fn with_no_project_the_window_says_why_and_does_nothing_else(
+        messages in prop::collection::vec(prop_oneof![
+            3 => background(),
+            2 => pressed(),
+            2 => opening_something(),
+            1 => Just(Message::Start),
+            1 => Just(()).prop_map(|()| Message::Loaded(loaded(Document::new(slugs(&[10]), Origin::Untitled), None))),
+        ], 1..30),
+    ) {
+        let prefs = tempfile::tempdir().unwrap();
+        let why = "no --project and $TH_PROJECT_PATH is not set";
+        let mut editor = no_project_editor(prefs.path(), why);
+        prop_assert!(!editor.polls_the_project());
+        let before = editor.doc.edit.clone();
+        let expected = format!("Nothing to open: {why}");
+        for message in messages {
+            let pressed_start = matches!(message, Message::Start);
+            let done = editor.update(message);
+            prop_assert!(!pressed_start || done.is_empty(), "Start read something");
+            prop_assert_eq!(&editor.doc.edit, &before);
+            prop_assert_eq!(editor.bins_reading, 0);
+            prop_assert!(editor.entries.is_empty() && editor.bins.shots.is_empty());
+            prop_assert!(editor.dialog.is_none(), "{:?}", editor.dialog);
+            prop_assert!(!editor.playing && !editor.quit);
+            prop_assert_eq!(editor.opening.clone(), Some(Opening::NoProject(why.into())));
+            let said_why = editor.status.as_ref().is_none_or(|(s, error)| *error && *s == expected);
+            prop_assert!(said_why, "{:?}", editor.status);
+            drop(editor.view(window::Id::MAIN));
+        }
+        let title = editor.windows()[0].title.clone();
+        prop_assert_eq!(title.as_str(), "Nothing to open - Cinedex");
+        drop(editor.update(Message::CloseRequested));
+        prop_assert!(editor.quit, "a window with no project closes when asked");
+    }
+}

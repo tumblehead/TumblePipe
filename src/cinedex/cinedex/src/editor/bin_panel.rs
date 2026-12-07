@@ -51,8 +51,8 @@ use crate::look;
 use crate::modified::modified;
 use crate::sense::{Float, Mark, sense};
 
-const INSERT_TIP: &str = "Put the pick at the playhead; what follows moves on. Double-click a shot or media item does the same, and double-click a sequence's name inserts all its shots in order. Ctrl-click picks several";
-const OVERLAY_TIP: &str = "Lay the pick over what is at the playhead, on a track with room. Shift+double-click a shot or media item does the same, and Shift+double-click a sequence's name overlays all its shots";
+const INSERT_TIP: &str = "Insert at Playhead: put the pick at the playhead; what follows moves on. Double-click a shot or media item does the same, and double-click a sequence's name inserts all its shots in order. Ctrl-click picks several";
+const OVERLAY_TIP: &str = "Overlay at Playhead: lay the pick over what is at the playhead, on a track with room. Shift+double-click a shot or media item does the same, and Shift+double-click a sequence's name overlays all its shots";
 
 /// A bin's messages with the keys held at them: Shift lays what a
 /// double-click (or Enter) names over the cut, where a plain one inserts
@@ -154,7 +154,7 @@ impl Picture {
 fn thumb_box(picture: &Picture, width: Length, height: f32, says: bool) -> Element<Message> {
     let inside: Element<Message> = match picture {
         Picture::Image(handle) => image(handle.clone()).width(Length::Fill).height(Length::Fill).content_fit(ContentFit::Contain).into(),
-        Picture::Nothing(why) if says && !why.is_empty() => container(text(why.clone()).font_size(10.0).color(look::caution()))
+        Picture::Nothing(why) if says && !why.is_empty() => container(text(why.clone()).font_size(look::TINY).color(look::quiet()))
             .padding(4.0)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -169,12 +169,15 @@ fn thumb_box(picture: &Picture, width: Length, height: f32, says: bool) -> Eleme
 /// away, or brings them back.
 fn chevron(tab: usize, at: usize, name: &str, folded: bool) -> Element<Message> {
     let name = name.to_owned();
-    button(Id::new(format!("bin fold {tab} {at}")), text(if folded { "\u{25b8}" } else { "\u{25be}" }).font_size(12.0).color(look::quiet()))
-        .background(Color::TRANSPARENT)
-        .padding(Padding::from([0.0, 4.0]))
-        .focusable(false)
-        .on_press(move || Message::Bin(BinMessage::Fold(name.clone())))
-        .into()
+    button(
+        Id::new(format!("bin fold {tab} {at}")),
+        text(if folded { "\u{25b8}" } else { "\u{25be}" }).font_size(look::SMALL).color(look::quiet()),
+    )
+    .background(Color::TRANSPARENT)
+    .padding(Padding::from([0.0, 4.0]))
+    .focusable(false)
+    .on_press(move || Message::Bin(BinMessage::Fold(name.clone())))
+    .into()
 }
 
 /// What a row's watcher sends as the pointer moves: onto an item's row
@@ -703,7 +706,7 @@ impl Editor {
             .spacing(6.0)
             .align_y(Vertical::Center)
             .push(look::tick_box(Id::new("bin grid"), grid, |on| Message::Bin(BinMessage::Grid(on))).focusable(false))
-            .push(text("Grid").font_size(13.0).color(look::quiet()));
+            .push(text("Grid").font_size(look::BODY).color(look::quiet()));
         let top = row().align_y(Vertical::Center).push(tabs).push(space(Length::Fill, Length::Shrink)).push(tooltip(
             Id::new("bin grid tip"),
             grid_box,
@@ -712,7 +715,9 @@ impl Editor {
         // Nothing goes into a cut that is still opening.
         let writable = !self.doc.read_only() && self.opening.is_none();
         let put = |id: &'static str, label: &str, overlay: bool| {
-            let b = look::button(Id::new(id), text(label.to_owned()).font_size(12.0)).padding(Padding::from([3.0, 8.0])).focusable(false);
+            let b = look::button(Id::new(id), text(label.to_owned()).font_size(look::SMALL))
+                .padding(Padding::from([3.0, 8.0]))
+                .focusable(false);
             // The editor's own handler puts every picked item.
             if writable { b.on_press(move || Message::BinPut(overlay)) } else { b }
         };
@@ -722,7 +727,7 @@ impl Editor {
             .push(tooltip(Id::new("overlay tip"), put("overlay", "Overlay", true), OVERLAY_TIP));
         if self.bin_tab == 0 && writable {
             actions = actions.push(
-                look::button(Id::new("new shot"), text("New shot…").font_size(12.0))
+                look::button(Id::new("new shot"), text("New Shot…").font_size(look::SMALL))
                     .padding(Padding::from([3.0, 8.0]))
                     .on_press(|| Message::Open(OpenDialog::NewShot))
                     .focusable(false),
@@ -730,7 +735,7 @@ impl Editor {
         }
         if self.bin_tab == 1 {
             actions = actions.push(
-                look::button(Id::new("import"), text("Import…").font_size(12.0))
+                look::button(Id::new("import"), text("Import…").font_size(look::SMALL))
                     .padding(Padding::from([3.0, 8.0]))
                     .on_press(|| Message::Open(OpenDialog::Import))
                     .focusable(false),
@@ -745,15 +750,15 @@ impl Editor {
                     .spacing(8.0)
                     .align_y(Vertical::Center)
                     .push(spinner().diameter(12.0).color(look::quiet()))
-                    .push(text(what).font_size(12.0).color(look::quiet())),
+                    .push(text(what).font_size(look::SMALL).color(look::quiet())),
             );
         } else if count == 0 {
             let empty = if self.bin_tab == 0 {
-                "The project has no shots yet: New shot… plans one in the cut"
+                "The project has no shots yet: New Shot… plans one in the cut"
             } else {
                 "No media yet: Import… copies a file in"
             };
-            page = page.push(text(empty).font_size(12.0).color(look::quiet()));
+            page = page.push(text(empty).font_size(look::SMALL).color(look::quiet()));
         }
         let panel = container(page.push(list).push(actions).height(Length::Fill))
             .background(look::panel())
@@ -820,7 +825,7 @@ impl Editor {
                     let words = row()
                         .align_y(Vertical::Center)
                         .push(chevron(tab, i, name, folded.contains(name)))
-                        .push(text(name.clone()).font_size(12.0).color(look::quiet()));
+                        .push(text(name.clone()).font_size(look::SMALL).color(look::quiet()));
                     container(words).padding(Padding { top: 6.0, right: 8.0, bottom: 0.0, left: 2.0 }).width(Length::Fill).into()
                 }
                 BinRow::Item { index, name, .. } => {
@@ -832,10 +837,10 @@ impl Editor {
                         .width(Length::Fill)
                         .padding(Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 10.0 })
                         .push(thumb_box(picture, Length::fixed(LIST_THUMB.0), LIST_THUMB.1, false))
-                        .push(text(name.clone()).font_size(13.0).color(look::text()));
+                        .push(text(name.clone()).font_size(look::BODY).color(look::text()));
                     // Why there is no picture stays on the row.
                     if let Some(why) = picture.note() {
-                        line = line.push(text(why.to_owned()).font_size(11.0).color(look::caution()));
+                        line = line.push(text(why.to_owned()).font_size(look::TINY).color(look::quiet()));
                     }
                     let line: Element<Message> = if marked.contains(&i) && Some(*index) != shown_item(&rows, shown) {
                         container(line).background(look::rule()).into()
@@ -887,7 +892,7 @@ impl Editor {
             indexed_list(Id::new(if tab == 0 { "shot grid" } else { "media grid" }), lines.len(), line_tall, move |i| match &lines[i] {
                 GridRow::Sequence(at) => {
                     let BinRow::Sequence(name) = &rows[*at] else { return space(Length::Fill, Length::Fill).into() };
-                    let words = container(text(name.clone()).font_size(12.0).color(look::quiet())).width(Length::Fill);
+                    let words = container(text(name.clone()).font_size(look::SMALL).color(look::quiet())).width(Length::Fill);
                     let heading = button(Id::new(format!("bin heading {tab} {at}")), words)
                         .background(Color::TRANSPARENT)
                         .padding(Padding { top: 10.0, right: 4.0, bottom: 2.0, left: 0.0 })
@@ -913,7 +918,7 @@ impl Editor {
                             .spacing(2.0)
                             .width(Length::Fill)
                             .push(thumb_box(&pictures[*index], Length::Fill, picture_tall, true))
-                            .push(text(name.clone()).font_size(12.0).color(look::text()));
+                            .push(text(name.clone()).font_size(look::SMALL).color(look::text()));
                         let tile = button(Id::new(format!("bin tile {tab} {index}")), tile)
                             .background(if picked.contains(index) { look::rule() } else { Color::TRANSPARENT })
                             .padding(bins::TILE_PADDING)

@@ -313,7 +313,7 @@ file then stayed a file layer, the export wrote an absolute arc to
 [escaping-arc guard](../composition.md#layer-save-paths-and-export-portability)
 aborted the export.
 
-### Exclude departments
+### Exclude Departments
 
 A checkable list of the entity's departments. Ticked departments are dropped
 from the layer stack while you work — a working view that is never published;

@@ -812,7 +812,7 @@ builds a studio around it:
    batch render swaps the rig once per loop, so five loops are five
    lightings), podium, backdrop, mattes and AOVs. One studio, one look: the
    farm cooks the HDA itself.
-3. It exports the studio as a studio's own **Submit Render To Farm** export
+3. It exports the studio as a studio's own **Submit** (th::lookdev_studio) export
    job does (the overrides on its render settings, the AOVs pruned to the
    studio's, the HDRI and backdrop copied into `embedded/`), and submits the
    render chain over it.

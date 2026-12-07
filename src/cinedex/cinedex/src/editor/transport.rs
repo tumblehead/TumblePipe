@@ -135,8 +135,8 @@ impl Editor {
         .height(16.0)
         .focusable(false);
         let scrub = tooltip(Id::new("transport scrub tip"), scrub, "Drag to move the playhead through the cut");
-        let timecode = text(editing::timecode(self.position as EditFrame, &self.doc.edit)).font_size(13.0).color(look::text());
-        let frame = text(frame_text(self.position, end)).font_size(13.0).color(look::quiet());
+        let timecode = text(editing::timecode(self.position as EditFrame, &self.doc.edit)).font_size(look::BODY).color(look::text());
+        let frame = text(frame_text(self.position, end)).font_size(look::BODY).color(look::quiet());
         let readout = tooltip(
             Id::new("transport readout tip"),
             row().spacing(10.0).align_y(Vertical::Center).push(timecode).push(frame),

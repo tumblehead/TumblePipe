@@ -3,7 +3,7 @@
 {
     name	th::import_rig::1.0
     script	th::import_rig::1.0
-    label	"th import rig"
+    label	"TH Import Rig"
 
     help {
 	""

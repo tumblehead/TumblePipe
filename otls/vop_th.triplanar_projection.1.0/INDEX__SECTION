@@ -1,5 +1,5 @@
 Operator:     th::triplanar_projection::1.0
-Label:        th triplanar projection
+Label:        TH Triplanar Projection
 Path:         oplib:/th::Vop/triplanar_projection::1.0?th::Vop/triplanar_projection::1.0
 Icon:         VOP_th-triplanar_projection-1.0
 Table:        Vop

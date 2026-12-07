@@ -40,7 +40,7 @@ ASSET_TURN_RANGE = (1001, 1101)
 #: Farm > Start/End: the farm renders five loop lengths from the loop start.
 LOOP_COUNT = 5
 
-#: Farm > Step size: every 10th frame of those.
+#: Farm > Step Size: every 10th frame of those.
 FARM_STEP = 10
 
 #: Where a studio's farm render lands: ``turntable:/render/<asset>/render/<layer>``

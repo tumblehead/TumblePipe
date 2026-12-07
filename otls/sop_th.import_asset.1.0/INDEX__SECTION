@@ -1,5 +1,5 @@
 Operator:     th::import_asset::1.0
-Label:        th import asset
+Label:        TH Import Asset
 Path:         oplib:/th::Sop/import_asset::1.0?th::Sop/import_asset::1.0
 Icon:         opdef:/th::Sop/import_asset::1.0?IconImage
 Table:        Sop

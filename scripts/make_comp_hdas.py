@@ -154,7 +154,7 @@ IMPORT_RENDER_DS = f"""# Dialog script for th::import_render::1.0
 {{
     name	th::import_render::1.0
     script	th::import_render::1.0
-    label	"th import render"
+    label	"TH Import Render"
 
 {_IMPORT_RENDER_OUTPUT_LINES}
     signature	default	Default	{{ }}	{{ {_IMPORT_RENDER_SIGNATURE} }}
@@ -480,7 +480,7 @@ IMPORT_RENDER_DS = f"""# Dialog script for th::import_render::1.0
         }}
         parm {{
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             joinnext
             default {{ "0" }}
@@ -602,7 +602,7 @@ LIGHT_MIX_DS = f"""# Dialog script for th::light_mix::1.0
 {{
     name	th::light_mix::1.0
     script	th::light_mix::1.0
-    label	"th light mix"
+    label	"TH Light Mix"
 
     input	rgba	rgba
     input	lpe	lpe
@@ -697,7 +697,7 @@ EXPORT_COMP_DS = f"""# Dialog script for th::export_comp::1.0
 {{
     name	th::export_comp::1.0
     script	th::export_comp::1.0
-    label	"th export comp"
+    label	"TH Export Comp"
 
     input	comp	comp
     output	comp	comp
@@ -871,7 +871,7 @@ EXPORT_COMP_DS = f"""# Dialog script for th::export_comp::1.0
         }}
         parm {{
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             default {{ "0" }}
             {_callback('export_comp', 'open_location')}
@@ -887,7 +887,7 @@ IMPORT_SCENE_DS = f"""# Dialog script for th::import_scene::1.0
 {{
     name	th::import_scene::1.0
     script	th::import_scene::1.0
-    label	"th import scene"
+    label	"TH Import Scene"
 
     output	geometry	geometry
     output	camera	camera
@@ -1215,11 +1215,11 @@ def build_import_scene(root):
 # import_scene comes before import_render, which embeds it: each built
 # asset is installed in the session before the next is built.
 NODES = [
-    ('light_mix', '1.0', 'th light mix', build_light_mix, LIGHT_MIX_DS, 1, 2),
-    ('export_comp', '1.0', 'th export comp', build_export_comp, EXPORT_COMP_DS, 1, 1),
-    ('import_scene', '1.0', 'th import scene', build_import_scene, IMPORT_SCENE_DS, 0, 0),
-    ('import_render', '1.0', 'th import render', build_import_render, IMPORT_RENDER_DS, 0, 0),
-    ('import_render', '2.0', 'th import render',
+    ('light_mix', '1.0', 'TH Light Mix', build_light_mix, LIGHT_MIX_DS, 1, 2),
+    ('export_comp', '1.0', 'TH Export Comp', build_export_comp, EXPORT_COMP_DS, 1, 1),
+    ('import_scene', '1.0', 'TH Import Scene', build_import_scene, IMPORT_SCENE_DS, 0, 0),
+    ('import_render', '1.0', 'TH Import Render', build_import_render, IMPORT_RENDER_DS, 0, 0),
+    ('import_render', '2.0', 'TH Import Render',
      lambda root: build_import_render(root, '2.0'), import_render_v2_ds(), 0, 0),
 ]
 

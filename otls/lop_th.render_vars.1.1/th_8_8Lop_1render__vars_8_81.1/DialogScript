@@ -3,7 +3,7 @@
 {
     name	th::render_vars::1.1
     script	th::render_vars::1.0
-    label	"th render vars"
+    label	"TH Render Vars"
 
     help {
 	""

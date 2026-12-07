@@ -1,5 +1,5 @@
 Operator:     th::import_texture::1.0
-Label:        th import texture
+Label:        TH Import Texture
 Path:         oplib:/th::Lop/import_texture::1.0?th::Lop/import_texture::1.0
 Icon:         $TH_PIPELINE_PATH/resources/ImportAssetLayer.png
 Table:        Lop

@@ -42,8 +42,9 @@ use std::time::{Duration, SystemTime};
 use th_project_core::looks_like_project;
 use th_project_core::migration::{self, config_dir, current_version, latest_version, pending, Readiness, Report, Step};
 
-/// Status colours matching tt_setup, chosen to contrast on both themes.
-const STATUS_ERROR: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x6c, 0x75);
+/// Status colour: the convention's `danger-text`, as tt_setup's
+/// (`th_wizard_look`).
+const STATUS_ERROR: egui::Color32 = th_wizard_look::DANGER_TEXT;
 
 /// A stale lock must not wedge the studio, so one is ignored past this age.
 const LOCK_STALE_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -267,8 +268,15 @@ fn show_unconfigured(project: PathBuf) -> Result<(), String> {
         viewport: egui::ViewportBuilder::default().with_inner_size([560.0, 240.0]).with_resizable(true),
         ..Default::default()
     };
-    eframe::run_native("TumblePipe — project not configured", options, Box::new(move |_cc| Ok(Box::new(Unconfigured { project }))))
-        .map_err(|e| format!("could not open the not-configured window: {e}"))?;
+    eframe::run_native(
+        "TumblePipe — project not configured",
+        options,
+        Box::new(move |cc| {
+            th_wizard_look::apply(&cc.egui_ctx);
+            Ok(Box::new(Unconfigured { project }))
+        }),
+    )
+    .map_err(|e| format!("could not open the not-configured window: {e}"))?;
     eprintln!("tt_prepare: launch continues without a configured project.");
     Ok(())
 }
@@ -502,8 +510,15 @@ fn show(plan: Plan, problem: Problem) -> Result<(), String> {
         viewport: egui::ViewportBuilder::default().with_inner_size([620.0, 360.0]).with_resizable(true),
         ..Default::default()
     };
-    eframe::run_native("TumblePipe — project configuration", options, Box::new(move |_cc| Ok(Box::new(App { plan, problem }))))
-        .map_err(|e| format!("could not open the migration window: {e}"))?;
+    eframe::run_native(
+        "TumblePipe — project configuration",
+        options,
+        Box::new(move |cc| {
+            th_wizard_look::apply(&cc.egui_ctx);
+            Ok(Box::new(App { plan, problem }))
+        }),
+    )
+    .map_err(|e| format!("could not open the migration window: {e}"))?;
     result
 }
 

@@ -3,7 +3,7 @@
 {
     name	th::paint_scatter::1.0
     script	th::paint_scatter::1.0
-    label	"th paint scatter"
+    label	"TH Paint Scatter"
 
     output	geo	geo
     output	basecolor	basecolor

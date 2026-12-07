@@ -3,7 +3,7 @@
 {
     name	th::material::1.0
     script	th::material::1.0
-    label	"th material"
+    label	"TH Material"
 
     help {
 	""

@@ -1,5 +1,5 @@
 Operator:     th::import_rigs::2.0
-Label:        th import rigs
+Label:        TH Import Rigs
 Path:         oplib:/th::Sop/import_rigs::2.0?th::Sop/import_rigs::2.0
 Icon:         $TH_PIPELINE_PATH/resources/ImportAssets.png
 Table:        Sop

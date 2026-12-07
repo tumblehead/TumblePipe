@@ -3,7 +3,7 @@
 {
     name	th::triplanar_projection::1.0
     script	th::triplanar_projection::1.0
-    label	"th triplanar projection"
+    label	"TH Triplanar Projection"
 
     output	vector	output	output
     outputflags	output	2

@@ -1,5 +1,5 @@
-//! The window `--frames` opens (#75): rendered frames played as the editor
-//! plays a cut, through the project's OCIO display (`previews` says which
+//! The preview pane `--frames` opens (#75), the editor's Frames mode
+//! (#160): rendered frames played as the editor plays a cut, through the project's OCIO display (`previews` says which
 //! frames, `reel` how they lie on the timeline).
 //!
 //! It is the editor's window cut down: the menu bar (File, Playback, View),
@@ -831,11 +831,11 @@ impl FramesView {
             .spacing(6.0)
             .align_y(Vertical::Center)
             .push(look::tick_box(Id::new("loop"), self.transport.looping, |_| Message::Loop).focusable(false))
-            .push(text("Loop").font_size(13.0).color(look::quiet()));
+            .push(text("Loop").font_size(look::BODY).color(look::quiet()));
         let mut tools = row()
             .spacing(24.0)
             .align_y(Vertical::Center)
-            .push(text(title).font_size(15.0).color(look::text()))
+            .push(text(title).font_size(look::BODY).color(look::text()))
             .push(space(Length::Fill, Length::Shrink));
         if self.flipped {
             tools = tools.push(crate::flip::chip(Message::Flip));
@@ -843,15 +843,15 @@ impl FramesView {
         let tools = tools
             .push(transport)
             .push(tooltip(Id::new("loop tip"), looping, "Play round from the end to the start (L)"))
-            .push(text(rate).font_size(13.0).color(rate_colour))
-            .push(text(self.frame_text()).font_size(20.0).color(look::now()));
+            .push(text(rate).font_size(look::BODY).color(rate_colour))
+            .push(text(self.frame_text()).font_size(look::DISPLAY).color(look::playhead()));
         container(tools).padding(Padding::from([8.0, 14.0])).width(Length::Fill).background(look::panel()).into()
     }
 
     /// The AOV and Version choosers, each only when it has a choice to
     /// make. Out of keyboard focus, as the display's are.
     fn choosers(&self) -> Row<Message> {
-        let label = |words: &str| text(words.to_owned()).font_size(13.0).color(look::quiet());
+        let label = |words: &str| text(words.to_owned()).font_size(look::BODY).color(look::quiet());
         let mut choosers = row();
         let rows = self.aov_rows();
         if rows.len() > 1 {
@@ -925,30 +925,7 @@ impl FramesView {
 
     /// The menus as the platform's menu bar (macOS's).
     fn menu_bar(&self) -> Menu<Message> {
-        let mut bar = Menu::new();
-        if cfg!(target_os = "macos") {
-            let quit =
-                MenuItem::button("Quit Cinedex", Message::Quit).accelerator(Accelerator::new(Key::Character('q'), Modifiers::COMMAND));
-            bar = bar.app_submenu("Cinedex", Menu::new().push(quit));
-        }
-        for (title, lines) in self.menus() {
-            let menu = lines.into_iter().fold(Menu::new(), |menu, line| {
-                menu.push(match line {
-                    None => MenuItem::separator(),
-                    Some(Line { label, message, enabled, keys }) => {
-                        let item = MenuItem::button(label, message).enabled(enabled);
-                        // On macOS only Command chords go to the menu: a bare
-                        // key stays the window's (as the editor's menu has it).
-                        match keys.filter(|(_, m)| !cfg!(target_os = "macos") || m.command()) {
-                            Some((key, modifiers)) => item.accelerator(Accelerator::new(key, modifiers)),
-                            None => item,
-                        }
-                    }
-                })
-            });
-            bar = bar.submenu(title, menu);
-        }
-        bar
+        menu_bar_of(self.menus(), Message::Quit)
     }
 
     /// The menus as a bar across the top of the window, on Windows and
@@ -957,6 +934,102 @@ impl FramesView {
     fn menu_row(&self) -> Element<Message> {
         menu_row_of(self.menus())
     }
+
+    /// The menus with their messages as a host's (`f`): the editor's Frames
+    /// mode shows them in place of its own (#160).
+    #[allow(clippy::type_complexity)]
+    fn menus_for<M>(&self, f: impl Fn(Message) -> M) -> Vec<(&'static str, Vec<Option<Line<M>>>)> {
+        let line = |Line { label, message, enabled, keys }: Line<Message>| Line { label, message: f(message), enabled, keys };
+        self.menus().into_iter().map(|(title, lines)| (title, lines.into_iter().map(|l| l.map(&line)).collect())).collect()
+    }
+
+    /// [`Self::menu_bar`] in a host, its messages through `f`.
+    pub(crate) fn host_menu_bar<M: Clone + 'static>(&self, f: impl Fn(Message) -> M) -> Menu<M> {
+        let quit = f(Message::Quit);
+        menu_bar_of(self.menus_for(f), quit)
+    }
+
+    /// [`Self::menu_row`] in a host, its messages through `f`.
+    pub(crate) fn host_menu_row<M: Clone + 'static>(&self, f: impl Fn(Message) -> M) -> Element<M> {
+        menu_row_of(self.menus_for(f))
+    }
+
+    /// Whether the frames are playing.
+    pub(crate) fn playing(&self) -> bool {
+        self.transport.playing
+    }
+
+    /// Whether the picture is shown mirrored (`flip`).
+    #[cfg(test)]
+    pub(crate) fn flipped(&self) -> bool {
+        self.flipped
+    }
+
+    /// What is shown, as the window's title says it without the app's
+    /// name: for a host's own title.
+    pub(crate) fn title(&self) -> String {
+        self.windows().first().map(|w| w.title.trim_end_matches(" - Cinedex").to_owned()).unwrap_or_default()
+    }
+
+    /// The pane: the window's view without its menu row, for a host that
+    /// draws the menus itself (the editor's Frames mode, #160).
+    pub(crate) fn pane(&self) -> Element<Message> {
+        let video = shader(self.video()).width(Length::Fill).height(Length::Fill).redraw(false);
+        let mut layers = stack().push(video).width(Length::Fill).height(Length::Fill);
+        if let Some((words, colour)) = self.card() {
+            layers = layers.push(
+                container(text(words).font_size(look::BODY).color(colour))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Horizontal::Center)
+                    .align_y(Vertical::Center),
+            );
+        }
+        // A right-click on the picture: what the view of it can do.
+        let layers =
+            Roomy::menus(context_menu(Id::new("viewer menu"), layers).item(crate::flip::context_label(self.flipped), || Message::Flip));
+        let bar = display_bar(&self.display, self.choosers(), Message::Display, Message::View, Message::Exposure);
+        let mut page =
+            column().push(self.toolbar()).push(layers).push(bar).push(self.timeline_view()).width(Length::Fill).height(Length::Fill);
+        if let Some(words) = &self.status {
+            page = page.push(
+                container(text(words.clone()).font_size(look::BODY).color(look::error()))
+                    .padding(Padding::from([6.0, 14.0]))
+                    .width(Length::Fill)
+                    .background(look::panel()),
+            );
+        }
+        page.into()
+    }
+}
+
+/// `menus` as the platform's menu bar (macOS's), with `quit` as its Quit
+/// Cinedex.
+#[allow(clippy::type_complexity)]
+fn menu_bar_of<M: Clone + 'static>(menus: Vec<(&'static str, Vec<Option<Line<M>>>)>, quit: M) -> Menu<M> {
+    let mut bar = Menu::new();
+    if cfg!(target_os = "macos") {
+        let quit = MenuItem::button("Quit Cinedex", quit).accelerator(Accelerator::new(Key::Character('q'), Modifiers::COMMAND));
+        bar = bar.app_submenu("Cinedex", Menu::new().push(quit));
+    }
+    for (title, lines) in menus {
+        let menu = lines.into_iter().fold(Menu::new(), |menu, line| {
+            menu.push(match line {
+                None => MenuItem::separator(),
+                Some(Line { label, message, enabled, keys }) => {
+                    let item = MenuItem::button(label, message).enabled(enabled);
+                    // On macOS only Command chords go to the menu: a bare
+                    // key stays the window's (as the editor's menu has it).
+                    match keys.filter(|(_, m)| !cfg!(target_os = "macos") || m.command()) {
+                        Some((key, modifiers)) => item.accelerator(Accelerator::new(key, modifiers)),
+                        None => item,
+                    }
+                }
+            })
+        });
+        bar = bar.submenu(title, menu);
+    }
+    bar
 }
 
 /// The menus, each its title and rows (`None` a separator): the
@@ -990,7 +1063,8 @@ fn menus_of(
 }
 
 /// `menus` as a bar drawn in the window, its words given room.
-fn menu_row_of(menus: Vec<(&'static str, Vec<Option<Line<Message>>>)>) -> Element<Message> {
+#[allow(clippy::type_complexity)]
+fn menu_row_of<M: Clone + 'static>(menus: Vec<(&'static str, Vec<Option<Line<M>>>)>) -> Element<M> {
     let menus = menus.into_iter().map(|(title, lines)| (title.to_owned(), menu_words::rows(lines))).collect();
     Roomy::words(menu_words::tapped(Id::new("frames menus tap"), menu_words::bar(Id::new("frames menus"), menus).0)).into()
 }
@@ -1177,40 +1251,15 @@ impl Application for FramesView {
     }
 
     fn view(&self, _window: window::Id) -> Element<Message> {
-        let video = shader(self.video()).width(Length::Fill).height(Length::Fill).redraw(false);
-        let mut layers = stack().push(video).width(Length::Fill).height(Length::Fill);
-        if let Some((words, colour)) = self.card() {
-            layers = layers.push(
-                container(text(words).font_size(15.0).color(colour))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(Horizontal::Center)
-                    .align_y(Vertical::Center),
-            );
+        if !menu_words::in_window() {
+            return self.pane();
         }
-        // A right-click on the picture: what the view of it can do.
-        let layers =
-            Roomy::menus(context_menu(Id::new("viewer menu"), layers).item(crate::flip::context_label(self.flipped), || Message::Flip));
-        let bar = display_bar(&self.display, self.choosers(), Message::Display, Message::View, Message::Exposure);
-        let mut page = column();
-        if menu_words::in_window() {
-            page = page.push(self.menu_row());
-        }
-        let mut page = page.push(self.toolbar()).push(layers).push(bar).push(self.timeline_view()).width(Length::Fill).height(Length::Fill);
-        if let Some(words) = &self.status {
-            page = page.push(
-                container(text(words.clone()).font_size(13.0).color(look::error()))
-                    .padding(Padding::from([6.0, 14.0]))
-                    .width(Length::Fill)
-                    .background(look::panel()),
-            );
-        }
-        page.into()
+        column().push(self.menu_row()).push(self.pane()).width(Length::Fill).height(Length::Fill).into()
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::previews::{Still, Stills};
     use proptest::prelude::*;
@@ -1417,7 +1466,7 @@ mod tests {
 
     /// A preview window on two frames that sit nowhere in the pipeline,
     /// shown through the project template's colour.
-    fn window() -> FramesView {
+    pub(crate) fn window() -> FramesView {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/project_template");
         let ocio = root.join("_config/ocio/tumblehead.ocio").to_string_lossy().replace('\\', "/");
         let colour = Colour::open(&ocio).expect("the template's OCIO config");

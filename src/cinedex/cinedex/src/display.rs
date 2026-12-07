@@ -61,7 +61,7 @@ pub(crate) fn display_bar<M: 'static>(
     let views = display.colour.views(&display.display);
     let d = displays.iter().position(|d| *d == display.display).unwrap_or(0);
     let v = views.iter().position(|v| *v == display.view).unwrap_or(0);
-    let label = |w: String| text(w).font_size(13.0).color(look::quiet());
+    let label = |w: String| text(w).font_size(look::BODY).color(look::quiet());
     let controls = leading
         .spacing(8.0)
         .align_y(Vertical::Center)
@@ -139,35 +139,68 @@ pub(crate) fn open_media(media: &th_playlist::Media, rate: (i32, i32)) -> Result
     media.map(Arc::new).map_err(|e| e.to_string())
 }
 
-/// Neutral greys around the image (see [`crate::look`]): a tinted surround
-/// shifts how its colours read, so primer's jade accent is replaced by
-/// greys. The accent fills mark what is on (a ticked checkbox, a slider's
-/// fill, the highlighted menu row): clear of the panels, and dark enough
-/// that white words on them read. `accent_bright` is the accent as a line
-/// or as words (the selected tab's line, a selected row's bar), so it is
-/// lighter. Focus is the playhead's colour. Corners are nearly square, like
-/// the picture they sit around.
+/// The convention's theme (`Theme::default()`) with neutral greys around
+/// the image (see [`crate::look`]). `bg_raised`, `accent_bright` (the
+/// playhead's colour, the selected tab's line, a selected row's bar),
+/// `focus`, and the primary button's jade (`accent_deep`, `accent_hover`,
+/// `on_accent`) are the convention's own: a primary button sits in a
+/// dialog, never on the picture.
+///
+/// Decision D1 keeps the marks around the picture grey: a tinted surround
+/// shifts how the picture's colours read, so a slider's fill and a
+/// progress bar (`accent`) and the selected row or highlighted menu row
+/// (`selection`) take [`look::on`](crate::look::on) rather than jade:
+/// clear of the panels, and dark enough that white words on them read.
+/// Cinedex's tick boxes are its own (`look::tick_box`), grey whatever the
+/// accent; primer's checkbox, radio and toggle would fill with
+/// `accent_deep`, so they are not used here. Corners are nearly square,
+/// like the picture they sit around.
 pub fn theme() -> Theme {
     use crate::look;
+    let convention = Theme::default();
     let page = look::surround();
     let on = look::on();
-    // The radii's type is not exported by name: start from the default's.
-    let mut radius = Theme::dark().radius;
+    let mut radius = convention.radius;
     radius.sm = 2.0;
     radius.md = 2.0;
     Theme {
         bg_page: page,
         bg_card: look::panel(),
-        bg_raised: Color::from_rgb8(54, 54, 54),
         text: look::text(),
+        // D1: the marks around the picture stay grey (see above).
         accent: on,
-        accent_deep: on,
-        accent_hover: Color::from_rgb8(112, 112, 112),
-        accent_bright: Color::from_rgb8(170, 170, 170),
         selection: on.wash_over(0.19, page),
         border: look::rule(),
-        focus: look::now(),
         radius,
-        ..Theme::dark()
+        ..convention
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The theme is the convention's but for the greys D1 asks for: the
+    /// raised surface, the bright accent (the playhead's), focus and the
+    /// primary button's jade are primer's own; the marks around the
+    /// picture (a slider's fill, the selection) are the grey of what is on.
+    #[test]
+    fn the_theme_is_the_conventions_with_grey_marks() {
+        let (ours, convention) = (theme(), Theme::default());
+        assert_eq!(ours.bg_raised, convention.bg_raised);
+        assert_eq!(ours.accent_bright, convention.accent_bright);
+        assert_eq!(ours.focus, convention.focus);
+        assert_eq!(ours.size.statusline, convention.size.statusline);
+        assert_eq!(
+            (ours.accent_deep, ours.accent_hover, ours.on_accent),
+            (convention.accent_deep, convention.accent_hover, convention.on_accent),
+            "the primary button is the convention's jade"
+        );
+        assert_eq!(ours.accent, crate::look::on());
+        for fill in [ours.accent, ours.selection, ours.bg_page, ours.bg_card, ours.bg_raised] {
+            assert!(fill.r == fill.g && fill.g == fill.b, "{fill:?} is tinted");
+        }
+        let jade = ours.accent_deep;
+        assert!(jade.g > jade.r && jade.g > jade.b, "{jade:?} is not jade");
     }
 }

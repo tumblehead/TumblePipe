@@ -3,7 +3,7 @@
 {
     name	th::mask_painter::1.0
     script	th::mask_painter::1.0
-    label	"th mask painter"
+    label	"TH Mask Painter"
 
     input	input1	geometry
     output	output1	source

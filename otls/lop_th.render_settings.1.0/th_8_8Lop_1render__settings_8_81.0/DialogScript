@@ -3,7 +3,7 @@
 {
     name	th::render_settings::1.0
     script	Tumblehead::th_export_render_preset::1.0
-    label	"th render settings"
+    label	"TH Render Settings"
 
     help {
 	""

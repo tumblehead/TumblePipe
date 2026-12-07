@@ -22,12 +22,12 @@ Source: [`otls/lop_th.import_asset.1.0`](../../otls/lop_th.import_asset.1.0/th_8
 | Entity | `from_context` | The asset to import (button opens *Select Asset*; picking one imports) |
 | Channel | `default` | Which channel's staged build to load |
 | Version | `latest` | `latest` / `current` / `v####` of the staged build; the label beside it shows the version that resolved |
-| Exclude departments | *(none)* | Checkable list; ticking re-imports immediately |
+| Exclude Departments | *(none)* | Checkable list; ticking re-imports immediately |
 | Import Mode | Reference | Reference (metadata + layerbreak) or Inline (the staged build is flattened and its geometry baked into your export — every shot that inlines it carries its own full copy) |
 | Translate / Rotate / Scale / Uniform Scale | identity | Placement of the asset prim; bound to the viewport transform handle |
 
 **Import** re-runs the node. It also runs automatically after picking an
-entity, or changing Exclude departments or Import Mode.
+entity, or changing Exclude Departments or Import Mode.
 
 What happens on import: the node resolves `export:/<asset>/_staged/<channel>`
 to a staged file, sublayers it, places it, and writes the pipeline metadata
@@ -58,7 +58,7 @@ Gotchas:
 
 The same node wrapped for SOPs (`_TumblePipe/pipeline` in a SOP network).
 It embeds a LOP `import_asset` and mirrors its Entity, Channel, Version and
-Exclude departments parms, then brings the result into SOPs through a LOP
+Exclude Departments parms, then brings the result into SOPs through a LOP
 Import of the asset's `Mesh` and `Boundable` prims (proxy purpose, animated
 time samples at `$FF`).
 Source: [`otls/sop_th.import_asset.1.0`](../../otls/sop_th.import_asset.1.0/th_8_8Sop_1import__asset_8_81.0/DialogScript),
@@ -66,8 +66,8 @@ Source: [`otls/sop_th.import_asset.1.0`](../../otls/sop_th.import_asset.1.0/th_8
 
 | Label | Default | What it does |
 |---|---|---|
-| Entity / Channel / Version / Exclude departments | as the LOP | Forwarded to the embedded LOP |
-| Unpack To Polygons | on | Unpack the USD packed prims to polygons (adds `path`, `name`, `usdpath`; imports all primvars). Off gives packed USD prims |
+| Entity / Channel / Version / Exclude Departments | as the LOP | Forwarded to the embedded LOP |
+| Unpack to Polygons | on | Unpack the USD packed prims to polygons (adds `path`, `name`, `usdpath`; imports all primvars). Off gives packed USD prims |
 
 There is no Import Mode and no Transform on the SOP version.
 
@@ -103,7 +103,7 @@ are. Cancel, or Select with nothing picked, changes nothing.
 | Variant | *As published* | A USD variant for the row's asset prim — every variantSet/variant the imported asset carries, as `set: variant` when it has more than one set. Replaces a Set Variant LOP after the node. Applied to every copy, and published |
 | Instances | `1` | Copies of the asset (1–10). Copies are named `<Asset>0…N-1` |
 
-Node-wide: **Exclude departments** (lists the union of all rows' departments),
+Node-wide: **Exclude Departments** (lists the union of all rows' departments),
 **Import Mode**, the **Import** button, and a **Layout** folder that is a
 full Edit LOP (Primitives, Translate/Rotate/Scale, pivot, Apply / Reset /
 Remove Unused Transforms) so you can place the imported prims with the
@@ -248,7 +248,7 @@ Source: [`otls/lop_th.import_layer.1.0`](../../otls/lop_th.import_layer.1.0/th_8
 | Version | `current` | `current` (newest finished export on disk) or a `v####`. There is no `latest`; the load is always pinned |
 | Import Mode | Reference | As on `import_asset` |
 
-Buttons: **Import**; **Open Location** opens the latest export folder in the
+Buttons: **Import**; **Open Folder** opens the latest export folder in the
 file browser.
 
 Gotchas:
@@ -293,13 +293,13 @@ Source: [`otls/lop_th.export_layer.1.0`](../../otls/lop_th.export_layer.1.0/th_8
 
 Buttons:
 
-- **Export** does not export directly — it opens the *Export Layer* dialog,
+- **Publish** does not publish directly — it opens the *Export Layer* dialog,
   the same task dialog as **Publish**, with this node's task pre-enabled. The
   dialog saves the scene first, so the workfile must be saved once already
   (*Cannot determine workfile context. Save the file first.*).
 - **Validate** runs the department's validators on the incoming stage and
   reports pass, warnings, or a list of failures.
-- **Open Location** opens the latest export folder.
+- **Open Folder** opens the latest export folder.
 
 ### Exporting to several shots
 
@@ -484,7 +484,7 @@ A self-contained, pipeline-agnostic asset writer (`_TumblePipe/utils`): saves
 the prim at **Primitive Path** to **Output File** (default
 `$HIP/asset/test_asset/test_asset.usda`) with a chosen **Save Style**, an
 optional **Payload Asset** sidecar (via `asset_payload`), and a thumbnail
-(**Render to Disk**, **Set Thumbnail As Icon**). **Display** switches the
+(**Render to Disk**, **Set Thumbnail as Icon**). **Display** switches the
 node's output between the live network and the exported file. It knows
 nothing about entities or versions and is not used by any template or
 Python code; publish through `th::export_layer` instead.
@@ -524,7 +524,7 @@ Source: [`otls/lop_th.cache.1.0`](../../otls/lop_th.cache.1.0/th_8_8Lop_1cache_8
 | Entity | `from_context` | Whose cache folder to use |
 | Department | `from_context` | Which workfile's cache folder; the menu lists **all** the entity's departments, so a node can load a cache another department wrote |
 | Name | `$OS` | Cache name (menu lists the names in the addressed folder). The browse button beside it lists **every** cache of the entity, in all departments and both locations, with its latest version, who wrote it and when; picking one sets Department, Location, Name and Version |
-| Version | *(empty)* | Version to load; **Latest** button fills in the newest finished one. Changing Entity, Department, Location or Name keeps the version if the new cache has it, else switches to that cache's latest |
+| Version | *(empty)* | Version to load; **Update** button fills in the newest finished one. Changing Entity, Department, Location or Name keeps the version if the new cache has it, else switches to that cache's latest |
 | Location | Project | `project:` or `proxy:` storage |
 | Frame Range | Single Frame | Single Frame, Playback Range, **From Entity (Database)** (the entity's range plus roll), or From Settings. The menu names the frames Playback Range and From Entity give, e.g. `(1001-1100)` |
 | First/Last/Step-Frame, Pre/Post-Roll | `1001 1001 1`, `0 0` | With From Settings |
@@ -540,7 +540,7 @@ a project location, not a drive path, so a project moved to another drive
 (or a farm worker that mounts it elsewhere) reads the cache where it is now;
 see [Caches, renders or rigs load from the old drive](../troubleshooting.md#caches-renders-or-rigs-load-from-the-old-drive-after-moving-a-project).
 
-**Open Location**, beside them, shows the picked **Version**'s folder
+**Open Folder**, beside them, shows the picked **Version**'s folder
 (`…/cache/<name>/v####/`, or `…/lops_cache/<name>/v####/` for the LOP) in
 Explorer, Finder or your desktop's file manager; with no Version picked it
 shows the cache's folder, with its versions. When that folder is not there
@@ -552,7 +552,7 @@ it, or pick another Version`, or `cache 'sweeps' has nothing on disk yet
 When a version finishes, the node writes `context.json` into its folder:
 who cached it and when, the frames, and the workfile version and node that
 wrote it, with the TumblePipe and Houdini versions. A version folder without
-one never finished, and **Latest** passes over it (a crashed cache, or one
+one never finished, and **Update** passes over it (a crashed cache, or one
 someone is still writing), loading the newest finished version instead; for
 caches from before this record, Latest takes the newest as it always did.
 Archives read it to tell a cache a workfile can make
@@ -589,7 +589,7 @@ compose, written once to `export/<entity>/_shared/<department>/v####/`.
 `th::export_layer` sublayers it into each channel's export whenever the
 entity has more than one channel, and `th::import_layer` loads it under the
 channel layer. `_TumblePipe/pipeline`. Same Entity / Department / Frame
-Range parms and Validate / Export / Open Location buttons as `export_layer`
+Range parms and Validate / Publish / Open Folder buttons as `export_layer`
 (the Export dialog is titled *Export Shared Layer*; in the Publish dialog it
 appears as an *Export Shared* task when wired upstream of an export node).
 Unlike `export_layer`, the frame step **is** honoured, and none of the

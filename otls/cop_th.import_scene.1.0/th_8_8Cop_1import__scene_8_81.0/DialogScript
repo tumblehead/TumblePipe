@@ -3,7 +3,7 @@
 {
     name	th::import_scene::1.0
     script	th::import_scene::1.0
-    label	"th import scene"
+    label	"TH Import Scene"
 
     output	geometry	geometry
     output	camera	camera

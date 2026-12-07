@@ -1,5 +1,5 @@
 Operator:     th::image_plane_painter::1.1
-Label:        th image plane painter
+Label:        TH Image Plane Painter
 Path:         oplib:/th::Lop/image_plane_painter::1.1?th::Lop/image_plane_painter::1.1
 Icon:         SOP_trace
 Table:        Lop

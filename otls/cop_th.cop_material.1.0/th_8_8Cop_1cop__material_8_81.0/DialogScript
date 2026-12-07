@@ -3,7 +3,7 @@
 {
     name	th::cop_material::1.0
     script	th::cop_material::1.0
-    label	"th cop material"
+    label	"TH COP Material"
 
     input	basecolor	basecolor
     input	rough	roughness

@@ -240,7 +240,7 @@ class CacheBase(FrameRangeNode, EntityNode):
         the parm changed.
 
         The folder is the node's own (entity, department, location), the
-        one **Open Location** shows; the location the old path was in is
+        one **Open Folder** shows; the location the old path was in is
         kept when it is one of this node's. Anything that is not a cache
         version's file (empty, already portable, a path typed by hand) is
         left alone, as is a node whose address does not resolve."""
@@ -494,7 +494,7 @@ def scan_caches(roots: Iterable[tuple[str, str, Path]]) -> list[CacheListing]:
     """The caches under each ``(department, location, cache folder)`` root.
 
     A cache is a folder holding at least one version folder; ``latest`` is
-    what **Latest** would pick (``latest_finished``), and user/timestamp come
+    what **Update** would pick (``latest_finished``), and user/timestamp come
     from that version's sidecar (None for caches older than sidecars).
     Missing roots are skipped: most departments never cache.
     """
@@ -530,7 +530,7 @@ def scan_caches(roots: Iterable[tuple[str, str, Path]]) -> list[CacheListing]:
 
 
 def latest_finished(version_names: list[str], finished: set[str]) -> str | None:
-    """Which version **Latest** loads: the newest one that finished.
+    """Which version **Update** loads: the newest one that finished.
 
     A version gets its sidecar only once its files are written, so a newer
     version without one is a cache that crashed or is still being written
@@ -567,7 +567,7 @@ def named_version_refusal(version_name: str, complete: bool) -> str | None:
 
 
 def location_folder(cache_path: Path, cache_name: str | None, version_name: str | None) -> Path:
-    """The folder **Open Location** shows: the picked version's
+    """The folder **Open Folder** shows: the picked version's
     (``<caches>/<name>/<version>``, where :meth:`CacheBase.cache_file_path`
     writes), the cache's with no version picked, the workfile's caches with
     no name either."""
@@ -579,7 +579,7 @@ def location_folder(cache_path: Path, cache_name: str | None, version_name: str 
 def location_refusal(
     folder: Path, exists: bool, cache_name: str | None, version_name: str | None,
     ) -> str | None:
-    """Why **Open Location** opens nothing, None when ``folder`` is there:
+    """Why **Open Folder** opens nothing, None when ``folder`` is there:
     what is missing, where it would be, and what makes it."""
     if exists: return None
     where = path_str(folder)
@@ -823,8 +823,8 @@ def load(kwargs):
     wrap(kwargs['node']).load()
 
 
-@button('Open Location')
+@button('Open Folder')
 def open_location(kwargs):
-    """Open Location: the picked version's folder in the OS file browser;
+    """Open Folder: the picked version's folder in the OS file browser;
     a folder that is not there yet is said in a message, not a traceback."""
     wrap(kwargs['node']).open_location()

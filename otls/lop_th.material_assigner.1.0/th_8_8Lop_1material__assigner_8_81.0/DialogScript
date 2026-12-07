@@ -3,7 +3,7 @@
 {
     name	th::material_assigner::1.0
     script	th::material_assigner::1.0
-    label	"th material assigner"
+    label	"TH Material Assigner"
 
     help {
 	""

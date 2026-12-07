@@ -47,7 +47,7 @@ pub(crate) const TIP: &str = "The picture is mirrored for viewing only: the edit
 /// The toolbar's chip saying the picture is flipped, sending `unflip` when
 /// pressed; as the editor's View > Show chip is drawn.
 pub(crate) fn chip<M: Clone + 'static>(unflip: M) -> Element<M> {
-    let chip = look::button(Id::new("flipped"), text(CHIP).font_size(12.0))
+    let chip = look::button(Id::new("flipped"), text(CHIP).font_size(look::SMALL))
         .padding(Padding::from([3.0, 8.0]))
         .focusable(false)
         .on_press(move || unflip.clone());

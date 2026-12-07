@@ -3,7 +3,7 @@
 {
     name	th::animate::2.0
     script	prism::th_animate::1
-    label	"th animate"
+    label	"TH Animate"
 
     help {
 	""

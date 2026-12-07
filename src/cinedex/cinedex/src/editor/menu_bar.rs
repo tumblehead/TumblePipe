@@ -162,8 +162,8 @@ fn edit_menu(s: &State) -> Vec<Entry> {
         item("Select &All", Message::SelectAll, s.free, letter('a', COMMAND)),
         item("Deselect", Message::ClearSelection, s.free, named(Named::Escape, NONE)),
         Entry::Separator,
-        item("&Insert Bin Pick", Message::BinPut(false), picked, None),
-        item("&Overlay Bin Pick", Message::BinPut(true), picked, None),
+        item("&Insert at Playhead", Message::BinPut(false), picked, None),
+        item("&Overlay at Playhead", Message::BinPut(true), picked, None),
         Entry::Separator,
         // The take keys (#47). Page Up and Page Down, not the arrows the old
         // playlist player had: Up plays here as it does in Houdini, and a

@@ -3,7 +3,7 @@
 {
     name	th::projection_mapping::1.1
     script	th::projection_mapping::1.0
-    label	"th projection mapping"
+    label	"TH Projection Mapping"
 
     help {
 	""
@@ -39,7 +39,6 @@
         label   "Projected Prim"
         type    string
         default { "`lopinputprims('.', 0)`" }
-        help    "None"
         hidewhen "{ createprims == on }"
         menutoggle {
             [ "import loputils" ]

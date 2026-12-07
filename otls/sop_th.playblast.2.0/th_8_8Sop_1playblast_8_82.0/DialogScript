@@ -3,7 +3,7 @@
 {
     name	th::playblast::2.0
     script	Tumblehead::th_playblast::1.0
-    label	"th playblast"
+    label	"TH Playblast"
 
     help {
 	""
@@ -194,7 +194,7 @@
         }
         parm {
             name    "view_latest"
-            label   "View Latest"
+            label   "Open Latest"
             type    button
             joinnext
             default { "0" }
@@ -203,7 +203,7 @@
         }
         parm {
             name    "browse_all"
-            label   "Browse All"
+            label   "Open Folder"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.sops.playblast as th_node; th_node.open_location(kwargs)" }

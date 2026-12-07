@@ -7,6 +7,7 @@ use th_edit::document::{ClipRef, Source};
 
 use super::entries::EntryState;
 use super::file_dialogs::Dialog;
+use super::footer::Footer;
 use super::{Editor, Message, clip_source, source_name};
 use crate::clip_details::{self, Facts, FileFacts};
 use crate::look;
@@ -89,19 +90,21 @@ impl Editor {
 /// The dialog: a heading, the rows as label and value, a line while the
 /// file facts are read, and Close.
 pub(super) fn element(details: &Details) -> Element<Message> {
-    let mut page = column().spacing(6.0).padding(16.0);
-    page = page.push(text(format!("{} \u{b7} Details", details.title)).font_size(16.0).color(look::text()));
+    let mut page = column().spacing(6.0).padding(16.0).width(Length::fixed(primer::widget::SHEET_WIDTH));
+    page = page.push(text(format!("{} \u{b7} Details", details.title)).font_size(look::TITLE).semibold().color(look::text()));
     let mut grid = column().spacing(4.0);
     for (label, value) in clip_details::rows(&details.facts) {
-        let label = container(text(label.to_owned()).font_size(12.0).color(look::quiet())).width(Length::fixed(110.0));
-        grid = grid.push(row().spacing(8.0).push(label).push(text(value).font_size(12.0).color(look::text())));
+        let label = container(text(label.to_owned()).font_size(look::SMALL).color(look::quiet())).width(Length::fixed(110.0));
+        grid = grid.push(row().spacing(8.0).push(label).push(text(value).font_size(look::SMALL).color(look::text())));
     }
     page = page.push(grid);
     if details.reading {
-        page = page.push(text(clip_details::READING.to_owned()).font_size(12.0).color(look::quiet()));
+        page = page.push(text(clip_details::READING.to_owned()).font_size(look::SMALL).color(look::quiet()));
     }
-    let close = look::button(Id::new("details close"), text("Close".to_owned()).font_size(13.0))
-        .padding(Padding::from([5.0, 14.0]))
-        .on_press(|| Message::Dismiss);
-    container(page.push(row().spacing(8.0).push(close))).surface().border_radius(6.0).into()
+    container(page.push(footer().element())).surface().border_radius(6.0).into()
+}
+
+/// Close, in the Cancel role: the dialog only shows.
+pub(super) fn footer() -> Footer<Message> {
+    Footer::new().cancel("details close", "Close", Message::Dismiss)
 }

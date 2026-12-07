@@ -1,5 +1,5 @@
 Operator:     th::material_assigner::1.0
-Label:        th material assigner
+Label:        TH Material Assigner
 Path:         oplib:/th::Lop/material_assigner::1.0?th::Lop/material_assigner::1.0
 Icon:         SHELF_assign_material
 Table:        Lop

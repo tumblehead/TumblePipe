@@ -462,7 +462,7 @@ fn name_parts(name: &str) -> Option<(&str, &str)> {
     (!number.is_empty() && prefix.bytes().all(|b| b.is_ascii_alphabetic())).then_some((prefix, number))
 }
 
-/// The name New shot… offers for a shot of `sequence` (#63), given every
+/// The name New Shot… offers for a shot of `sequence` (#63), given every
 /// shot `taken` (sequence, name), made or planned: the next free one in the
 /// style the shots are named in, counting in tens. The style (the letters
 /// before the number and how many digits it has) is the commonest among

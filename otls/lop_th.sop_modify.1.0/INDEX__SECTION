@@ -1,5 +1,5 @@
 Operator:     th::sop_modify::1.0
-Label:        th sop modify
+Label:        TH SOP Modify
 Path:         oplib:/th::Lop/sop_modify::1.0?th::Lop/sop_modify::1.0
 Icon:         OBJ_geo
 Table:        Lop

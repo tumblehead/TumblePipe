@@ -1,5 +1,5 @@
 Operator:     th::import_model::1.0
-Label:        th import model
+Label:        TH Import Model
 Path:         oplib:/th::Sop/import_model::1.0?th::Sop/import_model::1.0
 Icon:         opdef:/th::Sop/import_model::1.0?IconImage
 Table:        Sop

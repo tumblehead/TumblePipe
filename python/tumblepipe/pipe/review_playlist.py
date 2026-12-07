@@ -426,15 +426,21 @@ def render_arguments(player: Path, project: str, ocio: str, edit_uri: Uri, versi
 
 def frames_arguments(
     player: Path, ocio: str, folder: Path, fps: int | None = None, expect: str = '',
+    project: str = '',
 ) -> list[str]:
     """The command line that opens the preview frames of the local farm
     batch in ``folder`` (``farm.local.previews.batch_previews``), or the
-    frames in any other folder, played as Cinedex plays a cut (#75). No
-    project: only the OCIO config they are shown through. ``fps`` is the
+    frames in any other folder, played as Cinedex plays a cut (#75),
+    through the OCIO config ``ocio``. ``fps`` is the
     rate they play at (Cinedex's 24 without); ``expect`` the frame list the
     render writes, whose frames not on disk yet show as gaps
-    (``farm.manager.frames_preview.expected_frames``)."""
-    arguments = [str(player), '--ocio', ocio, '--frames', str(folder)]
+    (``farm.manager.frames_preview.expected_frames``). ``project``, when
+    known, opens the project's cut beside the frames, in the same window
+    (#160); without it the window says there is no project."""
+    arguments = [str(player)]
+    if project:
+        arguments += ['--project', project]
+    arguments += ['--ocio', ocio, '--frames', str(folder)]
     if fps:
         arguments += ['--fps', str(int(fps))]
     if expect:
@@ -445,10 +451,12 @@ def open_preview_frames(folder: Path, fps: int | None = None, expect: str = '') 
     """Start the editor on the preview frames of the local farm batch in
     ``folder`` (the Farm Manager's "Open in player"), or on a render's
     frames (*Preview in Cinedex*, with ``fps`` and ``expect``: see
-    :func:`frames_arguments`). Raises when there is no player or no OCIO
-    config."""
+    :func:`frames_arguments`), beside the current project's cut when
+    ``$TH_PROJECT_PATH`` names one. Raises when there is no player or no
+    OCIO config."""
     player = find_player()
-    _start(player, frames_arguments(player, project_ocio(), Path(folder), fps, expect))
+    project = os.environ.get('TH_PROJECT_PATH', '').strip()
+    _start(player, frames_arguments(player, project_ocio(), Path(folder), fps, expect, project))
 
 def _current_project() -> str:
     project = os.environ.get('TH_PROJECT_PATH', '').strip()

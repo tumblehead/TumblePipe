@@ -1,5 +1,5 @@
 Operator:     th::gradient_map::1.0
-Label:        th gradient map
+Label:        TH Gradient Map
 Path:         oplib:/th::Cop/gradient_map::1.0?th::Cop/gradient_map::1.0
 Icon:         COP_th-gradient_map-1.0
 Table:        Cop

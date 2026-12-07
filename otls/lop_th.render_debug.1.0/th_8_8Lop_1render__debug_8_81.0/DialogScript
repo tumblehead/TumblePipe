@@ -3,7 +3,7 @@
 {
     name	th::render_debug::1.0
     script	th::render_debug::1.0
-    label	"th render debug"
+    label	"TH Render Debug"
 
     help {
 	""

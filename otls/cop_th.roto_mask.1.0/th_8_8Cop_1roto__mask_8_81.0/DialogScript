@@ -3,7 +3,7 @@
 {
     name	th::roto_mask::1.0
     script	th::roto_mask::1.0
-    label	"th roto mask"
+    label	"TH Roto Mask"
 
     input	source	source
     output	source	source

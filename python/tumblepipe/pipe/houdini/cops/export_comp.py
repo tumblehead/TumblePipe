@@ -629,7 +629,7 @@ def _offer_farm_submit(error: NoRenderToComp):
     )
 
 
-@button('Open Location')
+@button('Open Folder')
 def open_location(kwargs):
     node = ExportComp(kwargs['node'])
     node.open_location()

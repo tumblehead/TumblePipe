@@ -3,7 +3,7 @@
 {
     name	th::image_card::1.0
     script	th::th_image_card::1.0
-    label	"th image card"
+    label	"TH Image Card"
 
     help {
 	""

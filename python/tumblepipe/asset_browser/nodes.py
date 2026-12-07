@@ -155,15 +155,17 @@ class NodeFamily:
 
 
 def display_name(label: str) -> str:
-    """The card title for a TAB label: 'th import shot' -> 'Import Shot'.
+    """The card title for a TAB label: 'TH Import Shot' -> 'Import Shot'.
 
-    The 'th ' prefix every TumblePipe label wears is dropped; lowercase
-    words are capitalised, words with their own capitals ('LPE') are kept.
+    The prefix every TumblePipe label wears is dropped: 'TH ' since the
+    labels went Title Case (UI convention D13, #151), 'th ' before that, so
+    an older install's labels read the same. Lowercase words are
+    capitalised; words with their own capitals ('LPE') are kept.
 
-    The prefix match is case-sensitive: the prefix is always lowercase, and a
-    title whose first word is 'TH' or 'Th' must survive a second pass.
+    The prefix match takes exactly 'th' or 'TH', never 'Th': a title whose
+    first word is 'Th…' must survive a second pass.
     """
-    name = re.sub(r"^th\s+", "", label.strip())
+    name = re.sub(r"^(?:th|TH)\s+", "", label.strip())
     words = [w[:1].upper() + w[1:] if w.islower() else w for w in name.split()]
     return " ".join(words) or label
 

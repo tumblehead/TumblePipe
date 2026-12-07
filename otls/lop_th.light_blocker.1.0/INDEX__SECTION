@@ -1,5 +1,5 @@
 Operator:     th::light_blocker::1.0
-Label:        th light blocker
+Label:        TH Light Blocker
 Path:         oplib:/th::Lop/light_blocker::1.0?th::Lop/light_blocker::1.0
 Icon:         LOP_subnet
 Table:        Lop

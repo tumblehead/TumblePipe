@@ -1,5 +1,5 @@
 Operator:     th::export_comp::1.0
-Label:        th export comp
+Label:        TH Export Comp
 Path:         oplib:/th::Cop/export_comp::1.0?th::Cop/export_comp::1.0
 Icon:         $TH_PIPELINE_PATH/resources/BuildComp.png
 Table:        Cop

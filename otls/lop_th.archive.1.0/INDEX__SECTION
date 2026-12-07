@@ -1,5 +1,5 @@
 Operator:     th::archive::1.0
-Label:        th archive
+Label:        TH Archive
 Path:         oplib:/th::Lop/archive::1.0?th::Lop/archive::1.0
 Icon:         LOP_subnet
 Table:        Lop

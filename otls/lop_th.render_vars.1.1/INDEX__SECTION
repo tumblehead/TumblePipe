@@ -1,5 +1,5 @@
 Operator:     th::render_vars::1.1
-Label:        th render vars
+Label:        TH Render Vars
 Path:         oplib:/th::Lop/render_vars::1.1?th::Lop/render_vars::1.1
 Icon:         $TH_PIPELINE_PATH/resources/BuildComp.png
 Table:        Lop

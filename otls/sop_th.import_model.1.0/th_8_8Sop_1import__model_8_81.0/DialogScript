@@ -3,7 +3,7 @@
 {
     name	th::import_model::1.0
     script	th::import_model::1.0
-    label	"th import model"
+    label	"TH Import Model"
 
     help {
 	""
@@ -99,7 +99,7 @@
         }
         parm {
             name    "unpack"
-            label   "Unpack To Polygons"
+            label   "Unpack to Polygons"
             type    toggle
             default { "1" }
         }
@@ -138,7 +138,7 @@
         }
         parm {
             name    "open_location"
-            label   "Open Location"
+            label   "Open Folder"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.sops.import_model as th_node; th_node.open_location(kwargs)" }

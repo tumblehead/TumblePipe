@@ -3,7 +3,7 @@
 {
     name	th::export_asset::1.0
     script	th::export_asset::1.0
-    label	"th export asset"
+    label	"TH Export Asset"
 
     help {
 	""
@@ -40,7 +40,7 @@
         }
         parm {
             name    "thumbnail_as_icon"
-            label   "Set Thumbnail As Icon"
+            label   "Set Thumbnail as Icon"
             type    toggle
             default { "0" }
             parmtag { "script_callback_language" "python" }

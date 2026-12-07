@@ -1,5 +1,5 @@
 Operator:     th::cache::1.0
-Label:        th cache
+Label:        TH Cache
 Path:         oplib:/th::Lop/cache::1.0?th::Lop/cache::1.0
 Icon:         opdef:/th::Lop/cache::1.0?IconImage
 Table:        Lop

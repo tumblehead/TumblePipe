@@ -168,7 +168,7 @@ impl<M: Clone> Widget<M> for Ladder<M> {
             let picked = i == grip.row;
             let words = if picked { format!("{}", rounded(grip.value, self.number.decimals)) } else { format!("{step}") };
             let style = BoxStyle::solid(if picked { look::band() } else { look::panel() }).with_border(1.0, look::rule());
-            let label = TextNode::new(words, bounds, 12.0, if picked { look::text() } else { look::quiet() })
+            let label = TextNode::new(words, bounds, look::SMALL, if picked { look::text() } else { look::quiet() })
                 .with_align(Horizontal::Center)
                 .with_valign(Vertical::Center);
             rows.push(RenderNode::panel(bounds, style, vec![RenderNode::text(label)]));

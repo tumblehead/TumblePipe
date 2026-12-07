@@ -3,7 +3,7 @@
 {
     name	th::cop_paint::1.0
     script	th::cop_paint::1.0
-    label	"th cop paint"
+    label	"TH COP Paint"
 
     input	source	source
     output	source	source

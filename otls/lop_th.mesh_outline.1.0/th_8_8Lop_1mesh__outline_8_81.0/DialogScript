@@ -3,7 +3,7 @@
 {
     name	th::mesh_outline::1.0
     script	th::mesh_outline::1.0
-    label	"th mesh outline"
+    label	"TH Mesh Outline"
 
     help {
 	""
@@ -70,7 +70,7 @@
         }
         parm {
             name    "outputmin"
-            label   "Shrink near Intersection"
+            label   "Shrink Near Intersection"
             type    float
             default { "0.1547" }
             range   { 0 1 }
@@ -87,7 +87,7 @@
         }
         parm {
             name    "thickness_mult2"
-            label   "Shrink Near Concavavity"
+            label   "Shrink Near Concavity"
             type    float
             default { "0" }
             range   { 0! 1! }
@@ -370,7 +370,7 @@
 
         parm {
             name    "texture_mode"
-            label   "Texture mode"
+            label   "Texture Mode"
             type    buttonstrip
             default { "0" }
             menureplace {

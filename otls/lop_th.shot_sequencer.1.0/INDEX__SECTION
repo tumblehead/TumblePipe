@@ -1,5 +1,5 @@
 Operator:     th::shot_sequencer::1.0
-Label:        th shot sequencer
+Label:        TH Shot Sequencer
 Path:         oplib:/th::Lop/shot_sequencer::1.0?th::Lop/shot_sequencer::1.0
 Icon:         ROP_prepost
 Table:        Lop

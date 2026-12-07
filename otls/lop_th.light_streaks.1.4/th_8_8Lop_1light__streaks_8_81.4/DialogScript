@@ -3,7 +3,7 @@
 {
     name	th::light_streaks::1.4
     script	th::th_light_streaks::1.0
-    label	"th light streaks"
+    label	"TH Light Streaks"
 
     help {
 	""
@@ -345,7 +345,7 @@
             }
             parm {
                 name    "blend_with_normal"
-                label   "Blend With Normal"
+                label   "Blend with Normal"
                 type    float
                 default { "0" }
                 range   { 0! 1! }

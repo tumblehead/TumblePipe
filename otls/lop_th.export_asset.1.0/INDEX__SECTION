@@ -1,5 +1,5 @@
 Operator:     th::export_asset::1.0
-Label:        th export asset
+Label:        TH Export Asset
 Path:         oplib:/th::Lop/export_asset::1.0?th::Lop/export_asset::1.0
 Icon:         LOP_componentoutput
 Table:        Lop

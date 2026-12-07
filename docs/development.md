@@ -1486,8 +1486,12 @@ The tests:
   (change the reading rules on both sides, in its module docs);
   `cinedex/src/previews.rs` is what the editor makes of them;
   `cinedex --frames <path> [--fps N] [--expect <frame list>]` opens
-  `frames_view.rs`, the preview window (a batch's ready previews, a
-  folder's frames, or one frame), which opens no project. `reel.rs` lays
+  `frames_view.rs`, the preview pane (a batch's ready previews, a
+  folder's frames, or one frame), hosted as the editor's Frames mode
+  (#160): `Editor::with_frames` holds it, `Message::Frames` carries its
+  messages (boxed), and its view, commands and subscription reach the
+  editor through primer's `Element::map` / `Command::map` /
+  `Subscription::map`; the project, if any, opens beside it. `reel.rs` lays
   the frames out as slots (`Fill`: a batch's back to back, a folder's
   first-to-last span or the `--expect` list, gaps for the missing) and
   holds the `Transport` (play, loop, step, fps clock, waiting on a frame
@@ -1702,7 +1706,7 @@ The tests:
   `delete_label`, `colours`, `rename_problem`), driven end to end by
   `wiring_tests/track_menu.rs`. `th_edit::follow` does not follow a clip
   to a look-alike a ripple delete or an insert may have made (see its
-  module rules). In the preview window (`frames_view.rs`) a bare Up is a
+  module rules). In the preview pane (`frames_view.rs`) a bare Up is a
   second play/pause key and `play_tip` names both; the editor's Up stays
   Newer Version;
   `editor/clip_fields.rs` is the strip of the selected clip's fades and

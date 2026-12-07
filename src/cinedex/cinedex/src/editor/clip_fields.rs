@@ -297,10 +297,10 @@ pub(crate) struct FieldShown {
 /// nothing selected, and the tracks jumped). A field that takes no typing
 /// is greyed, with no value ladder.
 pub(crate) fn fields_row(fields: [FieldShown; 7], reset: Option<Op<Source>>, hint: &str) -> Element<Message> {
-    let label = |w: &str| text(w.to_owned()).font_size(12.0).color(look::quiet());
+    let label = |w: &str| text(w.to_owned()).font_size(look::SMALL).color(look::quiet());
     let [fade_in, fade_out, opacity, x, y, scale, rotation] = fields;
     let field = |id: &'static str, which: ClipField, f: FieldShown| -> Element<Message> {
-        let input = text_input(Id::new(id), f.value.clone()).font_size(12.0).width(Length::fixed(56.0));
+        let input = text_input(Id::new(id), f.value.clone()).font_size(look::SMALL).width(Length::fixed(56.0));
         if !f.enabled {
             return input.disabled(true).into();
         }
@@ -352,7 +352,7 @@ pub(crate) fn fields_row(fields: [FieldShown; 7], reset: Option<Op<Source>>, hin
 /// player's keys keep working after a click.
 fn reset_button(reset: Option<Op<Source>>) -> Element<Message> {
     let colour = if reset.is_some() { look::text() } else { look::quiet() };
-    let button = look::button(Id::new("transform reset"), text("Reset").font_size(12.0).color(colour))
+    let button = look::button(Id::new("transform reset"), text("Reset").font_size(look::SMALL).color(colour))
         .padding(Padding::from([3.0, 8.0]))
         .focusable(false);
     match reset {

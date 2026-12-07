@@ -3,7 +3,7 @@
 {
     name	th::export_rig::1.0
     script	th::th_export_rig::1.0
-    label	"th export rig"
+    label	"TH Export Rig"
 
     help {
 	""
@@ -66,7 +66,7 @@
 
         parm {
             name    "export"
-            label   "Export"
+            label   "Publish"
             type    button
             default { "0" }
             parmtag { "script_callback" "import tumblepipe.pipe.houdini.sops.export_rig as th_node; th_node.execute(kwargs)" }

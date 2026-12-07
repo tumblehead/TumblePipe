@@ -4,7 +4,7 @@ The farm collapse job (``farm/workers/collapse_houdini.py``) runs this in
 hython after snapshotting the asset's staged build: a scene of two nodes, a
 Sublayer LOP reading the snapshot and ``th::lookdev_studio`` with its
 Selection > Primitives on the asset and its batch-render switch on, which is
-the scene a studio's own Submit Render To Farm saves. The export job then
+the scene a studio's own Submit saves. The export job then
 exports that studio exactly as it exports a lookdev workfile's
 (``farm/workers/export_houdini.py``), so a Farm Submit turntable and a
 lookdev one share their camera, lights, backdrop, render vars and the

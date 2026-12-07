@@ -168,7 +168,9 @@ When it stays on "Opening…":
   with the report.
 - The viewer says "Nothing to open: …": the edit or the OCIO config could
   not be read, and the line says why. Close the window and open another
-  edit.
+  edit. When it says no project or no OCIO config was given, Cinedex was
+  started outside a project: start it from Houdini or the Asset Browser, or
+  give it `--project` and `--ocio` (or set `TH_PROJECT_PATH` and `OCIO`).
 
 ### Cinedex's Open in Houdini starts a new Houdini instead of using mine
 

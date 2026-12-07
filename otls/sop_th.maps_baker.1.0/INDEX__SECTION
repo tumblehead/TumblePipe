@@ -1,5 +1,5 @@
 Operator:     th::maps_baker::1.0
-Label:        th maps baker
+Label:        TH Maps Baker
 Path:         oplib:/th::Sop/maps_baker::1.0?th::Sop/maps_baker::1.0
 Icon:         $TH_PIPELINE_PATH/resources/MapsBaker.png
 Table:        Sop

@@ -1,5 +1,5 @@
 Operator:     th::rename_packed::1.0
-Label:        th rename packed
+Label:        TH Rename Packed
 Path:         oplib:/th::Sop/rename_packed::1.0?th::Sop/rename_packed::1.0
 Icon:         SOP_subnet
 Table:        Sop

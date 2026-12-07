@@ -3,7 +3,7 @@
 {
     name	th::rename_packed::1.0
     script	th::rename_packed::1.0
-    label	"th rename packed"
+    label	"TH Rename Packed"
 
     help {
 	""

@@ -1,5 +1,5 @@
 Operator:     th::layer_split::1.0
-Label:        th layer split
+Label:        TH Layer Split
 Path:         oplib:/th::Lop/layer_split::1.0?th::Lop/layer_split::1.0
 Icon:         LOP_subnet
 Table:        Lop

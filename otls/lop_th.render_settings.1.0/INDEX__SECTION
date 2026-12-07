@@ -1,5 +1,5 @@
 Operator:     th::render_settings::1.0
-Label:        th render settings
+Label:        TH Render Settings
 Path:         oplib:/th::Lop/render_settings::1.0?th::Lop/render_settings::1.0
 Icon:         $TH_PIPELINE_PATH/resources/ExportRenderPreset.png
 Table:        Lop

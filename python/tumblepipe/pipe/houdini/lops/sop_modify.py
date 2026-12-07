@@ -294,7 +294,7 @@ class SopModify(FrameRangeNode, ns.Node):
 def create(scene, name):
     return ns.create_node(scene, name, SopModify, 'sop_modify')
 
-@button('Sop Modify')
+@button('SOP Modify')
 def latest(kwargs):
     raw_node = kwargs['node']
     node = SopModify(raw_node)
@@ -303,13 +303,13 @@ def latest(kwargs):
     latest_version_name = version_names[-1]
     node.set_version_name(latest_version_name)
 
-@button('Sop Modify')
+@button('SOP Modify')
 def cache(kwargs):
     raw_node = kwargs['node']
     node = SopModify(raw_node)
     node.cache()
 
-@button('Sop Modify')
+@button('SOP Modify')
 def load(kwargs):
     raw_node = kwargs['node']
     node = SopModify(raw_node)

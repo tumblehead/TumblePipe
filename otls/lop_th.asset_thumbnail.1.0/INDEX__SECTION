@@ -1,5 +1,5 @@
 Operator:     th::asset_thumbnail::1.0
-Label:        th asset thumbnail
+Label:        TH Asset Thumbnail
 Path:         oplib:/th::Lop/asset_thumbnail::1.0?th::Lop/asset_thumbnail::1.0
 Icon:         SHELF_generate_thumbnail
 Table:        Lop

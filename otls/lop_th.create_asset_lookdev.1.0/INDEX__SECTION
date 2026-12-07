@@ -1,5 +1,5 @@
 Operator:     th::create_asset_lookdev::1.0
-Label:        th create asset lookdev
+Label:        TH Create Asset Lookdev
 Path:         oplib:/th::Lop/create_asset_lookdev::1.0?th::Lop/create_asset_lookdev::1.0
 Icon:         LOP_componentmaterial
 Table:        Lop

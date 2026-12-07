@@ -25,6 +25,7 @@ use th_pipe::Project;
 use th_pipe::edits::EditSources;
 
 use super::file_dialogs::Dialog;
+use super::footer::Footer;
 use super::{Editor, Message, ProjectPaths};
 use crate::export;
 use crate::look;
@@ -524,13 +525,22 @@ impl Editor {
 
 /// The dialog's page.
 pub(super) fn element(dialog: &TimelineDialog) -> Element<Message> {
-    let heading = |w: &str| text(w.to_owned()).font_size(16.0).color(look::text());
-    let label = |w: &str| text(w.to_owned()).font_size(12.0).color(look::quiet());
+    let (page, buttons) = parts(dialog);
+    let page = if buttons.is_empty() { page } else { page.push(buttons.element()) };
+    container(page).surface().border_radius(6.0).into()
+}
+
+/// The dialog's page and its buttons (none while it runs).
+fn parts(dialog: &TimelineDialog) -> (Column<Message>, Footer<Message>) {
+    let heading = |w: &str| text(w.to_owned()).font_size(look::TITLE).semibold().color(look::text());
+    let label = |w: &str| text(w.to_owned()).font_size(look::SMALL).color(look::quiet());
     let choice = |id: &'static str, w: &str, m: TimelineMessage| {
-        look::button(Id::new(id), text(w.to_owned()).font_size(13.0)).padding(Padding::from([5.0, 14.0])).on_press(move || wrap(m.clone()))
+        look::button(Id::new(id), text(w.to_owned()).font_size(look::BODY))
+            .padding(Padding::from([5.0, 14.0]))
+            .on_press(move || wrap(m.clone()))
     };
     let mut page = column().spacing(8.0).padding(16.0).width(Length::fixed(620.0));
-    let mut buttons = row().spacing(8.0);
+    let mut buttons = Footer::new();
     match dialog {
         TimelineDialog::Setup { path, format, collect, sequences, problem, choosing } => {
             let index = FORMATS.iter().position(|f| f == format).unwrap_or(0);
@@ -562,7 +572,7 @@ pub(super) fn element(dialog: &TimelineDialog) -> Element<Message> {
                         .spacing(8.0)
                         .align_y(Vertical::Center)
                         .push(look::tick_box(Id::new("timeline collect"), collecting, |on| wrap(TimelineMessage::Collect(on))))
-                        .push(text(collect_words).font_size(12.0).color(look::text())),
+                        .push(text(collect_words).font_size(look::SMALL).color(look::text())),
                 );
             match format {
                 Format::Xml => {
@@ -578,24 +588,24 @@ pub(super) fn element(dialog: &TimelineDialog) -> Element<Message> {
                 Format::Otio if !collecting => {
                     page = page.push(
                         text("Resolve takes movies that share a file name for one movie, and every playblast is vNNNN.mp4: collect them.")
-                            .font_size(12.0)
+                            .font_size(look::SMALL)
                             .color(look::caution()),
                     );
                 }
                 Format::Otio => {}
             }
             if output_path(path, *format).is_ok_and(|p| p.is_file()) {
-                page = page.push(text("A file is there already: the export replaces it.").font_size(12.0).color(look::caution()));
+                page = page.push(text("A file is there already: the export replaces it.").font_size(look::SMALL).color(look::caution()));
             }
             if let Some(problem) = problem {
-                page = page.push(text(problem.clone()).font_size(12.0).color(look::error()));
+                page = page.push(text(problem.clone()).font_size(look::SMALL).color(look::error()));
             }
             if *choosing {
                 page = page.push(label("Choose where in the Save dialog…"));
             } else {
-                buttons = buttons.push(choice("ok", "Export", TimelineMessage::Start));
+                buttons = buttons.primary("ok", "Export", wrap(TimelineMessage::Start));
             }
-            buttons = buttons.push(choice("cancel", "Cancel", TimelineMessage::Close));
+            buttons = buttons.cancel("cancel", "Cancel", wrap(TimelineMessage::Close));
         }
         TimelineDialog::Running { path } => {
             page = page
@@ -607,32 +617,46 @@ pub(super) fn element(dialog: &TimelineDialog) -> Element<Message> {
             page = page
                 .push(heading("Timeline exported"))
                 .push(label(&exported.path.display().to_string()))
-                .push(text(exported.carried.clone()).font_size(12.0).color(look::text()));
+                .push(text(exported.carried.clone()).font_size(look::SMALL).color(look::text()));
             if exported.notes.is_empty() {
                 page = page.push(label("Nothing was dropped or approximated."));
             }
             for note in &exported.notes {
-                page = page.push(text(note.clone()).font_size(12.0).color(look::caution()));
+                page = page.push(text(note.clone()).font_size(look::SMALL).color(look::caution()));
             }
             let import = match exported.format {
                 Format::Xml => "Resolve: File > Import > Timeline. Premiere Pro: File > Import.",
                 Format::Otio => "Resolve: File > Import > Timeline.",
             };
             page = page.push(label(import));
-            buttons = buttons.push(choice("reveal", "Show in Folder", TimelineMessage::Reveal)).push(choice(
+            buttons = buttons.extra("reveal", "Show in Folder", wrap(TimelineMessage::Reveal)).cancel(
                 "ok",
                 "Close",
-                TimelineMessage::Close,
-            ));
+                wrap(TimelineMessage::Close),
+            );
         }
     }
-    container(page.push(buttons)).surface().border_radius(6.0).into()
+    (page, buttons)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// "Timeline exported": Show in Folder far left, Close at the right;
+    /// while it runs there are no buttons.
+    #[test]
+    fn timeline_exported_closes_at_the_right() {
+        let done =
+            TimelineDialog::Done(Exported { path: "cut.xml".into(), format: Format::Xml, carried: String::new(), notes: Vec::new() });
+        let footer = parts(&done).1;
+        let order = footer.order();
+        assert!(super::super::footer::tests::follows_the_rule(&order).is_ok(), "{order:?}");
+        let words: Vec<&str> = order.iter().map(|(_, w)| *w).collect();
+        assert_eq!(words, ["Show in Folder", "Close"]);
+        assert!(parts(&TimelineDialog::Running { path: "cut.xml".into() }).1.is_empty());
+    }
     use th_edit::document::{FrozenSource, FrozenTake, TakeKind, Track, Version, VideoClip};
     use th_playlist::Media;
 

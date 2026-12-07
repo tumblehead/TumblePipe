@@ -126,43 +126,6 @@ pub(crate) fn startup_mark(step: &str) {
     eprintln!("cinedex startup: {:>7.3} s  {step}", start.elapsed().as_secs_f64());
 }
 
-/// The window shown when there is nothing to open, saying why.
-struct Failed {
-    message: String,
-}
-
-impl Application for Failed {
-    type Message = ();
-
-    fn windows(&self) -> Vec<window::Window> {
-        vec![
-            window::Window::new(window::Id::MAIN)
-                .title("Cinedex")
-                .app_id(crate::APP_ID)
-                .size(Size::new(720.0, 240.0))
-                .theme(display::theme()),
-        ]
-    }
-
-    fn update(&mut self, _message: ()) -> Command<()> {
-        app_icon::apply();
-        Command::none()
-    }
-
-    fn subscription(&self) -> Subscription<()> {
-        primer::subscription::channel(primer::subscription::hash_id(&"cinedex failed start"), 1, move |sender| async move {
-            let mut sender = sender;
-            let _ = sender.try_send(());
-            futures::future::pending::<()>().await;
-        })
-    }
-
-    fn view(&self, _window: window::Id) -> Element<()> {
-        let words = text(format!("Nothing to open: {}", self.message)).font_size(14.0).color(look::error());
-        container(words).padding(16.0).width(Length::Fill).height(Length::Fill).align_x(Horizontal::Center).align_y(Vertical::Center).into()
-    }
-}
-
 const USAGE: &str = "usage: cinedex [--project <root>] [--ocio <config>] [--edit entity:/edits/<name>[@vNNNN] [--view <shot uri> [--at <frame>]] | --shots <shot uri>... | --render entity:/edits/<name>@vNNNN --out <dir> | --shot-audio entity:/edits/<name>[@vNNNN | @vNNNN_working] --shot <shot uri> --out <wav> [--tracks <A1 | name,...>] [--first <frame> --last <frame>] | --mcp | --frames <batch folder | frames folder | frame | movie> [--fps <rate>] [--expect <frame list>]]";
 
 /// What the arguments ask the editor for.
@@ -294,20 +257,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(2);
         }
     };
-    let paths_and_ocio = || {
-        let root = match &args.project {
-            Some(root) => root.clone(),
-            None => std::env::var_os("TH_PROJECT_PATH")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .ok_or("no --project and $TH_PROJECT_PATH is not set")?,
-        };
-        let ocio = match &args.ocio {
-            Some(ocio) => ocio.clone(),
-            None => std::env::var("OCIO").ok().filter(|v| !v.trim().is_empty()).ok_or("no --ocio and $OCIO is not set")?,
-        };
-        Ok::<_, String>((editor::ProjectPaths::at(&root), ocio))
-    };
+    let paths_and_ocio =
+        || project_and_ocio(&args, |key| std::env::var_os(key)).map(|(root, ocio)| (editor::ProjectPaths::at(&root), ocio));
     if args.mcp {
         let project = args.project.clone().or_else(|| std::env::var_os("TH_PROJECT_PATH").filter(|v| !v.is_empty()).map(PathBuf::from));
         mcp::run(project.as_deref())?;
@@ -369,13 +320,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let reel = source.read_or_wait()?;
             Ok::<_, String>(frames_view::FramesView::new(source, reel, colour, args.fps.unwrap_or(24)))
         })();
-        match opened {
-            Ok(view) => run(view, Setup::default())?,
+        // One window (#160): the frames in the editor's Frames mode, beside
+        // the project's cut when there is a project, else beside its
+        // "Nothing to open". Frames that do not open are what the window
+        // says, and keeps saying: its empty state, not a cut nobody asked
+        // for.
+        let editor = match opened {
+            Ok(view) => match paths_and_ocio() {
+                Ok((paths, ocio)) => editor::Editor::opening(paths, ocio, editor::opening::Request::default())?,
+                Err(why) => editor::Editor::nothing_to_open(why)?,
+            }
+            .with_frames(view),
             Err(message) => {
                 eprintln!("cinedex: {message}");
-                run(Failed { message }, Setup::default())?;
+                editor::Editor::nothing_to_open(format!("the frames did not open: {message}"))?
             }
-        }
+        };
+        run(editor, Setup::default())?;
         return Ok(());
     }
     startup_mark("launched");
@@ -395,10 +356,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(editor) => run(editor, Setup::default())?,
         Err(message) => {
             eprintln!("cinedex: {message}");
-            run(Failed { message }, Setup::default())?;
+            // The editor's own empty state says why (#160).
+            run(editor::Editor::nothing_to_open(message)?, Setup::default())?;
         }
     }
     Ok(())
+}
+
+/// The project root and OCIO config the editor opens with: the flags,
+/// else `$TH_PROJECT_PATH` and `$OCIO` as `env` gives them, an empty (or,
+/// for OCIO, blank) value counting as unset; or what is missing.
+fn project_and_ocio(args: &Args, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<(PathBuf, String), String> {
+    let root = match &args.project {
+        Some(root) => root.clone(),
+        None => {
+            env("TH_PROJECT_PATH").filter(|v| !v.is_empty()).map(PathBuf::from).ok_or("no --project and $TH_PROJECT_PATH is not set")?
+        }
+    };
+    let ocio = match &args.ocio {
+        Some(ocio) => ocio.clone(),
+        None => env("OCIO").and_then(|v| v.into_string().ok()).filter(|v| !v.trim().is_empty()).ok_or("no --ocio and $OCIO is not set")?,
+    };
+    Ok((root, ocio))
 }
 
 #[cfg(test)]
@@ -482,6 +461,35 @@ mod tests {
                 parsed,
                 Args { project: Some(PathBuf::from(root)), ocio: Some(ocio.into()), edit: Some(edit.into()), ..Args::default() }
             );
+        }
+    }
+
+    proptest::proptest! {
+        /// The flags come before the environment; an empty
+        /// `$TH_PROJECT_PATH` or a blank `$OCIO` counts as unset; and what
+        /// is missing is named, the project first (#160: the editor's
+        /// "Nothing to open" says it).
+        #[test]
+        fn the_project_and_ocio_come_from_the_flags_then_the_environment(
+            flag_root in proptest::option::of("[a-z]{1,6}"),
+            env_root in proptest::option::of("[a-z]{0,6}"),
+            flag_ocio in proptest::option::of("[a-z]{1,6}"),
+            env_ocio in proptest::option::of("[a-z ]{0,6}"),
+        ) {
+            let args = Args { project: flag_root.clone().map(PathBuf::from), ocio: flag_ocio.clone(), ..Args::default() };
+            let env = |key: &str| match key {
+                "TH_PROJECT_PATH" => env_root.clone().map(std::ffi::OsString::from),
+                "OCIO" => env_ocio.clone().map(std::ffi::OsString::from),
+                _ => None,
+            };
+            let got = project_and_ocio(&args, env);
+            let root = flag_root.or(env_root.filter(|v| !v.is_empty()));
+            let ocio = flag_ocio.or(env_ocio.filter(|v| !v.trim().is_empty()));
+            match (root, ocio) {
+                (Some(root), Some(ocio)) => proptest::prop_assert_eq!(got, Ok((PathBuf::from(root), ocio))),
+                (None, _) => proptest::prop_assert_eq!(got, Err("no --project and $TH_PROJECT_PATH is not set".to_string())),
+                (Some(_), None) => proptest::prop_assert_eq!(got, Err("no --ocio and $OCIO is not set".to_string())),
+            }
         }
     }
 }

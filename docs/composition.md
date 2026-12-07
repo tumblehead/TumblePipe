@@ -763,7 +763,7 @@ asset into the export instead of re-referencing it, set the import node's
 
 ## Department exclusion
 
-The *Exclude departments* setting on the import nodes filters the staged
+The *Exclude Departments* setting on the import nodes filters the staged
 layer stack per department, and applies through nesting: excluding
 `lookdev` when importing a set also drops the lookdev layers of every
 nested asset.

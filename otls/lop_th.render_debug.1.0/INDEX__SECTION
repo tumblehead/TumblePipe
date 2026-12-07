@@ -1,5 +1,5 @@
 Operator:     th::render_debug::1.0
-Label:        th render debug
+Label:        TH Render Debug
 Path:         oplib:/th::Lop/render_debug::1.0?th::Lop/render_debug::1.0
 Icon:         $TH_PIPELINE_PATH/resources/RenderDebug.png
 Table:        Lop

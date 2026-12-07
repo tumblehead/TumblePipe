@@ -1,5 +1,5 @@
 Operator:     th::create_model::1.0
-Label:        th create model
+Label:        TH Create Model
 Path:         oplib:/th::Lop/create_model::1.0?th::Lop/create_model::1.0
 Icon:         opdef:/th::Lop/create_model::1.0?IconImage
 Table:        Lop

@@ -1,5 +1,5 @@
 Operator:     th::material::1.0
-Label:        th material
+Label:        TH Material
 Path:         oplib:/th::Lop/material::1.0?th::Lop/material::1.0
 Icon:         VIEW_obj_material
 Table:        Lop

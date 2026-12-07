@@ -3,7 +3,7 @@
 {
     name	th::create_asset_lookdev::1.0
     script	th::create_asset_model::1.0
-    label	"th create asset lookdev"
+    label	"TH Create Asset Lookdev"
 
     help {
 	""

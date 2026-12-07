@@ -1,5 +1,5 @@
 Operator:     th::cop_material_library::1.0
-Label:        th cop material library
+Label:        TH COP Material Library
 Path:         oplib:/th::Lop/cop_material_library::1.0?th::Lop/cop_material_library::1.0
 Icon:         NETWORKS_mat
 Table:        Lop

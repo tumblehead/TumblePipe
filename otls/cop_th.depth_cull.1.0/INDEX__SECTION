@@ -1,5 +1,5 @@
 Operator:     th::depth_cull::1.0
-Label:        th depth cull
+Label:        TH Depth Cull
 Path:         oplib:/th::Cop/depth_cull::1.0?th::Cop/depth_cull::1.0
 Icon:         COP_th-depth_cull-1.0
 Table:        Cop

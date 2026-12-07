@@ -40,7 +40,7 @@ pub(super) const PANEL_WIDTH: f32 = 300.0;
 
 /// A section's heading in the panel.
 fn heading(words: impl Into<String>) -> Text {
-    text(words).font_size(11.0).color(look::quiet()).width(Length::Fill)
+    text(words).font_size(look::TINY).color(look::quiet()).width(Length::Fill)
 }
 
 /// The comments among `marks`, oldest first (then by name, so two made the
@@ -348,7 +348,7 @@ impl Editor {
         let target = self.review_target();
         let reviewable = target.is_some();
         let act = |id: &'static str, words: &'static str, message: ReviewMessage, enabled: bool| {
-            let press = look::button(Id::new(id), text(words).font_size(12.0)).padding(Padding::from([2.0, 8.0])).focusable(false);
+            let press = look::button(Id::new(id), text(words).font_size(look::SMALL)).padding(Padding::from([2.0, 8.0])).focusable(false);
             if enabled { press.on_press(move || send(message.clone())) } else { press }
         };
 
@@ -356,7 +356,7 @@ impl Editor {
             tooltip(Id::new("review done tip"), act("review done", "Done", ReviewMessage::Mode(false), true), "Leave review mode (D)");
         let title = row()
             .align_y(Vertical::Center)
-            .push(text("Review").font_size(14.0).color(look::text()))
+            .push(text("Review").font_size(look::BODY).color(look::text()))
             .push(space(Length::Fill, Length::Shrink))
             .push(done);
 
@@ -382,7 +382,7 @@ impl Editor {
         let size = row()
             .spacing(8.0)
             .align_y(Vertical::Center)
-            .push(text(format!("Size {:.0}", brush.size)).font_size(12.0).color(look::quiet()).width(Length::fixed(48.0)))
+            .push(text(format!("Size {:.0}", brush.size)).font_size(look::SMALL).color(look::quiet()).width(Length::fixed(48.0)))
             .push(
                 slider(Id::new("review size"), model::SIZE_MIN..=model::SIZE_MAX, brush.size, |v| send(ReviewMessage::Size(v)))
                     .step(1.0)
@@ -392,7 +392,7 @@ impl Editor {
             .spacing(6.0)
             .align_y(Vertical::Center)
             .push(look::tick_box(Id::new("review pressure"), brush.pressure, |on| send(ReviewMessage::Pressure(on))).focusable(false))
-            .push(text("Pen pressure sets the width").font_size(12.0).color(look::quiet()));
+            .push(text("Pen pressure sets the width").font_size(look::SMALL).color(look::quiet()));
         let actions = row()
             .spacing(6.0)
             .push(act("review undo", "Undo", ReviewMessage::Undo, self.review.can_undo()))
@@ -411,14 +411,14 @@ impl Editor {
         let mut thread = column().spacing(10.0).width(Length::Fill);
         if comments.is_empty() {
             let words = if reviewable { "No comments on this frame yet." } else { "Nothing to review here." };
-            thread = thread.push(text(words).font_size(12.0).color(look::quiet()));
+            thread = thread.push(text(words).font_size(look::SMALL).color(look::quiet()));
         }
         let editing_name = self.review.draft.editing.as_ref().map(|(_, n)| n.clone());
         for mark in &comments {
             let Body::Note(note) = &mark.body else { continue };
             let name = mark.file_name();
             let small = |id: String, words: &'static str, tip: &'static str, message: Message| {
-                let press = look::button(Id::new(id.clone()), text(words).font_size(11.0))
+                let press = look::button(Id::new(id.clone()), text(words).font_size(look::TINY))
                     .padding(Padding::from([1.0, 6.0]))
                     .focusable(false)
                     .on_press(move || message.clone());
@@ -427,8 +427,8 @@ impl Editor {
             let head = row()
                 .spacing(6.0)
                 .align_y(Vertical::Center)
-                .push(text(model::who(&mark.author)).font_size(12.0).semibold().color(look::text()))
-                .push(text(model::ago(mark.created, now)).font_size(11.0).color(look::quiet()))
+                .push(text(model::who(&mark.author)).font_size(look::SMALL).semibold().color(look::text()))
+                .push(text(model::ago(mark.created, now)).font_size(look::TINY).color(look::quiet()))
                 .push(space(Length::Fill, Length::Shrink))
                 .push(small(
                     format!("edit note {name}"),
@@ -442,20 +442,24 @@ impl Editor {
                     "Delete this comment",
                     send(ReviewMessage::DeleteNote(name.clone())),
                 ));
-            let mut card =
-                column().spacing(3.0).push(head).push(text(note.text.clone()).font_size(13.0).color(look::text()).width(Length::Fill));
+            let mut card = column()
+                .spacing(3.0)
+                .push(head)
+                .push(text(note.text.clone()).font_size(look::BODY).color(look::text()).width(Length::Fill));
             if let Some((when, by)) = &note.edited {
-                card = card
-                    .push(text(format!("changed by {} {}", model::who(by), model::ago(*when, now))).font_size(10.0).color(look::quiet()));
+                card = card.push(
+                    text(format!("changed by {} {}", model::who(by), model::ago(*when, now))).font_size(look::TINY).color(look::quiet()),
+                );
             }
-            let mut boxed = container(card)
+            // A card (the theme's `bg_card`) on the panel, which is the same
+            // grey: its hairline is what sets it off.
+            let editing_this = editing_name.as_deref() == Some(name.as_str());
+            let boxed = container(card)
                 .padding(Padding::from([6.0, 8.0]))
                 .width(Length::Fill)
-                .background(Color::from_rgb8(30, 30, 30))
+                .background(crate::display::theme().bg_card)
+                .border(1.0, if editing_this { look::review() } else { look::rule() })
                 .border_radius(4.0);
-            if editing_name.as_deref() == Some(name.as_str()) {
-                boxed = boxed.border(1.0, look::review());
-            }
             thread = thread.push(boxed);
         }
 
@@ -466,8 +470,10 @@ impl Editor {
             (true, false, false) => "Reply",
             (false, false, _) => "Nothing to review here",
         };
-        let mut field =
-            text_input(Id::new("review note"), self.review.draft.text.clone()).placeholder(placeholder).font_size(12.0).width(Length::Fill);
+        let mut field = text_input(Id::new("review note"), self.review.draft.text.clone())
+            .placeholder(placeholder)
+            .font_size(look::SMALL)
+            .width(Length::Fill);
         if reviewable || editing {
             field = field.on_input(|t| send(ReviewMessage::Draft(t))).on_submit(|| send(ReviewMessage::Post));
         }

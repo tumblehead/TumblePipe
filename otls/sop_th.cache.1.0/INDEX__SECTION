@@ -1,5 +1,5 @@
 Operator:     th::cache::1.0
-Label:        th cache
+Label:        TH Cache
 Path:         oplib:/th::Sop/cache::1.0?th::Sop/cache::1.0
 Icon:         $TH_PIPELINE_PATH/resources/Cache.png
 Table:        Sop

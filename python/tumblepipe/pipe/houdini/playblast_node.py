@@ -1,5 +1,5 @@
 """What the SOP and LOP th::playblast nodes share: the Camera parm, the
-labels, View Latest and Open Location.
+labels, Open Latest and Open Folder.
 
 Each node says where its stage is (``_get_stage_root``); the rest reads the
 node's shot and department the way EntityNode resolves them.
@@ -90,7 +90,13 @@ class PlayblastNodeMixin:
     # The movies
 
     def view_latest(self):
-        """Open the newest playblast, or say there is none."""
+        """Open Latest: this node's newest playblast movie, the exact file,
+        in Cinedex (``cinedex --frames <movie>``, at the scene's rate) (#151). Playing the shot in its edit
+        (``play_shots``) was tried first and showed the edit's take instead,
+        a render where there was one (live check, 2026-12-07). When Cinedex
+        cannot start (not installed, no OCIO config) the movie opens in the
+        OS player and the status bar says why. No playblast yet: a message
+        saying so."""
         entity_uri = self.require_entity_uri()
         department_name = self.require_department_name()
         latest_path = get_latest_playblast_path(entity_uri, department_name)
@@ -100,6 +106,21 @@ class PlayblastNodeMixin:
                 title='Playblast',
                 severity=hou.severityType.Message
             )
+        from tumblepipe.pipe import review_playlist
+        try:
+            review_playlist.open_preview_frames(latest_path, fps=round(hou.fps()))
+        except (OSError, ValueError) as error:
+            hou.ui.setStatusMessage(
+                f"Cinedex isn't available ({error}); "
+                f'opened {latest_path.name} in the system player.',
+                severity=hou.severityType.Warning,
+            )
+        else:
+            hou.ui.setStatusMessage(
+                f'Opened {latest_path.name} in Cinedex.',
+                severity=hou.severityType.Message,
+            )
+            return
         os.startfile(path_str(latest_path))
 
     def open_location(self):

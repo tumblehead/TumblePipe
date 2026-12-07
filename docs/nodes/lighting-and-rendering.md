@@ -273,7 +273,7 @@ Source: [`otls/lop_th.lpe_tags.1.0`](../../otls/lop_th.lpe_tags.1.0/th_8_8Lop_1l
 | Label | Default | What it does |
 |---|---|---|
 | Status | *(hidden when empty)* | *No light carries: a, b …* — tags whose Lights pattern selects nothing. Each one silently costs its `beauty_<tag>` AOV. Read off the node's last cook: Status never cooks the shot itself, so a node that has not cooked yet (not displayed, just opened) shows nothing until it does. Otherwise what the last Generate did (*Last Generate …*, saved with the scene) |
-| Generate LPEs from scene | | Fills the rows from the lights in the node's input: a light's own LPE tag if it has one, else its name before the first `_` (so `side_key` and `side_rim` both propose `side`), else its whole name (`key`, `rim`, `dome`). Every light gets a row. With no lights it leaves the rows as they are and says so. A starting point only — edit the rows |
+| Generate LPEs from Scene | | Fills the rows from the lights in the node's input: a light's own LPE tag if it has one, else its name before the first `_` (so `side_key` and `side_rim` both propose `side`), else its whole name (`key`, `rim`, `dome`). Every light gets a row. With no lights it leaves the rows as they are and says so. A starting point only — edit the rows |
 | Tags › LPE Tag | `light_group#` | The tag; the AOV is `beauty_<tag>` |
 | Tags › Lights | all input prims | Prim pattern of the lights that get the tag |
 
@@ -484,20 +484,20 @@ Source: [`otls/lop_th.lookdev_studio.2.0`](../../otls/lop_th.lookdev_studio.2.0/
 | Framing Method | Input Prims | Frame the camera to the input prims' bounds, or to a **Box** of the given **Size** |
 | Viewport › Render Pass | beauty | beauty / clay / wireframe / uv |
 | Turntable Camera, Timeline, OCIO, Render view, Reset | | Look through `/cameras/turntable_camera`; set the playbar to the loop; set the viewer to *sRGB - Display* / *ACES 1.0 - SDR Video*; toggle the viewport between Houdini VK and Karma XPU; zero the camera and asset transforms |
-| Camera › Focal Length, F-Stop, Look At Asset, Translate/Rotate Camera, Camera shake | `35`, `0`, on, … | |
+| Camera › Focal Length, F-Stop, Look at Asset, Translate/Rotate Camera, Camera Shake | `35`, `0`, on, … | |
 | Asset › Animated Asset, Freeze Frame | off, `1001` | Hold an animated asset on one frame unless ticked |
 | Turntable › Motion Type | rotate asset | rotate asset / swivel camera / circle |
 | Turntable › Asset Turn Framerange | `1001 1101` | The asset turn; **Light Turn Framerange** follows it (one more turn of the same length) |
 | Lighting › Lights | Neutral | None / Studio / Neutral / Sun / Morning / Spotlight; **Edit Lights** opens the rig in a floating network editor |
-| Lighting › Environment | built-in HDRI | Tick **Use file path** to use your own; **Exposure**, **Lights Exposure**, **Light Rotation** |
+| Lighting › Environment | built-in HDRI | Tick **Use File Path** to use your own; **Exposure**, **Lights Exposure**, **Light Rotation** |
 | Staging › Podium, Background Color, Background Distance | None, `0.4` grey | Disk / Slab / Box / Cylinder |
-| Utilities › Show spheres, Show Scale Ref | off, off (`1.8` m) | Chrome/grey balls and a scale figure |
-| Slapcomp › Vignette, Chromatic Abberation, Lense Distortion, Apply Slapcomp | | Viewport slapcomp; **Render With Slapcomp** (on) applies it to renders |
+| Utilities › Show Spheres, Show Scale Ref | off, off (`1.8` m) | Chrome/grey balls and a scale figure |
+| Slapcomp › Vignette, Chromatic Aberration, Lens Distortion, Apply Slapcomp | | Viewport slapcomp; **Render with Slapcomp** (on) applies it to renders |
 | Render › Resolution, Path Traced Samples | `2048 2048`, `64` | **Choose Resolution** is Houdini's preset menu |
-| Playblast To MPlay, Render to MPlay, Render to Disk in Background | | Flipbook or Karma-render the loop; **Output** `$HIP/turntable/$OS.$F4.exr` |
-| Farm › Pool, Priority, Step size, Batch size | first pool, `50`, `10`, `5` | |
+| Playblast to MPlay, Render to MPlay, Render to Disk in Background | | Flipbook or Karma-render the loop; **Output** `$HIP/turntable/$OS.$F4.exr` |
+| Farm › Pool, Priority, Step Size, Batch Size | first pool, `50`, `10`, `5` | |
 | Farm › Start/End-Frame | loop start, start + 5 × loop length | Check it — the default end is not the loop end |
-| Submit Render To Farm | | Saves the hip and submits an export + render job (purpose `turntable`, channel `main`, render department `render`, no denoise) with the AOVs found on the node's stage |
+| Submit | | Saves the hip and submits an export + render job (purpose `turntable`, channel `main`, render department `render`, no denoise) with the AOVs found on the node's stage |
 
 Gotchas:
 
@@ -515,7 +515,7 @@ Gotchas:
   the exported stage and points the attributes there
   (`pipe/usd/embedded_assets.py`). Up to 1.101.0 farm turntables rendered
   without them.
-- **Step size** is honoured on the farm: a task renders only its stepped
+- **Step Size** is honoured on the farm: a task renders only its stepped
   frames (step 10, batch 5: 1001, 1011 … 1041). Up to 1.101.0 the render
   worker dropped the step and rendered every frame of the range.
 - Farm Submit can render an asset's turntable without this workfile: the
@@ -523,7 +523,7 @@ Gotchas:
   build on the farm, with these defaults (see
   [An asset's turntable](../asset-browser/submit-jobs.md#an-assets-turntable)).
   It writes to the same `turntable:/render/<asset>/render/main` as this
-  node's **Submit Render To Farm** for the `default` channel.
+  node's **Submit** for the `default` channel.
 
 ## `th::light_blocker` (LOP)
 
@@ -595,9 +595,9 @@ its [`PythonModule`](../../otls/lop_th.image_plane_painter.1.1/th_8_8Lop_1image_
 | Image Editor | Krita's default install path | The executable **Edit Image** launches |
 | Edit Image | | Opens the PSD; if there is none yet, creates one from a template and opens that |
 | Reload Image | | Reloads the image COP, recreates one null output per image layer and pins a thumbnail of the PSD in the network editor |
-| Open Image Location | | |
+| Open Folder | | |
 | Mesh Method | Image Plane | Image Plane / Convex Image (**Dilude/Erode Amount**, **Mesh Resolution**) / Trace Image (**Expand Mesh**, **Edge Poly Lenght**, **Mesh Size**, **Threshold**) |
-| Seperate Prim Per PSD Layer, Layer Offset | off, `0.001` | One prim per layer, stacked |
+| Separate Prim per PSD Layer, Layer Offset | off, `0.001` | One prim per layer, stacked |
 | Plane Size | `1 1` | |
 | Material Properties › Emission, Roughness, Reverse Normals, Add Point Colors from image | `0`, `0.8`, off, on | |
 | Transform | identity | |
@@ -640,10 +640,10 @@ Source: [`otls/lop_th.mesh_outline.1.0`](../../otls/lop_th.mesh_outline.1.0/th_8
 | Outlined Primitives | `%type:Mesh` | |
 | Outline Prim Path | `/` | Where the outline geometry goes |
 | Time Sample | Static | Static / Animated |
-| Line Thickness | `0.007` | Plus **Shrink near Intersection / Thinness / Concavavity** |
+| Line Thickness | `0.007` | Plus **Shrink Near Intersection / Thinness / Concavity** |
 | Paint Thickness | | Enters a paint state on the internal SOP to paint a `line_thickness` attribute |
 | Line Color › Line Diffuse, Color Mode | `1`, Constant | Constant colour (**Constant Color**, black) or the geometry's colour with **Hue Shift / Saturation / Value / Gamma / Brightness** |
-| Line Texture › Texture mode | None | None / Copnet (**Edit Copnet Texture** opens the internal COP net) / File (**Line Texture File**) |
+| Line Texture › Texture Mode | None | None / Copnet (**Edit Copnet Texture** opens the internal COP net) / File (**Line Texture File**) |
 | Texture Offset, Texture Scale | `0`, `1` | |
 
 ## `th::playblast` (LOP)
@@ -683,8 +683,8 @@ Source: [`otls/lop_th.playblast.1.0`](../../otls/lop_th.playblast.1.0/th_8_8Lop_
 | DOF Method | Bokeh Kernel | TumbleView only, enabled while Depth of Field is on. **Bokeh Kernel**: a post-process blur shaped like the lens aperture, one pass, matches the farm; it ignores Blur Samples. **Accumulation**: draws the frame again for points over the lens (exact, slower, noisy at few samples); it uses Blur Samples. A scene from before it plays the kernel. Parm `dof_method`. The SOP `th::playblast` has no depth of field, so no DOF Method; the farm dialog's playblast has **DOF method** |
 | Render Layers | off | TumbleView only: also write one movie per render layer, see [Layered playblasts](#layered-playblasts) |
 | Playblast | | Render, encode and publish |
-| View latest | | Open the newest MP4 for this shot and department (a message if there is none) |
-| Browse All | | Open the playblast folder |
+| Open Latest | | Opens the newest playblast movie of this entity and department in Cinedex (the file itself, at the scene's rate). When Cinedex cannot start it opens in the system player and the status bar says why. A message if there is none |
+| Open Folder | | Open the playblast folder |
 
 Gotchas:
 
@@ -819,7 +819,7 @@ Source: [`otls/sop_th.playblast.2.0`](../../otls/sop_th.playblast.2.0/th_8_8Sop_
 | Entity | `from_context` | The shot |
 | Department | `from_context` | Menu of the shot's renderable departments — **pick one**: the node does not resolve `from_context` here, and an unlisted value makes the buttons fail |
 | Camera | *(empty)* | Cameras in the stage the node reads, found as on the LOP. Empty is the first one, as on the LOP |
-| Playblast, View Latest, Browse All | | As the LOP |
+| Playblast, Open Latest, Open Folder | | As the LOP |
 | Live, Stop Live | | Render in the background to this machine's live folder for the player, no version: see [`th::animate` → Live Playblast](import-and-export.md#live-playblast) |
 
 The frame range is always the shot's configured range plus roll; there is no

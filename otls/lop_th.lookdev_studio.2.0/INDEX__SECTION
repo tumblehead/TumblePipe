@@ -1,5 +1,5 @@
 Operator:     th::lookdev_studio::2.0
-Label:        th lookdev studio
+Label:        TH Lookdev Studio
 Path:         oplib:/th::Lop/lookdev_studio::2.0?th::Lop/lookdev_studio::2.0
 Icon:         $TH_PIPELINE_PATH/resources/LookDevStudio.png
 Table:        Lop

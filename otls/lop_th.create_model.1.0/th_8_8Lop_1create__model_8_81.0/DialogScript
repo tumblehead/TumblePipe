@@ -3,7 +3,7 @@
 {
     name	th::create_model::1.0
     script	sopcreate
-    label	"th create model"
+    label	"TH Create Model"
 
     help {
 	""
@@ -111,7 +111,7 @@
 
         parm {
             name    "asreference"
-            label   "Load As Reference"
+            label   "Load as Reference"
             type    toggle
             default { "off" }
             parmtag { "autoscope" "0000000000000000" }

@@ -3,7 +3,7 @@
 {
     name	th::shot_sequencer::1.0
     script	th::shot_sequencer::1.0
-    label	"th shot sequencer"
+    label	"TH Shot Sequencer"
 
     help {
 	""
