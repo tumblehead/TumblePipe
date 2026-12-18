@@ -106,6 +106,7 @@ def _register_tumbletrove() -> None:
     # Before the package: its catalog lists only the TAB-visible types.
     _guarded("hidden node types", hide_retired_node_types)
     _guarded("package registration", register_package)
+    _guarded("failure report log paths", _name_log_paths)
     _guarded("scene-load import refresh", load_hook.register)
     _guarded("viewer camera guard", viewer_camera_guard.register)
     _guarded("workfile context provider", workfile_context.register)
@@ -113,6 +114,14 @@ def _register_tumbletrove() -> None:
     _guarded("live playblast hotkey", _bind_live_playblast_hotkey)
     _guarded("editor link", _register_editor_link)
     _guarded("crash file notice", _notice_crash_files)
+
+
+def _name_log_paths() -> None:
+    """Name TumblePipe's log files to the UI kit, so a failure Report (the
+    host's as well as TumblePipe's) says where the log is."""
+    from tumbletrove.common import kit
+    from tumblepipe.util.logging import get_log_paths
+    kit.set_log_paths(get_log_paths)
 
 
 def _notice_crash_files() -> None:

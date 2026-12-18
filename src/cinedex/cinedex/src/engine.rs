@@ -414,7 +414,9 @@ struct Shared {
 
 pub struct Engine {
     shared: Arc<Shared>,
-    workers: Vec<JoinHandle<()>>,
+    /// The decode threads: none until a source has media to decode, so an
+    /// engine kept waiting (the cut beside `--frames`, #162) costs no threads.
+    workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -433,16 +435,28 @@ impl Engine {
             notify: Mutex::new(None),
             decoders: Mutex::new(Vec::new()),
         });
-        let workers = (0..WORKERS)
-            .map(|worker| {
-                let shared = Arc::clone(&shared);
-                thread::Builder::new()
-                    .name(format!("cinedex decode {worker}"))
-                    .spawn(move || work(&shared))
-                    .expect("spawning a decode thread")
-            })
-            .collect();
-        Self { shared, workers }
+        let engine = Self { shared, workers: Mutex::new(Vec::new()) };
+        engine.start_workers();
+        engine
+    }
+
+    /// Start the decode threads once a source has media: before that they
+    /// would only wait.
+    fn start_workers(&self) {
+        let mut workers = self.workers.lock().unwrap();
+        if !workers.is_empty() || !self.state().contents.iter().any(|c| c.media.is_some()) {
+            return;
+        }
+        workers.extend((0..WORKERS).map(|worker| {
+            let shared = Arc::clone(&self.shared);
+            thread::Builder::new().name(format!("cinedex decode {worker}")).spawn(move || work(&shared)).expect("spawning a decode thread")
+        }));
+    }
+
+    /// How many decode threads run.
+    #[cfg(test)]
+    pub(crate) fn workers(&self) -> usize {
+        self.workers.lock().unwrap().len()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -481,6 +495,7 @@ impl Engine {
         replace_source(&mut state, source, content);
         let timeline = set_timeline(&mut state, timeline);
         drop(state);
+        self.start_workers();
         self.shared.wake.notify_all();
         timeline
     }
@@ -547,7 +562,7 @@ impl Drop for Engine {
         self.state().quit = true;
         self.shared.wake.notify_all();
         // A running decode stops at its next piece or frame.
-        for worker in self.workers.drain(..) {
+        for worker in self.workers.get_mut().unwrap().drain(..) {
             let _ = worker.join();
         }
     }
@@ -1791,5 +1806,26 @@ mod tests {
         engine.set_playhead(beyond);
         assert_eq!(width(beyond), None, "past the take's end nothing is under");
         assert!(engine.failure(FrameKey { source: 0, index: beyond }).is_some_and(|e| e.contains("not rendered")));
+    }
+
+    /// An engine with nothing to decode starts no threads (the cut kept
+    /// waiting beside `--frames`, #162); the first source with media starts
+    /// them, once, and dropping the engine stops them.
+    #[test]
+    fn the_workers_start_with_the_first_media() {
+        let engine = Engine::start(vec![Content::none()], Timeline::new(Vec::new()), 1 << 20);
+        assert_eq!(engine.workers(), 0, "threads with nothing to decode");
+        engine.set_timeline(Timeline::new(Vec::new()));
+        engine.replace_source(0, Content::none(), Timeline::new(Vec::new()));
+        assert_eq!(engine.workers(), 0, "a source without media started threads");
+        let movie = Arc::new(Media::movie(&fixture("grey_ramp_gop5.mp4")).unwrap());
+        let content = Content { media: Some(Arc::clone(&movie)), view: movie.default_view(), hidden: 0, wants_proxy: false };
+        engine.replace_source(0, content.clone(), Timeline::end_to_end(vec![Clip::cut(0, 5, (24, 1))]));
+        assert_eq!(engine.workers(), WORKERS);
+        engine.replace_source(1, content.clone(), Timeline::end_to_end(vec![Clip::cut(1, 5, (24, 1))]));
+        assert_eq!(engine.workers(), WORKERS, "the threads start once");
+        drop(engine);
+        let started = Engine::start(vec![content], Timeline::end_to_end(vec![Clip::cut(0, 5, (24, 1))]), 1 << 20);
+        assert_eq!(started.workers(), WORKERS, "media from the start starts the threads at once");
     }
 }

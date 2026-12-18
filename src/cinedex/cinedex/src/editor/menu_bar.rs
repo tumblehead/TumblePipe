@@ -128,6 +128,7 @@ fn file_menu(s: &State) -> Vec<Entry> {
         item("&Import Media…", Message::Open(OpenDialog::Import), s.free, None),
         item("Export &Movie…", Message::Export(ExportMessage::Open), s.free, None),
         item("Export &Timeline…", Message::Timeline(super::timeline_dialog::TimelineMessage::Open), s.free, None),
+        item("Export &Colour Strip…", Message::Strip(super::strip_dialog::StripMessage::Open), s.free, None),
     ]);
     if !cfg!(target_os = "macos") {
         menu.extend([Entry::Separator, item("E&xit", Message::CloseRequested, true, None)]);
@@ -666,6 +667,18 @@ mod tests {
             prop_assert_eq!((*menu, *label, *enabled, keys.is_none()), ("&File", "Export &Timeline…", state.free, true));
             prop_assert_eq!(&all[at - 1].2, "Export(Open)");
             prop_assert_eq!(all.iter().filter(|r| r.2 == "Timeline(Open)").count(), 1);
+        }
+
+        /// File > Export Colour Strip… is there whenever no dialog is open,
+        /// a read-only (published) edit too, right after Export Timeline….
+        #[test]
+        fn export_colour_strip_is_offered_whenever_free(state in state()) {
+            let all = items(&state);
+            let at = all.iter().position(|r| r.2 == "Strip(Open)").expect("File > Export Colour Strip…");
+            let (menu, label, _, enabled, keys) = &all[at];
+            prop_assert_eq!((*menu, *label, *enabled, keys.is_none()), ("&File", "Export &Colour Strip…", state.free, true));
+            prop_assert_eq!(&all[at - 1].2, "Timeline(Open)");
+            prop_assert_eq!(all.iter().filter(|r| r.2 == "Strip(Open)").count(), 1);
         }
 
         /// View > Flip Horizontally is there once, ticked exactly while the

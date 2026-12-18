@@ -299,6 +299,11 @@ pub struct Tracks<Message> {
     pub on_row_height: fn(TrackRef, f32) -> Message,
     /// A track's name was double-clicked: show only it, or the others again.
     pub on_solo: fn(TrackRef) -> Message,
+    /// A clip's body was double-clicked, no key held: the clip and the
+    /// edit frame under the second press (the editor opens it in its
+    /// Frames mode). The second press takes no hold of the clip, so it
+    /// starts no drag.
+    pub on_open: fn(ClipRef, usize) -> Message,
     /// A right press off the clips, just before the timeline's menu opens:
     /// the edit frame under it (None on a track's name) and the track of
     /// the row it is on (None on the ruler and the spare layer).
@@ -884,6 +889,10 @@ pub struct Pointer {
     resize: Option<(TrackRef, f32, f32)>,
     /// The last press on a track's name, for a double-click.
     header_press: Option<(TrackRef, std::time::Instant)>,
+    /// The last plain press on a clip's body, for a double-click: the clip
+    /// and the cut it was of ([`Tracks::cut`]), so a press on whatever
+    /// clip took its place after an edit is not its second.
+    clip_press: Option<((ClipRef, u64), std::time::Instant)>,
     /// A press on empty track is held: where it was (local), and whether
     /// it has been dragged far enough to be a box ([`BOX_SLOP`]).
     marquee: Option<((f32, f32), bool)>,
@@ -1616,6 +1625,17 @@ impl<Message> Tracks<Message> {
                         // Ctrl+Alt is a slip's, not Ctrl's toggle of the pick.
                         let additive = (state.modifiers.shift || state.modifiers.command()) && part != Part::Slip;
                         let clip = ClipRef { track: self.rows[row].track, index };
+                        // A second plain press on the body soon after the
+                        // first opens the clip; it holds nothing, so the
+                        // double-click is never also a drag.
+                        let held = state.modifiers;
+                        let plain = part == Part::Body && !held.shift && !held.command() && !held.alt && !self.rows[row].spare;
+                        let pressed = (clip, self.cut);
+                        if plain && lanes::completes_double_click(state.clip_press, pressed, now) {
+                            state.clip_press = None;
+                            return (Status::Captured, Some((self.on_open)(clip, self.position_at(local.x, w))));
+                        }
+                        state.clip_press = plain.then_some((pressed, now));
                         let taken = &self.rows[row].clips[index];
                         state.grab = Some(Grab {
                             clip,
@@ -2035,6 +2055,7 @@ mod tests {
             on_menu: |_, _| (),
             on_row_height: |_, _| (),
             on_solo: |_| (),
+            on_open: |_, _| (),
             on_context: |_, _| (),
             on_gesture: |_| (),
             first: 0.0,
@@ -2177,6 +2198,7 @@ mod tests {
         Menu(ClipRef, usize),
         RowHeight(TrackRef, f32),
         Solo(TrackRef),
+        Open(ClipRef, usize),
         Context(Option<usize>, Option<TrackRef>),
         Gesture(Gesture),
         View(ViewChange),
@@ -2204,6 +2226,7 @@ mod tests {
             on_menu: Sent::Menu,
             on_row_height: Sent::RowHeight,
             on_solo: Sent::Solo,
+            on_open: Sent::Open,
             on_context: Sent::Context,
             on_gesture: Sent::Gesture,
             first: 0.0,
@@ -2464,6 +2487,53 @@ mod tests {
             let second = stage.send(&tracks, &mut state, LEFT, at, start + std::time::Duration::from_millis(apart));
             let solo = (apart <= 400 && !rows[r].spare).then_some(Sent::Solo(rows[r].track));
             prop_assert_eq!(second, solo);
+        }
+
+        /// Two plain presses on a clip's body, soon enough, open it at the
+        /// frame under the second, and the second holds nothing: moving the
+        /// pointer after it drags no clip. Too far apart, with a key held
+        /// (Shift, Ctrl, Alt) on either press, or after the cut changed,
+        /// the second press picks as one does.
+        #[test]
+        fn a_double_click_on_a_clip_opens_it_and_drags_nothing(
+            rows in rows(), stage in stage(), which in any::<prop::sample::Index>(),
+            apart in 0u64..900, keys in (0u8..4, 0u8..4), edited in any::<bool>(),
+        ) {
+            let clips: Vec<(usize, usize)> = rows.iter().enumerate().flat_map(|(r, row)| (0..row.clips.len()).map(move |i| (r, i))).collect();
+            prop_assume!(!clips.is_empty());
+            let (r, index) = *which.get(&clips);
+            let mut tracks = sending(rows.clone(), false);
+            let c = &rows[r].clips[index];
+            let clip = ClipRef { track: rows[r].track, index };
+            let middle = HEADER + stage.px * (c.at as f32 + c.duration as f32 / 2.0);
+            let at = stage.point(middle, stage.y(&rows, r, 0.5));
+            // A clip too narrow for a body between its grips has none to press.
+            let bounds = stage.bounds(&tracks);
+            prop_assume!(matches!(tracks.hit(at.x - bounds.x, at.y - bounds.y, bounds.width, false, false), Some((_, _, Part::Body))));
+            let held = |k: u8| match k {
+                1 => keyboard::Modifiers { shift: true, ..keyboard::Modifiers::NONE },
+                2 => keyboard::Modifiers::COMMAND,
+                3 => keyboard::Modifiers { alt: true, ..keyboard::Modifiers::NONE },
+                _ => keyboard::Modifiers::NONE,
+            };
+            let start = std::time::Instant::now();
+            let mut state = Pointer { modifiers: held(keys.0), ..Pointer::default() };
+            let first = stage.send(&tracks, &mut state, LEFT, at, start);
+            prop_assert!(!matches!(first, Some(Sent::Open(..))), "{:?}", first);
+            drop(stage.send(&tracks, &mut state, UP, at, start));
+            state.modifiers = held(keys.1);
+            if edited {
+                tracks.cut += 1;
+            }
+            let second = stage.send(&tracks, &mut state, LEFT, at, start + std::time::Duration::from_millis(apart));
+            if apart <= 400 && keys == (0, 0) && !edited {
+                prop_assert!(matches!(second, Some(Sent::Open(c, _)) if c == clip), "{:?}", second);
+                prop_assert!(state.grab.is_none(), "the double-click took hold of the clip");
+                let away = stage.point(middle + stage.px * 20.0, at.y);
+                prop_assert_ne!(stage.send(&tracks, &mut state, mouse::Event::CursorMoved { position: away }, away, start), Some(Sent::Drag));
+            } else {
+                prop_assert!(!matches!(second, Some(Sent::Open(..))), "{:?}", second);
+            }
         }
 
         /// A clip dragged by its body and let go over a row moves to that

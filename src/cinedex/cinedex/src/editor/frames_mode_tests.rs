@@ -96,12 +96,14 @@ fn the_keys_follow_the_mode() {
     assert!(!matches!(in_cut, Some(Message::Frames(_))), "{in_cut:?}");
 }
 
-/// The frames' own sources run beside the cut's: the window declares more
-/// than it would without them.
+/// The frames' own sources run beside the cut's once it is shown: the
+/// window declares more than it would without them.
 #[test]
 fn the_frames_subscribe_beside_the_cut() {
     let prefs = tempfile::tempdir().unwrap();
-    let with = frames_window(prefs.path(), true);
+    let mut with = frames_window(prefs.path(), true);
+    drop(with.update(Message::Mode(0)));
+    drop(with.update(Message::Mode(FRAMES)));
     let colour = Colour::raw().expect("OCIO's raw config");
     let (paths, ocio) = template();
     let without = Editor::with(paths, ocio, placeholder(), colour, None, None, Some(prefs.path().join("layout.json")))
@@ -155,4 +157,103 @@ fn closing_with_changes_asks_over_the_cut() {
     assert_eq!(editor.mode, 0, "the question is asked where it is drawn");
     let esc = editor.on_key(window::Id::MAIN, Key::Named(primer::keyboard::Named::Escape), Modifiers::default());
     assert!(!matches!(esc, Some(Message::Frames(_))), "{esc:?}");
+}
+
+/// What the background read would hand over: the template's empty cut.
+fn loaded() -> Result<Box<super::opening::Loaded>, String> {
+    let (_, ocio) = template();
+    let config = super::opening::ConfigText::read(&ocio).expect("the template's OCIO config");
+    Ok(Box::new(super::opening::Loaded { doc: placeholder(), recovered: None, config }))
+}
+
+/// The subscription's size, by its entries (as above).
+fn sources(editor: &Editor) -> usize {
+    format!("{:?}", editor.subscription()).matches(',').count()
+}
+
+/// Beside the frames the cut waits to be shown (#162): starting reads
+/// nothing of the project, polls nothing and serves no Live view, and
+/// nothing says it is opening; staying in the Frames mode keeps it so.
+#[test]
+fn the_cut_waits_beside_the_frames() {
+    let prefs = tempfile::tempdir().unwrap();
+    let mut editor = frames_window(prefs.path(), true);
+    drop(editor.update(Message::Start));
+    assert!(editor.started);
+    assert!(editor.open_request.is_some(), "the cut was read before it was shown");
+    assert_eq!(editor.bins_reading, 0, "the bins were read before the cut was shown");
+    assert!(!editor.serves_live_view(), "Live view could reach a window that never showed its cut");
+    assert_eq!(editor.activity(), None);
+    // Only the engine's and the frames' sources: as with no project.
+    let bare = frames_window(prefs.path(), false);
+    assert_eq!(sources(&editor), sources(&bare), "{:?}", editor.subscription());
+    assert_eq!(editor.engine.workers(), 0, "the cut's media engine runs beside the frames'");
+    drop(editor.update(Message::Mode(FRAMES)));
+    drop(editor.update(Message::Start));
+    drop(editor.update(Message::SelectAll));
+    // The project's reads and polls do nothing either, and say nothing.
+    for message in [
+        Message::Refresh,
+        Message::Autosave,
+        Message::PollJournal,
+        Message::PollPreviews,
+        Message::PollFarm,
+        Message::PollSessions,
+        Message::Review(review::ReviewMessage::Poll),
+    ] {
+        drop(editor.update(message));
+    }
+    assert!(editor.open_request.is_some());
+    assert_eq!(editor.bins_reading, 0, "a refresh read the bins of a cut never shown");
+    assert!(!editor.board_loading, "the board was read beside the frames");
+    assert_eq!(editor.engine.workers(), 0);
+    assert!(!editor.serves_live_view());
+    assert!(editor.status.is_none(), "{:?}", editor.status);
+    drop(editor.view(window::Id::MAIN));
+}
+
+/// The first switch to the Cut or the Board opens the cut as a window
+/// started on it does: it says it is opening and reads the bins; Live view
+/// reaches the window once the edit is in, and not before.
+#[test]
+fn showing_the_cut_opens_it() {
+    for to in [0, 1] {
+        let prefs = tempfile::tempdir().unwrap();
+        let mut editor = frames_window(prefs.path(), true);
+        drop(editor.update(Message::Start));
+        drop(editor.update(Message::Mode(to)));
+        assert_eq!(editor.mode, to);
+        assert!(editor.open_request.is_none(), "mode {to}: the cut was not read");
+        assert!(matches!(editor.opening, Some(Opening::Reading(_))), "mode {to}: {:?}", editor.opening);
+        assert_eq!(editor.bins_reading, 1, "mode {to}: the bins are read once");
+        assert_eq!(editor.activity().as_deref(), Some("Opening the project's shots \u{b7} Reading the bins\u{2026}"));
+        assert!(!editor.serves_live_view(), "mode {to}: Live view before the edit is in");
+        drop(editor.view(window::Id::MAIN));
+        // Back to the frames and over again: the cut is read once.
+        drop(editor.update(Message::Mode(FRAMES)));
+        drop(editor.update(Message::Mode(to)));
+        assert!(editor.open_request.is_none());
+        assert!(matches!(editor.opening, Some(Opening::Reading(_))), "mode {to}: {:?}", editor.opening);
+        let opening = sources(&editor);
+        drop(editor.update(Message::Loaded(loaded())));
+        assert!(editor.opening.is_none(), "mode {to}: {:?}", editor.opening);
+        assert!(editor.serves_live_view(), "mode {to}: no Live view once the cut is in");
+        // The Live view endpoint is the one source the edit coming in adds.
+        assert_eq!(sources(&editor), opening + 1, "mode {to}: {:?}", editor.subscription());
+        assert!(sources(&editor) > sources(&frames_window(prefs.path(), false)), "mode {to}");
+    }
+}
+
+/// Shown before the window's first Start, the cut opens then, and that
+/// Start reads nothing more: the bins once, the cut still opening.
+#[test]
+fn showing_the_cut_before_start_opens_it_once() {
+    let prefs = tempfile::tempdir().unwrap();
+    let mut editor = frames_window(prefs.path(), true);
+    drop(editor.update(Message::Mode(0)));
+    drop(editor.update(Message::Start));
+    assert!(editor.started);
+    assert_eq!(editor.bins_reading, 1);
+    assert!(matches!(editor.opening, Some(Opening::Reading(_))), "{:?}", editor.opening);
+    assert!(editor.entries.is_empty());
 }

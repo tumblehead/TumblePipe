@@ -34,6 +34,7 @@ from tumblepipe.config.department import (
     list_departments,
 )
 from tumblepipe.farm import backend as farm_backend
+from tumblepipe.farm import job_records
 from tumblepipe.farm import worker_lists
 from tumblepipe.farm.backend import get_farm
 from tumblepipe.config.timeline import FrameRange, get_frame_range
@@ -1049,7 +1050,7 @@ def _collapse_job(plan: EntityPlan, collapse, preview_deps, temp_path, jobs, dep
 
 def _finalize_batch(entity_uri, farm, batch, jobs, deps) -> list[str]:
     """Submit ``jobs`` as ``batch``; the farm's job ids (none when no job
-    was added)."""
+    was added), each also kept with the versions it writes."""
     if not jobs:
         logging.info(f"No jobs to submit for {entity_uri}")
         return []
@@ -1058,7 +1059,7 @@ def _finalize_batch(entity_uri, farm, batch, jobs, deps) -> list[str]:
 
     # Submit batch
     jobs_dir = api.storage.resolve(Uri.parse('export:/other/jobs'))
-    job_ids = farm.submit(batch, jobs_dir)
+    job_ids = job_records.submit(farm, batch, jobs_dir)
 
     logging.info(f"Submitted batch for {entity_uri}: {len(job_ids)} jobs")
     return job_ids

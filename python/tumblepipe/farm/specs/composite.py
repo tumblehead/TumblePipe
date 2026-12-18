@@ -14,6 +14,8 @@ config = {
     'step_size': 1,
     'batch_size': 10,
     'receipt_path': 'path/to/receipt.####.json',
+    # optional: each written layer's receipt pattern (one per export)
+    'receipt_paths': ['path/to/chars/v0001/receipt.####.json'],
     'input_path': 'path/to/input.hip',
     'exports': [
         {'node_path': '/stage/comp/export_comp', 'layer': 'comp',
@@ -128,6 +130,9 @@ def _valid_composite(config) -> bool:
     if 'entity' not in config: return False
     if not valid_entity(config['entity']): return False
     if not check_str(config, 'receipt_path'): return False
+    # optional: every written layer's receipt (one per export), each in its
+    # own version folder; the job records itself in each (farm.job_records)
+    if 'receipt_paths' in config and not check_str_list(config, 'receipt_paths'): return False
     if not check_str(config, 'input_path'): return False
     if not _valid_exports(config.get('exports')): return False
     if not valid_imports(config.get('imports')): return False

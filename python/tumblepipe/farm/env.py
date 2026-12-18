@@ -112,6 +112,9 @@ def get_hython_env() -> dict:
         # Forward the creating instance's version so a nested plain-python
         # resolve (apps.houdini) keeps selecting the same-major Houdini.
         HOUDINI_VERSION_ENV: resolve_houdini_version(),
+        # Houdini's bundled CPU OpenCL fails every Copernicus cook with
+        # "invalid string position" (and segfaults at exit); use the system one.
+        'HOUDINI_USE_HFS_OCL': '0',
     }
 
 

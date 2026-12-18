@@ -347,6 +347,9 @@ Any render's frames open the same way, local or from the farm: right-click
 a render, denoise, composite or slapcomp job (or a batch row) in the Farm Manager ▸
 **Preview in Cinedex** (see [Farm Manager](../deadline.md#the-farm-manager)).
 
+A clip of the cut opens there too: **double-click a clip** (see
+[Opening a clip in Frames](#opening-a-clip-in-frames)).
+
 #### The preview window
 
 The preview window (the Frames mode) plays the frames as the editor plays a cut, with the
@@ -453,17 +456,44 @@ see what Cinedex knows of the media behind it, in a dialog:
 | **Frames** | its frame range and count (`1001–1120 (120 frames)`) |
 | **Frame rate** | the rate it plays at (`24 fps`, `23.976 fps`) |
 | **Colour space**, **Display** | the colour space a render says it is in (`ACEScg`) and the OCIO display and view it is shown through |
+| **Comp looks** | the [slap comps](../nodes/lighting-and-rendering.md#slap-comps) husk applied to a farm render, in the order it ran them (`warmgrade v0003, own look v0007 (slapcomp_end1)`), or **None**. They are baked into the frames on disk. A denoise or a comp shows those of the render it read, the *slapcomp* layer those of the renders it stacks. A render or slapcomp made before they were recorded shows no row |
 | **File** | the movie, or the frames as a pattern (`…/beauty/SH010_default_beauty_v0007.####.exr`) |
 
 Only what is known is shown: a row whose fact Cinedex does not have is
 left out, never guessed (a playblast movie says no colour space; a render
 whose `context.json` names no user has no **Written by**; a clip not
 played yet has no **Resolution**; a shot no farm job is known for has no
-**Render time**). The render time is the shot's newest submission's, so
+**Render time**; a render whose `context.json` does not record its slap
+comps has no **Comp looks**). The render time is the shot's newest submission's, so
 check its job name: it is not always the job that made the version shown.
 The dialog opens at once with what the editor has at hand, and says
 *Reading when it was written…* while it asks the file server for the rest.
-Close (or Enter, or Escape) closes it.
+Close (or Enter, or Escape) closes it. Under the rows the dialog points to
+the frames themselves: double-click the clip to open it in Frames.
+
+### Opening a clip in Frames
+
+Double-click a clip on the timeline to look at the frames it plays in the
+**Frames** mode (the [preview window](#the-preview-window)), without the
+rest of the cut around them:
+
+- A shot's clip opens the version it plays: a render's frames folder (the
+  frames not rendered yet shown as gaps), or a playblast's movie. A stack
+  of render layers opens its top layer shown.
+- A media item's clip opens its file.
+- The playhead starts on the frame you double-clicked, and the AOV the
+  clip shows in the viewer is the one shown. Frames' own **AOV** and
+  **Version** choosers (Page Up and Page Down) then step to the other
+  AOVs and versions.
+- **Esc**, or **Cut** on the Cut | Board | Frames switch, goes back to the
+  cut, its playhead where it was. **Frames** on the switch shows the same
+  frames again, until another clip is double-clicked.
+- A clip with nothing to show (a slug, a planned shot, a shot with no take
+  yet) says so on the status line, and the cut stays.
+
+A double-click never moves the clip: the second click takes no hold of it.
+A double-click opens a clip only when no key is held; Ctrl+click and
+Shift+click keep picking clips as before.
 
 ### Live view
 
@@ -882,6 +912,8 @@ of where a split cut.)
   rows. Each change is one step of undo. There is no mute or disable row:
   a clip has no such switch in the edit. (Up to 1.120.3 only a shot's clip
   had a right-click menu: on any other clip it opened empty.)
+- Double-click a clip to open it in the Frames mode, at the frame you
+  double-clicked (see [Opening a clip in Frames](#opening-a-clip-in-frames)).
 - Drag a clip to move it, onto another track of its kind too. **The clips
   move while you drag**: the clip itself, the rest of the selection with
   it, and any clips that make room, exactly where letting go leaves them
@@ -1462,6 +1494,25 @@ sequences in either NLE's form, and clips offline for media that is not
 there. The file itself is checked: well formed, every clip on the frames
 the edit shows, every path reading back from its URL.
 
+### Export colour strip
+
+**File > Export Colour Strip…** shows the colour of the whole cut at a
+glance: every frame of the edit, as it plays here (saved or not, the cut's
+own takes, through the display and view the viewer shows), averaged into
+one colour, and those colours side by side from the first frame on the
+left to the last on the right. It is saved as a 1920 x 200 PNG (named after
+the edit, `Main_v0003_colours.png`, in the folder Export Movie offers;
+type another or pick one with **Browse…**). Beside it, a `.json` of the same
+name lists each frame's colour and each shot's (a run of frames under one
+clip), as `#rrggbb`. Colours average as light does, so a frame half white
+and half black is a light grey, not a mid one.
+
+Every frame is read, so a long cut takes minutes, about as long as Export
+Movie; the dialog shows how far it is, and **Cancel** stops it with nothing
+written. When it is done, **Open** shows the picture and **Show in Folder**
+its folder. `cinedex --colour-strip` makes the same for a saved edit with no
+window (see [Running it by hand](#running-it-by-hand)).
+
 ### The master edit
 
 One edit can be the project's **master edit** (the toolbar's checkbox): the
@@ -1557,6 +1608,7 @@ cinedex [--project <root>] [--ocio <config>] [--edit entity:/edits/<name>[@vNNNN
 cinedex [--project <root>] --mcp
 cinedex [--project <root>] --shot-audio entity:/edits/<name>[@vNNNN | @vNNNN_working] --shot <shot uri> --out <wav> [--tracks <A1 | name,...>] [--first <frame> --last <frame>]
 cinedex [--project <root>] [--ocio <config>] --frames <batch folder | frames folder | frame | movie> [--fps <rate>] [--expect <frame list>]
+cinedex [--project <root>] [--ocio <config>] --colour-strip entity:/edits/<name>[@vNNNN] --out <png>
 ```
 
 `--edit` opens the edit's newest working version, or with `@vNNNN` that
@@ -1596,6 +1648,15 @@ JSON: `edit`, `version`, `published`, `shot`, `first`, `last`,
 `samples`, `tracks` (the names mixed), `clips` (how many sound in the
 window) and `out`. No option but these and `--project` goes with it (no
 `--ocio`).
+`--colour-strip` opens no window: it reads every frame of the edit (its
+newest working version, or with `@vNNNN` that published version) as Render
+Edit shows it, averages each into one colour, and writes the colours side
+by side as the PNG `--out` (1920 x 200, the first frame on the left), the
+film's colour from start to end. Beside it, a JSON file of the same name
+lists each frame's colour and each shot's (`name`, `first` and `last` edit
+frame, `colour`, as `#rrggbb`). Colours average as light does, so a frame
+half white and half black is a light grey, not a mid one. Reading every
+frame takes about as long as a Render Edit of the same edit.
 `--frames` opens [the preview window](#the-preview-window) on frames, and
 no edit: given a local farm batch folder (one holding `batch.json`, under
 `batches/` in the local farm's folder), the preview frames its runner
@@ -1604,17 +1665,18 @@ given any other folder, the EXR and JPG frames in it, in frame order, with
 any frame missing between the first and the last shown as a gap; given a
 frame file, that frame; given a movie (a playblast's `.mp4`), its pictures.
 It needs only the OCIO config; with a project (`--project`, else
-`$TH_PROJECT_PATH`) the project's cut opens beside the frames, in the
-same window (TumblePipe passes the current project). `--fps` is the rate
+`$TH_PROJECT_PATH`) the project's cut is beside the frames, in the
+same window (TumblePipe passes the current project): it opens the first
+time the window switches to Cut or Board, not before. `--fps` is the rate
 it plays at (1 to 240, default 24). `--expect` (with a folder) is the frame
 list the render writes, as Deadline spells one (`1001-1100`,
 `1001,1050,1100`, `1-99x2`): frames of it not in the folder yet are gaps,
 so a render's unstarted end shows too. *Preview in Cinedex* passes both.
 
 While it runs, it listens on a port of 127.0.0.1 for Houdini's Live view
-calls and agents' commands; the port and a token it checks are in
-`players/<project key>/<pid>.json` under the live folder, and the file is
-removed when it quits.
+calls and agents' commands (with `--frames`, only once its cut is open);
+the port and a token it checks are in `players/<project key>/<pid>.json`
+under the live folder, and the file is removed when it quits.
 
 Started from Houdini, it is told how to reach that Houdini in its
 environment: `TH_HOUDINI_ENDPOINT` (a port of 127.0.0.1 the Houdini listens

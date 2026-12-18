@@ -321,10 +321,12 @@ did not.
   through the browser. **Save** behaves the same way (`Save: the current
   scene has no pipeline context, so there is no version to save it as. Open
   or create the scene through the pipeline first.`).
-- Any other failure produces an error dialog of the form
-  `<action> failed: <ExceptionType>: <message>` followed by `Full traceback:`
-  and the log file(s) it wrote to. Open the named log; the traceback is the
-  bug report. See [Where the logs are](development.md#where-the-logs-are).
+- Any other failure shows a card titled `<action> failed`, saying
+  `<ExceptionType>: <message>`, with the log file(s) it wrote to, one a line,
+  and the traceback behind **Show details** (**Copy Details** copies it).
+  Up to 1.147.0 it was a message box of the form `<action> failed:
+  <ExceptionType>: <message>` followed by `Full traceback:` and the log
+  files. The traceback is the bug report. See [Where the logs are](development.md#where-the-logs-are).
 - A Publish that ran but skipped steps warns with the list of skipped steps
   when it finishes — a disconnected export node, for instance, is skipped
   rather than failing the other channels.

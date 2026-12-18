@@ -22,8 +22,9 @@ def build(config, paths, staging_path):
     )
     if 'render_pass' in config:
         context['render_pass'] = config['render_pass']
-    if 'slap_comp' in config:
-        context['slap_comp'] = config['slap_comp']
+    for key in ('slap_comp', 'slap_comps'):
+        if key in config:
+            context[key] = config[key]
     # Into version (#92): render over frames whose receipts exist
     if config.get(repair_spec.OVERWRITE_KEY):
         context[repair_spec.OVERWRITE_KEY] = True

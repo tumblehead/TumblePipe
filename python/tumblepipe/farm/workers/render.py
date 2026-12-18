@@ -43,7 +43,7 @@ def main(
     receipt_path: Path,
     output_paths: dict[str, Path],
     render_pass: str | None = None,
-    slap_comp_path: Path | None = None,
+    slap_comp_paths: Path | list[Path] | None = None,
     overwrite: bool = False
     ) -> int:
 
@@ -92,14 +92,17 @@ def main(
         # above and hides the layers below (pipe.usd.render_passes).
         if render_pass is not None:
             base_args += ['--pass', render_pass]
-        # The entity's published Copernicus slap comp (pipe.slap_comp): husk
+        # The entity's published Copernicus slap comps (pipe.slap_comp): husk
         # runs it on each frame, its outputs replacing the AOVs they name.
-        if slap_comp_path is not None:
+        if isinstance(slap_comp_paths, Path):
+            slap_comp_paths = [slap_comp_paths]
+        if slap_comp_paths:
             if tile_count != 1:
                 return error('A slap comp renders whole frames: the job must have 1 tile')
-            if not slap_comp_path.exists():
-                return error(f'Slap comp program not found: {slap_comp_path}')
-            base_args += slap_comp.husk_args([slap_comp_path])
+            for slap_comp_path in slap_comp_paths:
+                if not slap_comp_path.exists():
+                    return error(f'Slap comp program not found: {slap_comp_path}')
+            base_args += slap_comp.husk_args(slap_comp_paths)
 
         # Render tiles
         if tile_count == 1:
@@ -273,9 +276,17 @@ def from_config(config: dict, frame_span: BlockRange) -> int:
             for aov_name, aov_path in config['output_paths'].items()
         },
         config.get('render_pass'),
-        None if 'slap_comp' not in config else job_data_dir() / config['slap_comp'],
+        _slap_comp_paths(config),
         bool(config.get('overwrite', False))
     )
+
+def _slap_comp_paths(config) -> list[Path]:
+    """The bundled programs husk runs, in order: ``slap_comps``, or a job
+    made before stacks' one ``slap_comp``."""
+    names = config.get('slap_comps') or (
+        [config['slap_comp']] if 'slap_comp' in config else []
+    )
+    return [job_data_dir() / name for name in names]
 
 if __name__ == '__main__':
     sys.exit(worker.run(render_spec.is_valid_context, from_config))

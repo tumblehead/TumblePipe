@@ -224,9 +224,20 @@ published too. The preset's Block End carries a **TumblePipe** folder:
 | Label | Default | What it does |
 |---|---|---|
 | Entity | `from_context` | The shot or asset whose farm renders apply the slap comp: an entity URI, or `from_context` for the workfile's own |
-| Use on Farm Renders | on | Off: Publish to Farm writes a version without a program, which stops farm renders applying one |
-| Publish to Farm | | Compiles the block into the entity's next version of `export:/<entity>/_slapcomp/v####/` (`<entity>_slapcomp_v####.bgeo.sc`, plus `context.json` naming the block, the hip and the AOVs it reads and writes), and warns when the block names an AOV the entity's exports do not render |
-| Published | | The version this node last published |
+| Use on Farm Renders | on | Off: Publish to Farm leaves this block out. With every slap comp of the entity off, the version holds no program, which stops farm renders applying one |
+| Farm Order | 20 | Where husk runs it among the entity's slap comps: lower first, a tie by node path. Imports default to 10, so a shared look runs before a shot's own tweaks |
+| Publish to Farm | | Publishes the entity's **whole stack** into its next version of `export:/<entity>/_slapcomp/v####/`: every TumblePipe slap comp in the session whose Entity is this one and whose Use on Farm Renders is on, in Farm Order. Own blocks are compiled (`<entity>_slapcomp_v####.bgeo.sc`, `_2`, `_3` ...), imported shared ones are copied into `shared/` at the version they read. `context.json` lists the stack. The message lists the order and warns about AOVs the entity's exports do not render |
+| Published | | The version last published, and how many slap comps it holds |
+| Render Missing AOVs | | Ticks on the scene's th::render_vars the AOVs the entity's slap comps read or write and its published render does not write (every TumblePipe slap comp in the session for this entity with Use on Farm Renders on, and this one). The viewport renders them at once; farm renders do once the render department is published. The message says what it ticked, what was ticked already but not published, and which AOVs no toggle renders (a light group, a name of the block's own): those need a Render Var LOP of that name, or a slap comp exported without them. With several th::render_vars it asks which; with none, it says to press it in the render department's workfile |
+| Add AOV... | | Pick AOVs the entity renders; each becomes one row on the Slap Comp Import, the Block Begin and the Block End together, wired through |
+| Slap Comp Name | | The name to export the block under, shared by every shot and asset of the project (letters and digits; the menu lists the existing ones) |
+| Export Slap Comp | | Compiles the block into the next version of `export:/slapcomps/<name>/v####/`, with a `context.json` holding its signature: the AOVs it reads and writes, read from the compiled program |
+| Exported | | The shared version last exported |
+
+A Block End made by an older release lacks the newer parms: pressing
+Publish to Farm adds them, and so does its right-click menu,
+**TumblePipe > Slap Comp Parms** (on any Block End, a stock one too). No
+parm is ever removed.
 
 The compiled program is what husk's `--slap-comp` reads: the Block to
 Geometry COP's output, a geometry file holding the block as an APEX graph.
@@ -237,27 +248,89 @@ that is how this was found (Houdini 22.0.429: `husk --help`, the ROP's
 
 Every farm render of the entity submitted afterwards (Farm Submit's Render,
 preview and full, every channel, a direct or Standalone render, a turntable)
-bundles the newest published program into its render jobs and runs husk
-with `--slap-comp <program>`; the job title says `+ slap comp v####`. The
-program is copied into a render job when the job is made (at Submit, or on
-the farm by the collapse or stage job that makes it), so a later publish
-changes only renders made after it. What that means:
+bundles the newest published programs into its render jobs and runs husk
+with one `--slap-comp <program>` each, in stack order; the job title says
+`+ slap comp v####` (`(2)` for a stack of two). The programs are copied into
+a render job when the job is made (at Submit, or on the farm by the collapse
+or stage job that makes it), so a later publish changes only renders made
+after it. What that means:
 
 - **The beauty on disk is the slap comped one.** husk replaces each AOV a
   slap comp outputs, so the published `beauty` (and everything downstream:
   denoise, the slapcomp stack, MP4s, comps) carries the slap comp. Keep the
   untouched beauty by writing to another AOV, which must already be one the
-  render writes.
+  render writes. The render version's `context.json` records the slap comps
+  husk applied, in order (`slap_comps`: a shared one's name and version, an
+  own block's stack version and node; `[]` for none), and Cinedex shows
+  them in a clip's **Details…** as **Comp looks**
+  ([Clip details](../asset-browser/play-shots.md#clip-details)).
 - **Each channel's render runs it.** With several channels the slap comp runs
   on each layer before the slapcomp stacks them. An effect that scales colour
   (a vignette, a grade) stacks to the same result; one that adds light (a
   glow) comes out once per layer.
+- **A missing AOV refuses the render.** Farm Submit refuses a render when a
+  slap comp of the stack reads or writes an AOV the render does not write,
+  naming the AOV and the slap comp (a version published before stacks is
+  checked against the AOVs its block named). **Render Missing AOVs** on the
+  Block End ticks them on th::render_vars; publish the render department
+  after.
 - **Tiles must be 1.** husk runs a slap comp on whatever it renders, so in a
   tiled render on each tile: Farm Submit refuses a render of an entity with a
   published slap comp unless **Tiles** is 1 (its default is 4).
 - **A wrong AOV name fails the frame.** husk exits with "Error running
   slapcomp/image filters" and writes nothing when the block reads or writes
   an AOV the render does not have, and the render task fails. No SOPs inside the block (SideFX: husk cannot run them).
+
+### Shared slap comps
+
+A look made once (a grade, a vignette, a lens effect) is exported by name and
+put in any shot:
+
+1. **Export.** On the block's Block End, set **Slap Comp Name** and press
+   **Export Slap Comp**. Each export is a new version of
+   `export:/slapcomps/<name>/`. The message says what it reads and writes.
+2. **Import.** In the shot's COP network, Tab > **TumblePipe Import Slap
+   Comp** (`_TumblePipe/pipeline`) and pick the slap comp. It puts down a
+   slap comp block that runs the exported program (Slap Comp Import, Block
+   Begin, Invoke Geometry fed by a SOP Import reading the program, Block
+   End). Pick it in the viewport's slap comp menu to see it live.
+3. **Farm.** Its Block End has the same farm parms as the preset: **Publish
+   to Farm** puts it in the shot's farm stack, copied at the version it
+   reads, beside the shot's own blocks.
+
+The import's Block End folder:
+
+| Label | Default | What it does |
+|---|---|---|
+| Slap Comp | | The shared slap comp to run (a menu of the exported names) |
+| Version | `latest` | `latest`, or a version. `latest` is read on Reload and on Publish to Farm |
+| Reload | | Loads the version again and rebuilds the rows |
+| Reads | | What it loaded: `warmgrade v0003: reads beauty, depth; writes beauty`, plus `(not rendered: ...; press Render Missing AOVs)` for AOVs the entity's published renders lack |
+| Entity, Use on Farm Renders, Farm Order (10), Publish to Farm, Published, Render Missing AOVs | | As on the preset |
+
+The rows follow the slap comp: one row per AOV it reads on the Slap Comp
+Import, the Block Begin and the Invoke Geometry, one per AOV it writes on the
+Invoke Geometry and the Block End. Changing Slap Comp or Version, or Reload,
+rebuilds and rewires them. The shot must render every AOV the slap comp
+reads and writes: Reads names the ones it lacks, and Farm Submit refuses
+the render until it writes them. **Render Missing AOVs** ticks them on the
+scene's th::render_vars, then publish the render department. Matching is
+by AOV name only.
+
+Gotchas:
+
+- The import's own block is never compiled for the farm: compiled, it
+  would point at the SOP Import inside, which husk does not have. The farm
+  runs the exported program itself.
+- A newer export does not reach the viewport until Reload; it reaches the
+  farm at the next Publish to Farm.
+- Not the render chain's *slapcomp* job (the oiiotool stack of a shot's
+  channels) and not the `slapcomp` render layer: those are unrelated.
+
+Source: [`pipe/slap_comp.py`](../../python/tumblepipe/pipe/slap_comp.py)
+(store, signature, stack),
+[`cops/import_slapcomp.py`](../../python/tumblepipe/pipe/houdini/cops/import_slapcomp.py),
+[`cops/slap_comp_preset.py`](../../python/tumblepipe/pipe/houdini/cops/slap_comp_preset.py).
 
 ## `th::lpe_tags` (LOP)
 

@@ -6,12 +6,14 @@ node's shot and department the way EntityNode resolves them.
 """
 
 import os
+from pathlib import Path
 
 import hou
 
 from tumblepipe.api import path_str
 from tumblepipe.pipe.houdini import prim_queries
 from tumblepipe.pipe.paths import get_latest_playblast_path, get_next_playblast_path
+from tumblepipe.pipe.paths.review import workfile_source
 
 #: The playblast size when the shot configures no render resolution.
 DEFAULT_RES = (1280, 720)
@@ -41,6 +43,17 @@ def camera_error(camera_name: str, camera_names: list[str]) -> str:
         f"camera '{camera_name}' is not a camera on the stage "
         f"(cameras: {', '.join(camera_names)})"
     )
+
+
+def scene_source() -> dict | None:
+    """What a playblast of the open scene shows, for its version's record:
+    the workfile (``paths.review.workfile_source``), None for a scene that
+    is not a pipeline workfile or whose context cannot be read (the record
+    is no reason to refuse a playblast)."""
+    try:
+        return workfile_source(Path(hou.hipFile.path()), hou.hipFile.hasUnsavedChanges())
+    except (OSError, KeyError, ValueError):
+        return None
 
 
 class PlayblastNodeMixin:

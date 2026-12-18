@@ -18,7 +18,9 @@ config = {
         'fps': 'int',
         'res': ['int', 'int'],
         'look': {...},              # specs.playblast.valid_look
-        'channel_name': 'string'    # Discord channel for the notify
+        'channel_name': 'string',   # Discord channel for the notify
+        'source': {...} | None      # optional: what it shows, recorded beside
+                                    # the movie (paths.review.export_source)
     }
 }
 """
@@ -35,6 +37,7 @@ from tumblepipe.farm.specs import playblast_pipeline as playblast_pipeline_spec
 from tumblepipe.pipe.paths import (
     get_daily_path, get_next_playblast_path, playblast_version_of, reserve_playblast,
 )
+from tumblepipe.pipe.paths.review import write_playblast_record
 from tumblepipe.util.uri import Uri
 
 
@@ -58,8 +61,12 @@ def build(
     # local playblast HDA (get_next_* bumps the version).
     playblast_path = get_next_playblast_path(entity_uri, department_name, purpose)
     # Held until the worker writes it: a second submit before then takes
-    # the next version instead of overwriting this one.
+    # the next version instead of overwriting this one. Its record says
+    # what it shows; the farm job ids join it once submitted (job_records).
     reserve_playblast(playblast_path)
+    write_playblast_record(
+        playblast_path, entity_uri, department_name, settings.get('source'),
+    )
     daily_path = get_daily_path(entity_uri, department_name, purpose)
     version_name = playblast_version_of(playblast_path)
 

@@ -7,6 +7,7 @@ logger = logging.getLogger(__name__)
 from tumblepipe.api import path_str, project_temp_dir
 from tumblepipe.util.io import copy_version_contents
 from tumblepipe.config.timeline import get_fps
+from tumblepipe.farm import job_records
 from tumblepipe.pipe.houdini import nodes as ns
 from tumblepipe.pipe.houdini.entity_node import EntityNode
 from tumblepipe.pipe.houdini.frame_range import FrameRangeNode
@@ -110,6 +111,8 @@ class LayerSplit(FrameRangeNode, EntityNode, LayerWriter):
                 temp_path, export_path,
                 label=f"copying {version_name} to server",
             )
+            # In a farm task, add this job to the version's job record.
+            job_records.record_own_job(export_path)
 
         logger.info(
             f"Shared layer export completed: uri={entity_uri}, dept={department_name}, "

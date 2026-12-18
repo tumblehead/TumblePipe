@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+import logging
 import platform
 import os
 import subprocess
@@ -12,6 +13,7 @@ from tumblepipe.farm.job import (
     extra_info_entries,
     job_extra_info,
     open_job_folder,
+    store_job_ids,
     write_job_files,
 )
 
@@ -112,6 +114,15 @@ def _get_repository_path(deadline_path):
 DEADLINE_PATH = None
 REPOSITORY_PATH = None
 
+def _store_job_ids(job_path, batch, submitted):
+    """``store_job_ids``, logged and not raised on failure: the job is on
+    the farm whatever happens to the file."""
+    try:
+        return store_job_ids(job_path, batch, submitted)
+    except OSError as error:
+        logging.warning(f'Could not write the job ids of {job_path}: {error}')
+        return submitted
+
 class Deadline:
     def __init__(self):
         global DEADLINE_PATH, REPOSITORY_PATH
@@ -135,6 +146,7 @@ class Deadline:
 
         # Job creation order
         job_ids = dict()
+        submitted = None
         for job_index in batch.topological_order():
             job = batch.get_job(job_index)
 
@@ -168,5 +180,11 @@ class Deadline:
                 str(job_info_path),
                 str(plugin_info_path)
             ], echo=False))
+            # Kept on the batch as each goes in, so a submit that fails
+            # half way still says which of its jobs are on the farm.
+            batch.job_ids[job_index] = job_ids[job_index]
+            # Where the job's task finds its own id (a publish records it
+            # with the export version it writes).
+            submitted = _store_job_ids(job_path, batch, submitted)
 
         return list(job_ids.values())

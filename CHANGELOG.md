@@ -12,6 +12,32 @@ uv run --no-project python scripts/generate_changelog.py
 
 CI and build commits are omitted deliberately.
 
+## v1.147.0 — 2026-12-07
+
+### Features
+- feat(wizard): tt_setup and tt_prepare in the convention's dark look (#160) (`a240b965`)
+- feat(cinedex): --frames opens in the editor's Frames mode (#160) (`a94c1ce9`)
+- feat(cinedex): "Nothing to open" is the editor's own empty state (#160) (`3e910d6c`)
+- feat(hdas): parm labels in Title Case, tooltips as sentences (#151) (`da4b98b5`)
+- feat(hdas): node buttons use the convention's verbs (#151) (`6ba392c8`)
+- feat(hdas): Title Case node labels, TH Import Shot (#151) (`bb0b3f28`)
+- feat(cinedex): a dialog's primary button in the convention's jade (#160) (`a911b144`)
+- feat(cinedex): New Shot... everywhere, one name for Insert at Playhead (#160) (`02b26269`)
+- feat(cinedex): the convention's type sizes and a 24-high status line (#160) (`87a5b6c7`)
+- feat(cinedex): every dialog's buttons in the convention's order (#160) (`bf8ccc0f`)
+- feat(cinedex): the playhead in the convention's accent, amber only for warnings (#160) (`ec6c2331`)
+
+### Fixes
+- fix(playblast): Open Latest plays the exact movie in Cinedex (#151) (`24815c4d`)
+- fix(cinedex): dialogs a sheet wide, and a missing thumbnail's note muted (#160) (`ee238240`)
+
+### Chores
+- chore(cinedex): primer 0.21.0 -> 146ff259 (0.24.0 + message maps) (#160) (`14536d21`)
+- chore: CHANGELOG.md through v1.146.1, and the released HDA parms at v1.146.1 (`7910fc5e`)
+
+### Other Changes
+- style(cinedex): cargo fmt, and clippy's const assert and test-only Footer::order (#160) (`39eab93e`)
+
 ## v1.146.1 — 2026-12-04
 
 ### Fixes

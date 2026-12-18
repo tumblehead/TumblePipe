@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- TumblePipe's entries on the network editor's node right-click menu.
      Houdini merges every OPmenu.xml on HOUDINI_PATH; the package root is on
-     it. The code lives in tumblepipe.pipe.houdini.project_hda. -->
+     it. The code lives in tumblepipe.pipe.houdini.project_hda and, for Slap
+     Comp Parms, tumblepipe.pipe.houdini.cops.slap_comp_preset. -->
 <menuDocument>
     <menu>
         <subMenu id="tumblepipe_menu">
@@ -18,6 +19,19 @@ return project_hda.can_create(kwargs["node"])
                 <scriptCode><![CDATA[
 from tumblepipe.pipe.houdini import project_hda
 project_hda.show_dialog(kwargs["node"])
+]]></scriptCode>
+            </scriptItem>
+            <scriptItem id="tumblepipe_slap_comp_parms">
+                <label>Slap Comp Parms</label>
+                <context>
+                    <expression><![CDATA[
+from tumblepipe.pipe.houdini.cops import slap_comp_preset
+return slap_comp_preset.can_add_parms(kwargs["node"])
+]]></expression>
+                </context>
+                <scriptCode><![CDATA[
+from tumblepipe.pipe.houdini.cops import slap_comp_preset
+slap_comp_preset.add_parms_menu(kwargs["node"])
 ]]></scriptCode>
             </scriptItem>
         </subMenu>

@@ -7,6 +7,7 @@
 //! cinedex [--project <root>] [--ocio <config>] --shots <shot uri>...
 //! cinedex [--project <root>] [--ocio <config>]
 //! cinedex [--project <root>] [--ocio <config>] --render entity:/edits/<name>@vNNNN --out <dir>
+//! cinedex [--project <root>] [--ocio <config>] --colour-strip entity:/edits/<name>[@vNNNN] --out <png>
 //! cinedex [--project <root>] --shot-audio entity:/edits/<name>[@vNNNN | @vNNNN_working] --shot <shot uri> --out <wav> [--tracks <A1 | name,...>] [--first <frame> --last <frame>]
 //! cinedex [--project <root>] --mcp
 //! cinedex [--ocio <config>] --frames <batch folder | frames folder | frame | movie> [--fps <rate>] [--expect <frame list>]
@@ -19,6 +20,9 @@
 //! untitled edit of every shot of the project (as is an edit never saved);
 //! `--render`, no window: the published version's frames, mix
 //! and `render.json` written into `--out` for the farm (see `render`);
+//! `--colour-strip`, no window: the edit's colour from start to end, each
+//! frame averaged, as the PNG `--out` and a JSON of each frame's and each
+//! shot's colour beside it (see `colour_strip`);
 //! `--shot-audio`, no window: the edit's audio tracks (all, or `--tracks`)
 //! of its newest working version, or the version `@vNNNN` (published) or
 //! `@vNNNN_working` names, over the shot's frames mixed into the WAV
@@ -48,6 +52,8 @@ mod burnin_raster;
 mod by_width;
 mod clip_details;
 mod colour;
+mod colour_strip;
+mod comp_looks;
 mod convert_shot;
 mod display;
 mod editing;
@@ -126,7 +132,7 @@ pub(crate) fn startup_mark(step: &str) {
     eprintln!("cinedex startup: {:>7.3} s  {step}", start.elapsed().as_secs_f64());
 }
 
-const USAGE: &str = "usage: cinedex [--project <root>] [--ocio <config>] [--edit entity:/edits/<name>[@vNNNN] [--view <shot uri> [--at <frame>]] | --shots <shot uri>... | --render entity:/edits/<name>@vNNNN --out <dir> | --shot-audio entity:/edits/<name>[@vNNNN | @vNNNN_working] --shot <shot uri> --out <wav> [--tracks <A1 | name,...>] [--first <frame> --last <frame>] | --mcp | --frames <batch folder | frames folder | frame | movie> [--fps <rate>] [--expect <frame list>]]";
+const USAGE: &str = "usage: cinedex [--project <root>] [--ocio <config>] [--edit entity:/edits/<name>[@vNNNN] [--view <shot uri> [--at <frame>]] | --shots <shot uri>... | --render entity:/edits/<name>@vNNNN --out <dir> | --colour-strip entity:/edits/<name>[@vNNNN] --out <png> | --shot-audio entity:/edits/<name>[@vNNNN | @vNNNN_working] --shot <shot uri> --out <wav> [--tracks <A1 | name,...>] [--first <frame> --last <frame>] | --mcp | --frames <batch folder | frames folder | frame | movie> [--fps <rate>] [--expect <frame list>]]";
 
 /// What the arguments ask the editor for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -136,6 +142,8 @@ struct Args {
     edit: Option<String>,
     shots: Vec<String>,
     render: Option<String>,
+    /// The edit whose colour strip is written to `out`.
+    colour_strip: Option<String>,
     out: Option<PathBuf>,
     /// Live view: the shot to show on the edit, looping its neighbours.
     view: Option<String>,
@@ -170,6 +178,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--ocio" => out.ocio = Some(value("--ocio")?),
             "--edit" => out.edit = Some(value("--edit")?),
             "--render" => out.render = Some(value("--render")?),
+            "--colour-strip" => out.colour_strip = Some(value("--colour-strip")?),
             "--out" => out.out = Some(PathBuf::from(value("--out")?)),
             "--view" => out.view = Some(value("--view")?),
             "--mcp" => out.mcp = true,
@@ -213,6 +222,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         if out.edit.is_some()
             || !out.shots.is_empty()
             || out.render.is_some()
+            || out.colour_strip.is_some()
             || out.mcp
             || out.frames.is_some()
             || out.view.is_some()
@@ -224,6 +234,21 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     }
     if out.shot.is_some() || !out.tracks.is_empty() || out.first.is_some() || out.last.is_some() {
         return Err("--shot, --tracks, --first and --last go with --shot-audio".into());
+    }
+    if let Some(edit) = &out.colour_strip {
+        if !edit.starts_with("entity:/edits/") {
+            return Err("--colour-strip wants an edit (entity:/edits/<name>[@vNNNN])".into());
+        }
+        if out.out.is_none() {
+            return Err("--colour-strip wants --out".into());
+        }
+        if out.edit.is_some() || !out.shots.is_empty() || out.render.is_some() || out.mcp || out.frames.is_some() || out.view.is_some() {
+            return Err("--colour-strip opens no window: only --project, --ocio and --out go with it".into());
+        }
+        if out.fps.is_some() || out.expect.is_some() || out.at.is_some() {
+            return Err("--fps, --expect and --at do not go with --colour-strip".into());
+        }
+        return Ok(out);
     }
     if out.render.is_some() != out.out.is_some() {
         return Err("--render and --out go together".into());
@@ -273,6 +298,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match made {
             Ok(summary) => {
                 println!("{summary}");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("cinedex: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if let (Some(edit), Some(out)) = (&args.colour_strip, &args.out) {
+        let written = paths_and_ocio()
+            .and_then(|(paths, ocio)| colour_strip::write(&paths, &ocio, edit, out, |done, frames| println!("frame {done} of {frames}")));
+        match written {
+            Ok(strip) => {
+                println!(
+                    "colour strip of {} frames and {} shots written to {} and {}",
+                    strip.colours.len(),
+                    strip.shots.len(),
+                    out.display(),
+                    colour_strip::json_path(out).display()
+                );
                 return Ok(());
             }
             Err(e) => {
@@ -410,6 +455,13 @@ mod tests {
         assert!(args("--render entity:/edits/Main@v0002").is_err(), "no --out");
         assert!(args("--out D:/r").is_err(), "no --render");
         assert!(args("--render entity:/edits/Main@v0002 --out D:/r --edit entity:/edits/Main").is_err());
+        let a = args("--project P:/show --ocio c.ocio --colour-strip entity:/edits/Main --out D:/strip.png").unwrap();
+        assert_eq!((a.colour_strip.as_deref(), a.out), (Some("entity:/edits/Main"), Some(PathBuf::from("D:/strip.png"))));
+        assert!(args("--colour-strip entity:/edits/Main@v0002 --out D:/s.png").is_ok(), "a published version too");
+        assert!(args("--colour-strip entity:/edits/Main").is_err(), "no --out");
+        assert!(args("--colour-strip entity:/shots/A/010 --out D:/s.png").is_err(), "an edit, not a shot");
+        assert!(args("--colour-strip entity:/edits/Main --out D:/s.png --edit entity:/edits/Main").is_err(), "no window");
+        assert!(args("--colour-strip entity:/edits/Main --out D:/s.png --render entity:/edits/Main@v0002").is_err());
         let a = args("--project P:/show --mcp").unwrap();
         assert!(a.mcp && a.project == Some(PathBuf::from("P:/show")));
         assert!(args("--mcp --edit entity:/edits/Main").is_err(), "no window with --mcp");

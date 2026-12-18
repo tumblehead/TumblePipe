@@ -75,6 +75,9 @@ mod bin_panel;
 #[cfg(test)]
 mod bin_wiring_tests;
 mod clip_fields;
+mod clip_frames;
+#[cfg(test)]
+mod clip_frames_tests;
 mod clip_menu;
 mod details;
 pub(crate) mod document_io;
@@ -100,6 +103,7 @@ pub(crate) mod review;
 #[cfg(test)]
 mod review_wiring_tests;
 mod shot_sync;
+mod strip_dialog;
 mod timeline_dialog;
 mod timeline_menu;
 mod timeline_view;
@@ -350,6 +354,8 @@ pub enum Message {
     Export(export_dialog::ExportMessage),
     /// File > Export Timeline… and its dialog.
     Timeline(timeline_dialog::TimelineMessage),
+    /// File > Export Colour Strip… and its dialog.
+    Strip(strip_dialog::StripMessage),
     Display(usize),
     View(usize),
     Exposure(f32),
@@ -366,6 +372,12 @@ pub enum Message {
     /// A track's name was double-clicked: show only its row, or, when it
     /// is the one shown, every track's again. The view's only.
     Solo(TrackRef),
+    /// A clip's body was double-clicked: the clip and the edit frame under
+    /// it. It opens in the Frames mode (`clip_frames`).
+    OpenClip(ClipRef, usize),
+    /// What a double-click asked the Frames mode to open (by its count),
+    /// read off the UI thread.
+    ClipFrames(u64, Result<Box<clip_frames::Read>, String>),
     /// View > Hide Audio Tracks: the audio tracks have no rows (remembered
     /// for this user). The view's only: they still play.
     HideAudio(bool),
@@ -506,9 +518,19 @@ pub struct Editor {
     opening: Option<opening::Opening>,
     /// What to read once the window shows: taken by the first `Start`.
     open_request: Option<opening::Request>,
+    /// Frames opened beside a project wait for the first switch to the
+    /// Cut or the Board before the cut opens (#162): until then the window
+    /// reads nothing of the project, polls nothing and serves no Live view.
+    idle_until_cut: bool,
     /// Frames opened on their own (`--frames`): the Frames mode's pane
     /// (#160), with its own model, messages and engine.
     frames: Option<crate::frames_view::FramesView>,
+    /// The Frames mode's pane is a clip of the cut, double-clicked
+    /// (`clip_frames`): Esc goes back to the cut.
+    frames_from_clip: bool,
+    /// Counts the clips double-clicked: frames read for an older one are
+    /// dropped.
+    clip_frames_asked: u64,
     quit: bool,
     /// Quit once the save under way lands.
     quit_after_save: bool,
@@ -600,6 +622,8 @@ impl Editor {
     pub fn with_frames(mut self, frames: crate::frames_view::FramesView) -> Self {
         self.frames = Some(frames);
         self.mode = FRAMES;
+        // The cut opens when it is first shown, not beside the frames.
+        self.idle_until_cut = self.open_request.is_some();
         self
     }
 
@@ -625,7 +649,14 @@ impl Editor {
     /// Whether the window polls, autosaves and serves its project: not
     /// when it has none ([`opening::Opening::NoProject`]).
     fn polls_the_project(&self) -> bool {
-        !matches!(self.opening, Some(opening::Opening::NoProject(_)))
+        !self.idle_until_cut && !matches!(self.opening, Some(opening::Opening::NoProject(_)))
+    }
+
+    /// Whether the window offers the endpoint Live view reaches a player
+    /// through: once its project's edit is in, never while it waits beside
+    /// the frames for the cut to be shown (#162).
+    fn serves_live_view(&self) -> bool {
+        self.polls_the_project() && self.opening.is_none()
     }
 
     /// [`Self::new`] with its sound out and the file its panel sizes are
@@ -710,7 +741,10 @@ impl Editor {
             started: false,
             opening: None,
             open_request: None,
+            idle_until_cut: false,
             frames: None,
+            frames_from_clip: false,
+            clip_frames_asked: 0,
             quit: false,
             quit_after_save: false,
             wake_slot,
@@ -1181,6 +1215,7 @@ impl Editor {
             on_menu: Message::ClipMenu,
             on_row_height: Message::RowHeight,
             on_solo: Message::Solo,
+            on_open: Message::OpenClip,
             on_context: Message::TimelineMenu,
             on_gesture: Message::Tracks,
             first: self.timeline_view.first(),
@@ -1841,6 +1876,10 @@ impl Application for Editor {
     fn on_key(&self, window: window::Id, key: Key, modifiers: Modifiers) -> Option<Message> {
         // A dialog open over the cut answers its own keys (Esc, Enter).
         if let (Some(frames), FRAMES, None) = (&self.frames, self.mode, &self.dialog) {
+            // A clip opened from the cut: Esc goes back to it.
+            if self.frames_from_clip && key == Key::Named(primer::keyboard::Named::Escape) && modifiers == Modifiers::NONE {
+                return Some(Message::Mode(0));
+            }
             return frames.on_key(window, key, modifiers).map(Message::frames);
         }
         if let Some(cancel) = self.bin_escape(&key) {
@@ -1890,7 +1929,8 @@ impl Editor {
             *slot.lock().unwrap() = Some(sender);
             futures::future::pending::<()>().await;
         });
-        // No project: nothing to poll, autosave or serve.
+        // No project, or the cut not yet shown beside the frames: nothing
+        // to poll, autosave or serve.
         if !self.polls_the_project() {
             return engine_events;
         }
@@ -1913,7 +1953,7 @@ impl Editor {
         // The endpoint opens once the edit is in, as it did when the edit
         // was read before the window: Live view and agents ask a window
         // about the edit it plays.
-        let rpc = if self.opening.is_none() { rpc } else { Subscription::none() };
+        let rpc = if self.serves_live_view() { rpc } else { Subscription::none() };
         let mut autosave = Subscription::batch([
             time::every(AUTOSAVE, || Message::Autosave),
             rpc,
@@ -2030,6 +2070,10 @@ impl Editor {
         if let Message::Frames(message) = message {
             return self.frames_message(*message);
         }
+        if self.idle_until_cut && !opening::runs_while_idle(&message) {
+            // Beside the frames the cut is not read until first shown.
+            return Command::none();
+        }
         if matches!(self.opening, Some(opening::Opening::NoProject(_))) {
             if !opening::runs_without_project(&message) {
                 self.wait_for_opening();
@@ -2051,8 +2095,16 @@ impl Editor {
             Message::Start if !self.started => {
                 self.started = true;
                 crate::app_icon::apply();
+                if self.idle_until_cut {
+                    // Beside the frames the cut opens when first shown.
+                    return Command::none();
+                }
                 if let Some(request) = self.open_request.take() {
                     return self.start_opening(request);
+                }
+                if self.opening.is_some() {
+                    // Shown (and so opened) before this first Start.
+                    return Command::none();
                 }
                 return Command::batch([self.refresh_bins(), self.begin_editing()]);
             }
@@ -2274,6 +2326,16 @@ impl Editor {
                 if mode == FRAMES {
                     self.set_playing(false);
                 }
+                // The cut beside the frames opens when first shown: the
+                // read of the edit brings the bins with it.
+                if mode != FRAMES && self.idle_until_cut {
+                    self.idle_until_cut = false;
+                    if let Some(request) = self.open_request.take() {
+                        let open = self.start_opening(request);
+                        let sessions = if mode == 1 { self.poll_sessions() } else { Command::none() };
+                        return Command::batch([paused, open, sessions]);
+                    }
+                }
                 if mode != 1 {
                     return paused;
                 }
@@ -2351,6 +2413,7 @@ impl Editor {
             Message::Open(which) => self.open_dialog(which),
             Message::Export(m) => return self.export_update(m),
             Message::Timeline(m) => return self.timeline_update(m),
+            Message::Strip(m) => return self.strip_update(m),
             message @ (Message::Text(..)
             | Message::Confirm
             | Message::Alternate
@@ -2392,6 +2455,8 @@ impl Editor {
                 self.solo = track_rows::toggle_solo(self.solo, track);
                 self.refocused();
             }
+            Message::OpenClip(clip, frame) => return self.open_clip(clip, frame),
+            Message::ClipFrames(asked, read) => return self.clip_frames_read(asked, read),
             Message::HideAudio(hidden) => {
                 self.track_layout.audio_hidden = hidden;
                 self.save_track_layout();
@@ -2480,7 +2545,7 @@ impl Editor {
                 if self.frames_shown() && self.doc.dirty() && !export_dialog::cancel(&self.dialog) {
                     self.mode = 0;
                 }
-                if export_dialog::cancel(&self.dialog) {
+                if export_dialog::cancel(&self.dialog) || strip_dialog::cancel(&self.dialog) {
                     self.status = Some(("Cancelling the export: close again once it has stopped".into(), false));
                 } else if self.doc.dirty() {
                     self.dialog = Some(Dialog::Unsaved);

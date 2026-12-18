@@ -201,3 +201,88 @@ def rename_entity(entity_uri: Uri, new_name: str) -> Uri:
             )
         raise
     return new_uri
+
+
+#: How deep below a context's folder (``project:/shots``) a department
+#: folder sits: ``<sequence>/<shot>/<department>`` in a workspace,
+#: ``<sequence>/<shot>/<channel>/<department>`` in exports, one level more
+#: for an entity nested deeper. A Multi's is ``<multi>/<department>``.
+_DEPARTMENT_DEPTH = 5
+
+
+def _named_folders(top: Path, name: str, depth: int) -> list[Path]:
+    """Folders named ``name`` (case ignored: a department is a folder, and on
+    Windows ``FX`` and ``fx`` are one) at most ``depth`` levels below ``top``;
+    a match is not searched below."""
+    found: list[Path] = []
+    folded = name.casefold()
+
+    def walk(folder: Path, left: int) -> None:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False) or entry.name == ARCHIVE_DIR:
+                continue
+            path = Path(entry.path)
+            if entry.name.casefold() == folded:
+                found.append(path)
+            elif left > 1:
+                walk(path, left - 1)
+
+    if top.is_dir():
+        walk(top, depth)
+    return found
+
+
+def department_folders(context: str, department: str) -> list[Path]:
+    """Every folder of ``context`` (shots, assets) named after ``department``:
+    the entities' workspaces, exports and renders, and the Multis'
+    workspaces. Generous by design: a folder of that name anywhere near
+    where a department folder sits counts."""
+    tops = [
+        _root(storage).joinpath(*prefix, context)
+        for storage, prefix in ENTITY_STORAGE
+    ]
+    tops.append(_root('groups:/') / context)
+    folders: list[Path] = []
+    seen = set()
+    for top in tops:
+        key = str(top).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        folders.extend(_named_folders(top, department, _DEPARTMENT_DEPTH))
+    return folders
+
+
+def has_department_files(context: str, department: str) -> bool:
+    """True if any folder :func:`department_folders` finds holds a file."""
+    for folder in department_folders(context, department):
+        if any(p.is_file() for p in folder.rglob('*')):
+            return True
+    return False
+
+
+class DepartmentHasFiles(ValueError):
+    """A department rename refused because its files would stay under the old name."""
+
+
+def rename_department(context: str, old: str, new: str) -> None:
+    """Rename department ``old`` of ``context`` to ``new``, with every list in
+    the config that names it (``config.department.rename_department_in``).
+
+    A department is a folder in every workfile and export path, and scenes
+    name it inside, so one that has files anywhere is refused with
+    :class:`DepartmentHasFiles`: renaming is for a department nothing has
+    used yet (a typo fixed). Works on the active project.
+    """
+    from tumblepipe.config.department import list_department_names_in, rename_department_in
+    if old in list_department_names_in(api.config, context) and has_department_files(context, old):
+        raise DepartmentHasFiles(
+            f"Department '{old}' has workfiles or exports on disk, so it can't "
+            "be renamed: they would stay under the old name, and scenes name "
+            "it inside. Turn it off in the pool and add a new department instead."
+        )
+    rename_department_in(api.config, context, old, new)

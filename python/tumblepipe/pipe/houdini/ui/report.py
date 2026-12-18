@@ -193,36 +193,51 @@ def report_failure(action: str, exc: BaseException) -> None:
     and one raised from a repaint can fire repeatedly. It raises, into the
     action that triggered it or the host's own boundary - never swallowed.
 
-    Safe to call from any thread. Quick actions reach here from the browser's
-    GUI thread as readily as from Houdini's main thread, and ``hou.ui`` off
-    the main thread is the same unsupported call the scene ops marshal to
-    avoid - so the dialog goes through :func:`run_on_main_thread` rather than
-    trusting each caller to know which thread it is on. The message is built
-    eagerly, before the hop, so it does not depend on ``exc`` outliving it.
+    Safe to call from any thread, and never raises: a reporter that throws
+    would replace the failure it was called to explain with a different one.
 
-    Never raises: a reporter that throws would replace the failure it was
-    called to explain with a different one.
+    It is the UI kit's Report (#152): the title names the act, then what
+    happened, the log files one a line, and the traceback behind Show
+    details. The kit logs the traceback, hops to the GUI thread when called
+    off it, and shows the card without waiting (a second failure queues
+    behind an open card); without a QApplication it falls back to Houdini's
+    message box. When the kit cannot be loaded at all (no PySide6), the
+    failure is logged here and Houdini's message box shows it.
     """
-    log.exception("%s failed", action)
     try:
         from tumblepipe.util.logging import get_log_paths
-        locations = "\n".join(f"  {path}" for path in get_log_paths())
+        paths = [str(path) for path in get_log_paths()]
     except Exception:
-        locations = ""
-    detail = f"\n\nFull traceback:\n{locations}" if locations else ""
-    message = f"{action} failed: {type(exc).__name__}: {exc}{detail}"
-
-    def _show() -> None:
-        try:
-            import hou
-            hou.ui.displayMessage(message, severity=hou.severityType.Error)
-        except Exception:
-            log.exception("Failed to show the %s failure dialog", action)
-
+        log.debug("no log paths for the %s failure report", action, exc_info=True)
+        paths = []
     try:
-        run_on_main_thread(_show)
+        _show_report(action, exc, paths)
+    except Exception:
+        # The kit logs before anything else can fail, so a raise here means
+        # it never ran: log the failure ourselves and say it the old way.
+        log.error("%s failed", action, exc_info=exc)
+        log.warning("the UI kit could not report the %s failure", action, exc_info=True)
+        _message_box(action, exc, paths)
+
+
+def _message_box(action: str, exc: BaseException, log_paths: list[str]) -> None:
+    """Houdini's message box, when the UI kit is unavailable. Never raises."""
+    try:
+        import hou
+        if not hou.isUIAvailable():
+            return
+        where = ("\n\nThe log is in:\n" + "\n".join(log_paths)) if log_paths else ""
+        message = f"{action} failed: {type(exc).__name__}: {exc}{where}"
+        run_on_main_thread(
+            lambda: hou.ui.displayMessage(message, severity=hou.severityType.Error))
     except Exception:
         log.exception("Failed to report the %s failure to the user", action)
+
+
+def _show_report(action: str, exc: BaseException, log_paths: list[str]) -> None:
+    """Hand the failure to the UI kit's Report (a seam the tests replace)."""
+    from tumbletrove.common import kit
+    kit.report_failure(action, exc, log_paths=log_paths)
 
 
 def reporting(action: str, fn: Callable[[], object]) -> Callable[[], None]:

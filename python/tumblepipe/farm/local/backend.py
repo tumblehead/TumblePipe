@@ -16,7 +16,7 @@ import platform
 from pathlib import Path
 
 from tumblepipe.api import get_user_name, path_str
-from tumblepipe.farm.job import job_extra_info, open_job_folder, write_job_files
+from tumblepipe.farm.job import job_extra_info, open_job_folder, store_job_ids, write_job_files
 from tumblepipe.farm import backend as farm_backend
 from tumblepipe.farm.local import queue, runner
 
@@ -101,6 +101,9 @@ class LocalFarm:
                 job_extra_info(batch, job),
             ))
         batch_id = queue.new_batch_id()
+        job_ids = {index: job_id(batch_id, index) for index in order}
+        # Where each task finds its own id, before the runner can start one.
+        store_job_ids(job_path, batch, job_ids=job_ids)
         queue.add_batch(self._root, {
             'version': queue.BATCH_VERSION,
             'id': batch_id,
@@ -111,5 +114,6 @@ class LocalFarm:
             'job_dir': path_str(job_path),
             'jobs': jobs,
         })
+        batch.job_ids.update(job_ids)
         runner.ensure_running(self._root)
         return [job_id(batch_id, index) for index in order]

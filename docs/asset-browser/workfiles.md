@@ -184,9 +184,9 @@ saved since you opened it:
 
 - **Save**, and saving before you switch scenes or jump to another
   department, ask first: *v0098 was saved after v0097, the version you have
-  open (perhaps from another Houdini).* **Save as newest** saves anyway
+  open (perhaps from another Houdini).* **Save as Newest** saves anyway
   (what you want after opening an older version to go back to it), and
-  **Cancel** saves nothing. v0098 stays as it is either way.
+  **Cancel** (the default, so Enter is safe) saves nothing. v0098 stays as it is either way.
 - **Autosave** waits and says so on the status bar until you save by hand
   or open the newest version.
 - **Emergency Save** saves anyway: during a crash keeping the work comes
@@ -405,7 +405,7 @@ same way: its dropdown lists every saved version of the Multi's workfile in
 that department.
 
 Saving an older version you opened asks once, because newer versions exist:
-**Save as newest** makes your scene the newest version and leaves the
+**Save as Newest** makes your scene the newest version and leaves the
 newer ones as they are ([When a newer version was saved meanwhile](#when-a-newer-version-was-saved-meanwhile)). That is also how to bring an older
 version back as the latest.
 

@@ -60,8 +60,10 @@ shot_audio.load_audio_dialog()]]></script>
 Houdini's Slap Comp Block (Slap Comp Import, Block Begin, Block End) with
 every slap comp AOV named beauty, the colour AOV TumblePipe's render
 settings write, instead of Karma's C. Put your COPs between Block Begin and
-Block End. The Block End's TumblePipe folder publishes the block for the
-shot's farm renders (Publish to Farm), which apply it with husk.]]></helpText>
+Block End. The Block End's TumblePipe folder adds AOV rows (Add AOV),
+exports the block as a shared slap comp other shots import (Export Slap
+Comp), and publishes the shot's slap comps for its farm renders (Publish to
+Farm), which apply them with husk.]]></helpText>
     <toolMenuContext name="viewer">
       <contextNetType>COP</contextNetType>
     </toolMenuContext>
@@ -71,5 +73,24 @@ shot's farm renders (Publish to Farm), which apply it with husk.]]></helpText>
     <toolSubmenu>_TumblePipe/pipeline</toolSubmenu>
     <script scriptType="python"><![CDATA[from tumblepipe.pipe.houdini.cops import slap_comp_preset
 slap_comp_preset.tool(kwargs)]]></script>
+  </tool>
+
+  <tool name="tumblepipe_import_slap_comp" label="TumblePipe Import Slap Comp" icon="COP_invokegeo">
+    <helpText><![CDATA[= TumblePipe Import Slap Comp =
+
+A shared slap comp, exported by name from any workfile with Export Slap
+Comp, as a slap comp block in this COP network: pick it in the viewport's
+slap comp menu to see it live. Its rows follow what the slap comp reads and
+writes. The Block End's TumblePipe folder picks the slap comp and version,
+and puts it in the shot's farm renders (Publish to Farm).]]></helpText>
+    <toolMenuContext name="viewer">
+      <contextNetType>COP</contextNetType>
+    </toolMenuContext>
+    <toolMenuContext name="network">
+      <contextNetType>COP</contextNetType>
+    </toolMenuContext>
+    <toolSubmenu>_TumblePipe/pipeline</toolSubmenu>
+    <script scriptType="python"><![CDATA[from tumblepipe.pipe.houdini.cops import import_slapcomp
+import_slapcomp.tool(kwargs)]]></script>
   </tool>
 </shelfDocument>

@@ -117,7 +117,8 @@ def write_framestack_context(
     render_department: str,
     channel: str,
     version_name: str,
-    reads: dict | None = None
+    reads: dict | None = None,
+    slap_comps: list[dict] | None = None
     ) -> None:
     """The ``context.json`` of a rendered frame stack, beside its versions.
 
@@ -125,7 +126,11 @@ def write_framestack_context(
     resolve) key on. Nothing reads ``channel`` back — the channel is the
     stack's own directory — so stacks written before the rename, which spell
     it ``variant``, need no reader for it. A composite version also records
-    what it read, ``reads = {channel: {department, version}}``.
+    what it read, ``reads = {channel: {department, version}}``. A render
+    version records the Copernicus slap comps husk applies to its frames,
+    in order (``slap_comps``, ``pipe.slap_comp.Published.applied``; ``[]``
+    for none), which Cinedex shows as the take's comp looks; the slapcomp
+    layer's version records those of the renders it stacks.
     """
     store_json(receipt_path.parent / 'context.json', dict(
         entity = str(shot.entity_uri),
@@ -142,7 +147,8 @@ def write_framestack_context(
         # A check render's (Farm Submit's Check render): complete on its step, but
         # never the shot's render (pipe.paths.render.is_published)
         **({'published': False} if shot.check_render else {}),
-        **({} if reads is None else dict(reads = reads))
+        **({} if reads is None else dict(reads = reads)),
+        **({} if slap_comps is None else dict(slap_comps = slap_comps))
     ))
 
 
@@ -243,10 +249,16 @@ def slapcomp_job_for(
     shot: Shot,
     render_department: str,
     input_paths: dict[str, dict[str, Path]],
-    priority: int
+    priority: int,
+    slap_comps: list[dict] | None = None
     ) -> tuple[Job, str]:
     """The slapcomp of ``input_paths`` (``{channel: {aov: frame pattern}}``,
-    the bottom of the stack first) and the version it writes."""
+    the bottom of the stack first) and the version it writes.
+
+    ``slap_comps``: the comp looks the stacked renders apply, recorded in
+    the version's ``context.json`` as a render's are (Cinedex shows them).
+    Copied rather than linked by ``reads``: cleanup keeps what a kept
+    version reads, and a kept slapcomp should not hold its renders."""
     uri, purpose = shot.entity_uri, shot.purpose
     receipt_path = get_next_frame_path(
         uri, render_department, SLAPCOMP_CHANNEL, '####', 'json', purpose
@@ -275,7 +287,8 @@ def slapcomp_job_for(
         **shot.frame_ranges_entry
     ), dict(), shot.staging_path)
     write_framestack_context(
-        shot, receipt_path, render_department, SLAPCOMP_CHANNEL, version_name
+        shot, receipt_path, render_department, SLAPCOMP_CHANNEL, version_name,
+        slap_comps = slap_comps
     )
     return job, version_name
 
@@ -376,11 +389,13 @@ def add_review_chain(
     after: list[str],
     priority: int,
     discord_channel: str,
-    copy_to_edit: bool
+    copy_to_edit: bool,
+    slap_comps: list[dict] | None = None
     ) -> list[str]:
     """Add the cross-channel end of the chain, after the jobs in ``after``:
     sync (with *Copy to edit*, never for a multi-range render, which is not
-    published), slapcomp -> its mp4 -> its notify.
+    published), slapcomp -> its mp4 -> its notify. ``slap_comps``: see
+    :func:`slapcomp_job_for`.
 
     Returns the names later work should depend on.
     """
@@ -388,7 +403,7 @@ def add_review_chain(
         jobs['sync'] = sync_job_for(shot)
         deps['sync'] = list(after)
     slapcomp, version_name = slapcomp_job_for(
-        shot, render_department, input_paths, priority
+        shot, render_department, input_paths, priority, slap_comps
     )
     jobs['slapcomp'] = slapcomp
     deps['slapcomp'] = list(after)

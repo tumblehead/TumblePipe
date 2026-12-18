@@ -355,11 +355,13 @@ def _int(value) -> int:
 
 
 def farm_task_row(doc: dict) -> TaskRow:
+    status = deadline_task_status(doc.get('Stat'))
     return TaskRow(
         index=int(doc.get('TaskID') or 0),
         frames=str(doc.get('Frames') or ''),
-        status=deadline_task_status(doc.get('Stat')),
-        progress=deadline_progress(doc.get('Prog')),
+        status=status,
+        # Workers that never report progress (publish) leave Prog at 0 on a finished task.
+        progress=100 if status == queue.COMPLETED else deadline_progress(doc.get('Prog')),
         worker=doc.get('Slave') or '',
         started=deadline_time(doc.get('StartRen')) or deadline_time(doc.get('Start')),
         finished=deadline_time(doc.get('Comp')),

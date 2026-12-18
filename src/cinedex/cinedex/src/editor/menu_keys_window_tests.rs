@@ -160,6 +160,7 @@ proptest! {
     /// tapped then the letter (the Windows habit Remy has, 2026-12-01);
     /// then a row's underlined letter, alone, chooses that row.
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "the menus are the native bar there, not in the window")]
     fn a_menus_letter_opens_it_and_a_rows_letter_chooses_it(index in 0usize..4, pick in 0usize..20, tapped in any::<bool>()) {
         let mut window = Window::new(Origin::Working { name: "Cut".into(), version: Some("v0001".into()) });
         let (title, row) = menu_and_row(&window.editor.menu_state(), index, pick);

@@ -45,6 +45,7 @@ from tumblepipe.pipe.context import (
 )
 from tumblepipe.util import events
 from tumblepipe.util.io import copy_version_contents
+from tumblepipe.farm import job_records
 from tumblepipe.pipe.provenance import scene_producer
 from tumblepipe.pipe.build import sourced_from_shot, arrived_from_downstream
 from tumblepipe.config.department import list_departments
@@ -625,6 +626,9 @@ class ExportLayer(FrameRangeNode, TimeOffsetNode, FarmNode, EntityNode, LayerWri
             producer=scene_producer(self.native().path())
         )
         _copy_to_version(temp_path, version_path)
+        # Run by a publish or export job on the farm: the job that wrote
+        # the version goes into its farm_jobs.json (nothing otherwise).
+        job_records.record_own_job(version_path)
 
     def _write_layout_keys(self,temp_path, layer_file_name, time_offset):
         """With Layout in Animate on and an APEX Animate LOP feeding this

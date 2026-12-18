@@ -17,9 +17,11 @@ from pathlib import Path
 
 from tumblepipe.pipe import review_events
 from tumblepipe.pipe.paths.review import (
+    drop_playblast_record,
     get_next_playblast_path,
     release_playblast,
     reserve_playblast,
+    write_playblast_record,
 )
 from tumblepipe.util.uri import Uri
 
@@ -30,21 +32,27 @@ class PlayblastPublishError(Exception):
 
 
 @contextmanager
-def reserved_next_playblast(entity_uri: Uri, department_name: str):
-    """The department's next playblast version, reserved for the block.
+def reserved_next_playblast(
+    entity_uri: Uri, department_name: str, source: dict | None = None,
+):
+    """The department's next playblast version, reserved for the block,
+    with its record saying it shows ``source`` (``paths.review
+    .workfile_source``: the open workfile; None when unknown).
 
     A render that fails or is cancelled in the block gives the version back,
-    so no version is burned for it. A publish that fails half way
-    (PlayblastPublishError) keeps it: its partial files are there, as a
-    farm job that dies while copying leaves them.
+    record and all, so no version is burned for it. A publish that fails
+    half way (PlayblastPublishError) keeps it: its partial files are there,
+    as a farm job that dies while copying leaves them.
     """
     movie_path = get_next_playblast_path(entity_uri, department_name)
     reserve_playblast(movie_path)
     try:
+        write_playblast_record(movie_path, entity_uri, department_name, source)
         yield movie_path
     except PlayblastPublishError:
         raise
     except BaseException:
+        drop_playblast_record(movie_path)
         release_playblast(movie_path)
         raise
 

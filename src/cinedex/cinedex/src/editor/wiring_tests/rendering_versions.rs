@@ -124,12 +124,15 @@ fn details_open_at_once_and_fill_in() {
     assert_eq!(get("Frames").as_deref(), Some("1001\u{2013}1012 (12 frames)"));
     assert_eq!(get("Written"), None, "not read yet");
     // A read for an earlier dialog does not fill this one.
-    bench.send(Message::DetailsRead(details.key - 1, FileFacts { written: Some(1), by: Some("old".into()) }));
+    bench.send(Message::DetailsRead(details.key - 1, FileFacts { written: Some(1), by: Some("old".into()), ..FileFacts::default() }));
     assert!(matches!(&bench.editor.dialog, Some(Dialog::Details(d)) if d.reading && d.facts.by.is_none()));
-    bench.send(Message::DetailsRead(details.key, FileFacts { written: Some(1_795_168_800), by: Some("remy".into()) }));
+    let looks = vec![crate::comp_looks::Look { shared: Some("warmgrade".into()), version: "v0003".into(), block: String::new() }];
+    let read = FileFacts { written: Some(1_795_168_800), by: Some("remy".into()), comp_looks: Some(looks) };
+    bench.send(Message::DetailsRead(details.key, read));
     let Some(Dialog::Details(details)) = bench.editor.dialog.clone() else { panic!() };
     assert!(!details.reading);
     let rows = crate::clip_details::rows(&details.facts);
+    assert!(rows.iter().any(|r| r.0 == "Comp looks" && r.1 == "warmgrade v0003"));
     assert!(rows.iter().any(|r| r.0 == "Written by" && r.1 == "remy"));
     assert!(rows.iter().any(|r| r.0 == "Written"));
     bench.send(Message::Confirm);

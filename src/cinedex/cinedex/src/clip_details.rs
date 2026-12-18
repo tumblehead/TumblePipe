@@ -5,26 +5,33 @@
 //! media item), department and render layer; how far a version still
 //! rendering is (#114); when its media was written and by whom; how long
 //! the shot's farm job ran; its resolution, frames and rate; the colour
-//! space it is in and the display transform it is shown through; and its
-//! file. Only what is known is shown: a row whose fact is not known (a
+//! space it is in and the display transform it is shown through; the comp
+//! looks baked into a farm render (`crate::comp_looks`); and its file. Only what is known is shown: a row whose fact is not known (a
 //! movie says no colour space, a render's `context.json` no user, a frame
 //! not decoded yet no resolution) is left out, never guessed.
 //!
 //! Most of it the editor has at hand (the take, the opened media, the farm
-//! poll, the display); when and by whom it was written needs the file
-//! server (a file's time, a `context.json`), so that is read off the UI
-//! thread ([`read_file_facts`]) while the dialog says it is reading.
+//! poll, the display); when and by whom it was written, and its comp
+//! looks, need the file server (a file's time, a `context.json`), so that
+//! is read off the UI thread ([`read_file_facts`]) while the dialog says
+//! it is reading.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use th_playlist::{Media, Take};
 
+use crate::comp_looks::{self, Look};
+
 /// The clip menu's row.
 pub(crate) const MENU: &str = "Details…";
 
 /// What the dialog says while the file facts are read.
 pub(crate) const READING: &str = "Reading when it was written…";
+
+/// The dialog's hint under its rows: where the frames themselves are
+/// (t-cb51a11b).
+pub(crate) const FRAMES_TIP: &str = "Double-click the clip to look through its frames, AOVs and versions in Frames (Esc comes back).";
 
 /// What is known of a clip's media; each None where it is not.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -50,6 +57,9 @@ pub(crate) struct Facts {
     pub(crate) colour_space: Option<String>,
     /// The OCIO display and view it is shown through.
     pub(crate) display: Option<(String, String)>,
+    /// The comp looks husk applied to a farm render, in order (empty: it
+    /// applied none).
+    pub(crate) comp_looks: Option<Vec<Look>>,
     pub(crate) path: Option<String>,
 }
 
@@ -122,6 +132,7 @@ pub(crate) fn rows(facts: &Facts) -> Vec<(&'static str, String)> {
     push("Frame rate", facts.rate.map(|r| format!("{} fps", rate_words(r))));
     push("Colour space", facts.colour_space.clone());
     push("Display", facts.display.as_ref().map(|(display, view)| format!("{display} / {view}")));
+    push(comp_looks::LABEL, facts.comp_looks.as_deref().map(comp_looks::words));
     push("File", facts.path.clone());
     rows
 }
@@ -174,11 +185,12 @@ pub(crate) fn media_path(media: &Media) -> String {
 }
 
 /// What only the file server says: when the media was written and by
-/// whom. None for what it does not say.
+/// whom, and the comp looks baked into it. None for what it does not say.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileFacts {
     pub written: Option<i64>,
     pub by: Option<String>,
+    pub comp_looks: Option<Vec<Look>>,
 }
 
 fn modified(path: &Path) -> Option<i64> {
@@ -196,17 +208,19 @@ fn context_user(folder: &Path) -> Option<String> {
 }
 
 /// When `media` was written (a movie's file time; a sequence's last frame
-/// on disk, of the last few it is to have) and the user its version's
-/// `context.json` names. Reads the file server: run off the UI thread.
+/// on disk, of the last few it is to have), the user its version's
+/// `context.json` names and the comp looks of the render it is or came
+/// from. Reads the file server: run off the UI thread.
 pub fn read_file_facts(media: &Media) -> FileFacts {
     match media {
-        Media::Movie { path } => FileFacts { written: modified(Path::new(path)), by: None },
+        Media::Movie { path } => FileFacts { written: modified(Path::new(path)), ..FileFacts::default() },
         Media::Exr { frames, .. } | Media::Live { frames } => {
             // The last frame written says when the render ended; a version
             // still rendering has its last frames to come, so look back a
             // little, not through every frame.
             let written = (0..frames.count()).rev().take(8).find_map(|i| modified(&frames.path(i)));
-            FileFacts { written, by: context_user(&PathBuf::from(&frames.directory)) }
+            let folder = PathBuf::from(&frames.directory);
+            FileFacts { written, by: context_user(&folder), comp_looks: comp_looks::read(&folder) }
         }
         Media::Stack { layers } => layers.first().map(|l| read_file_facts(&l.media)).unwrap_or_default(),
     }
@@ -240,6 +254,7 @@ mod tests {
             display: Some(("sRGB - Display".into(), "ACES 1.0 - SDR Video".into())),
             written: None,
             farm: Some(("render lighting".into(), 72 * 60 + 30, false)),
+            comp_looks: Some(vec![Look { shared: Some("warmgrade".into()), version: "v0003".into(), block: "import1".into() }]),
             ..take_facts(&take)
         };
         let shown: Vec<(&str, String)> = rows(&facts);
@@ -254,6 +269,7 @@ mod tests {
             ("Frame rate", "24 fps"),
             ("Colour space", "ACEScg"),
             ("Display", "sRGB - Display / ACES 1.0 - SDR Video"),
+            ("Comp looks", "warmgrade v0003"),
             ("File", "P:/r/sh010/lighting/default/v0004/beauty/sh010_default_beauty_v0004.####.exr"),
         ];
         assert_eq!(shown, want.map(|(l, v)| (l, v.to_owned())));
@@ -304,9 +320,10 @@ mod tests {
         let media = Media::Exr { layer: "default".into(), frames: seq.clone() };
         assert_eq!(read_file_facts(&media), FileFacts::default(), "no frames, no context");
         std::fs::write(seq.path(17), b"x").unwrap();
-        std::fs::write(dir.path().join("v0004").join("context.json"), r#"{"user": "remy"}"#).unwrap();
+        std::fs::write(dir.path().join("v0004").join("context.json"), r#"{"user": "remy", "slap_comps": []}"#).unwrap();
         let facts = read_file_facts(&media);
         assert_eq!(facts.by.as_deref(), Some("remy"));
+        assert_eq!(facts.comp_looks, Some(vec![]), "a render that applied none says so");
         assert_eq!(facts.written, modified(&seq.path(17)));
     }
 
@@ -321,6 +338,7 @@ mod tests {
             colour in prop::option::of("[A-Za-z ]{0,12}"), written in prop::option::of(1_700_000_000i64..1_900_000_000),
             by in prop::option::of("[a-z]{0,6}"), farm in prop::option::of(("[a-z ]{1,12}", 0i64..100_000, any::<bool>())),
             rendering in prop::option::of((0usize..50, 1usize..50)), path in prop::option::of("[A-Za-z:/._]{0,30}"),
+            looks in prop::option::of(prop::collection::vec(("[a-z]{1,6}", "v[0-9]{4}"), 0..3)),
         ) {
             let facts = Facts {
                 version: version.clone(),
@@ -336,6 +354,9 @@ mod tests {
                 rate,
                 colour_space: colour.clone(),
                 display: None,
+                comp_looks: looks.as_ref().map(|looks| {
+                    looks.iter().map(|(n, v)| Look { shared: Some(n.clone()), version: v.clone(), block: String::new() }).collect()
+                }),
                 path: path.clone(),
             };
             let shown = rows(&facts);
@@ -353,10 +374,11 @@ mod tests {
             prop_assert_eq!(known("Render time"), facts.farm.is_some());
             prop_assert_eq!(known("Rendering"), rendering.is_some());
             prop_assert_eq!(known("File"), has(&path));
+            prop_assert_eq!(known("Comp looks"), looks.is_some());
             prop_assert!(!known("Source") && !known("Display"));
             prop_assert!(shown.iter().all(|r| !r.1.is_empty()));
             let order = ["Version", "Source", "Department", "Layer", "Rendering", "Written", "Written by", "Render time",
-                "Resolution", "Frames", "Frame rate", "Colour space", "Display", "File"];
+                "Resolution", "Frames", "Frame rate", "Colour space", "Display", "Comp looks", "File"];
             let at: Vec<usize> = shown.iter().map(|r| order.iter().position(|o| *o == r.0).unwrap()).collect();
             prop_assert!(at.windows(2).all(|w| w[0] < w[1]));
         }

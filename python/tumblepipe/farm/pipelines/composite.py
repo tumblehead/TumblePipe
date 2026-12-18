@@ -196,6 +196,12 @@ def _composite_job(config, shot, paths, version_name, partial) -> Job:
         step_size = 1 if partial else shot.step_size,
         batch_size = 1 if partial else settings['batch_size'],
         receipt_path = path_str(receipt_path),
+        # Every written layer's receipt: each one's version folder holds a
+        # context.json (_write_contexts), so each records this job.
+        receipt_paths = [
+            path_str(_receipt_path(shot, export['layer'], version_name))
+            for export in exports
+        ],
         input_path = settings['input_path'],
         # The whole comp's frames, a partial's too (its own are the preview
         # frames on step 1): what a re-comp's worker checks a check render

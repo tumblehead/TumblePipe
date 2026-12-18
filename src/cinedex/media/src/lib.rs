@@ -13,6 +13,8 @@
 //!   husk is still writing them (a frame not there yet is pending).
 //! - [`composite`]: render layers stacked into one picture ("over").
 //! - [`proxy`]: a small picture of a frame, for the timeline.
+//! - [`colour_strip`]: a frame's average colour, and a film's frames'
+//!   colours side by side as one strip.
 //! - [`FrameBuffer`]: the decoded frames kept in memory under a byte budget,
 //!   which is what makes stepping instant once a frame has been seen.
 //! - [`sound`]: a file's audio decoded whole, and the mix of an edit's audio
@@ -20,6 +22,7 @@
 
 mod aov_rows;
 mod buffer;
+pub mod colour_strip;
 pub mod composite;
 mod exr_sequence;
 mod frame;

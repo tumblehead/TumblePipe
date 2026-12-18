@@ -224,9 +224,9 @@ version folder in the file browser). Right-click an **entity** row for
 external USD viewer (**No Published Export** when there is none).
 
 A failure *opening* the dialog itself — as opposed to a failing task — goes
-through `report_failure`: an error dialog reading `<action> failed:
-<ExceptionType>: <message>` followed by the path of the log file the
-traceback landed in (see [Where the logs are](../development.md#where-the-logs-are)).
+through `report_failure`: a card titled `<action> failed` that says
+`<ExceptionType>: <message>`, names the log file the traceback landed in, and
+holds the traceback behind **Show details** (see [Where the logs are](../development.md#where-the-logs-are)).
 
 ## What Local export does
 

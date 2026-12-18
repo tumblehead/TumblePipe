@@ -36,6 +36,7 @@ from tumblepipe.pipe.context import (
 from tumblepipe.config.department import department_names_up_to, entity_context, list_departments
 from tumblepipe.config.timeline import get_fps, get_frame_range
 from tumblepipe.pipe.paths import latest_export_path, get_latest_staged_file_path, get_staged_uri
+from tumblepipe.pipe.paths.review import export_source
 from tumblepipe.config.channels import list_channel_layers
 from tumblepipe.pipe import render_layers
 from tumblepipe.pipe.render_layers import RenderPassError
@@ -423,6 +424,11 @@ def playblast_config(
     included), every frame, matching the local playblast HDA. The fps is
     always the shot's. ``res`` and ``look`` are the submission's (the dialog
     resolves them per entity).
+
+    ``source`` is the department's newest export (``paths.review
+    .export_source``), which the playblast's version records: both callers
+    build the config right after collapsing the stage, which read that
+    export as "latest".
     """
     if frames is not None:
         first_frame, last_frame, step_size = frames
@@ -456,5 +462,6 @@ def playblast_config(
             res=list(res),
             look=dict(look),
             channel_name='renders',
+            source=export_source(entity_uri, department),
         ),
     )

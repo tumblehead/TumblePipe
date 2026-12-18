@@ -1,3 +1,4 @@
+import copy
 import logging
 from dataclasses import dataclass
 
@@ -151,6 +152,88 @@ def reorder_departments_in(store: JsonConfigStore, context: str, names: list[str
 def remove_department_in(store: JsonConfigStore, context: str, name: str):
     department_uri = DEPARTMENTS_URI / context / name
     store.remove_entity(department_uri)
+
+
+#: The entity and Multi properties that list department names: an entity's
+#: assignment and the ones it turns off, a Multi's coverage.
+_ENTITY_LISTS = ('departments', DISABLED_DEPARTMENTS)
+_GROUP_LISTS = ('departments',)
+
+
+def _rename_in_lists(node: dict, keys: tuple[str, ...], old: str, new: str) -> int:
+    """Replace ``old`` with ``new`` in the ``keys`` lists of ``node``'s own
+    properties and every descendant's; how many lists changed."""
+    changed = 0
+    properties = node.get('properties') or {}
+    for key in keys:
+        value = properties.get(key)
+        if isinstance(value, list) and old in value:
+            properties[key] = [new if name == old else name for name in value]
+            changed += 1
+    for child in (node.get('children') or {}).values():
+        changed += _rename_in_lists(child, keys, old, new)
+    return changed
+
+
+def _context_node(data: dict | None, context: str) -> dict | None:
+    if data is None:
+        return None
+    return (data.get('children') or {}).get(context)
+
+
+def rename_department_in(store: JsonConfigStore, context: str, old: str, new: str):
+    """Rename department ``old`` of ``context``'s pool to ``new``, in its place.
+
+    Every list in the context that names it follows: an entity's
+    assignment (``departments``), the departments it turns off, and a
+    Multi's coverage. Only the config: workfiles and exports sit in folders
+    named after the department, and scenes name it inside, so renaming one
+    that has files is the caller's to refuse
+    (``pipe.entity_files.rename_department`` does).
+
+    Refused with ValueError: a name ``validate_name`` refuses, an ``old``
+    the pool lacks, a ``new`` it has, or one differing only by case from a
+    department (a department is a folder, and on Windows ``FX`` and ``fx``
+    are one). All or nothing: when a later write fails, the earlier ones
+    are put back before the error propagates.
+    """
+    validate_name(new)
+    names = list_department_names_in(store, context)
+    if old not in names:
+        raise ValueError(f"Department '{old}' does not exist in {context}")
+    if new in names:
+        raise ValueError(f"Department '{new}' already exists in {context}")
+    twin = next((n for n in names if n.casefold() == new.casefold()), None)
+    if twin is not None:
+        raise ValueError(f"'{new}' differs only by case from '{twin}'")
+    old_uri = DEPARTMENTS_URI / context / old
+    new_uri = DEPARTMENTS_URI / context / new  # a bad URI segment raises here
+
+    before = {purpose: store.snapshot(purpose) for purpose in ('entity', 'groups')}
+    after = {}
+    for purpose, keys in (('entity', _ENTITY_LISTS), ('groups', _GROUP_LISTS)):
+        data = copy.deepcopy(before[purpose])
+        node = _context_node(data, context)
+        if node is not None and _rename_in_lists(node, keys, old, new):
+            after[purpose] = data
+
+    store.rename_entity(old_uri, new)
+    written = []
+    try:
+        for purpose, data in after.items():
+            store.write_root(purpose, data)
+            written.append(purpose)
+    except BaseException:
+        for purpose in reversed(written):
+            try:
+                store.write_root(purpose, before[purpose])
+            except Exception:
+                logger.exception('Putting %s back after a failed rename failed', purpose)
+        try:
+            store.rename_entity(new_uri, old)
+        except Exception:
+            logger.exception('Renaming department %s back to %s failed', new_uri, old)
+        raise
 
 # The flags a department carries besides its name, in the order the pool
 # editor's form shows them; :func:`set_flag_in` writes one.
@@ -570,6 +653,10 @@ def reorder_departments(context: str, names: list[str]):
 
 def remove_department(context: str, name: str):
     remove_department_in(api.config, context, name)
+
+
+def rename_department(context: str, old: str, new: str):
+    rename_department_in(api.config, context, old, new)
 
 
 def set_independent(context: str, name: str, independent: bool):

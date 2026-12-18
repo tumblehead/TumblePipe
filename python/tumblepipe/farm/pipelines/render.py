@@ -192,22 +192,27 @@ def _render_job(
     if render_pass is not None:
         job_config['render_pass'] = render_pass
     job_paths = paths
-    # The entity's newest published Copernicus slap comp, bundled into the
-    # job as it is now (pipe.slap_comp): a later publish changes later
-    # submits only.
+    # The entity's newest published Copernicus slap comps, bundled into the
+    # job as they are now (pipe.slap_comp): a later publish changes later
+    # submits only. husk runs them in stack order.
     published = slap_comp.farm_program(shot.entity_uri)
     if published is not None:
-        problem = slap_comp.tiles_problem(shot.entity_uri, job_config['tile_count'])
+        problem = (
+            slap_comp.tiles_problem(shot.entity_uri, job_config['tile_count'])
+            or slap_comp.aov_problem(shot.entity_uri, published, aov_names)
+        )
         if problem is not None:
             raise ValueError(problem)
-        bundled = slap_comp.bundle_path(published)
-        job_paths = {**paths, published.program_path: bundled}
-        job_config['slap_comp'] = path_str(bundled)
-        job_config['title'] += f' + slap comp {published.version_name}'
+        bundled = slap_comp.bundle_paths(published)
+        job_paths = {**paths, **dict(zip(published.program_paths, bundled))}
+        job_config['slap_comps'] = [path_str(path) for path in bundled]
+        job_config['title'] += f' + {published.title}'
     job = render_job.build(job_config, job_paths, shot.staging_path)
     if not repair:
+        # The comp looks baked into the frames, for review (Cinedex)
         post_render.write_framestack_context(
-            shot, receipt_path, render_department, channel, version_name
+            shot, receipt_path, render_department, channel, version_name,
+            slap_comps = [] if published is None else published.applied(),
         )
     return job, version_name
 
@@ -376,8 +381,10 @@ def build(
             ), [review_job])
 
         # The slapcomp stacks the channels in the render settings' order,
-        # each at its own version.
+        # each at its own version. Its frames carry the comp looks the
+        # renders apply, so its version records them too (Cinedex).
         slapcomp_channels = render_settings['channel_names']
+        published = slap_comp.farm_program(shot.entity_uri)
         terminal_jobs = post_render.add_review_chain(
             jobs, deps, review_shot,
             render_department = review_department,
@@ -391,7 +398,8 @@ def build(
             after = review_jobs,
             priority = full['priority'],
             discord_channel = full['channel_name'],
-            copy_to_edit = settings['copy_to_edit']
+            copy_to_edit = settings['copy_to_edit'],
+            slap_comps = [] if published is None else published.applied()
         )
 
         # Farm Submit's Comp column: re-comp the shot once the frames the

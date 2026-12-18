@@ -75,8 +75,13 @@ def get_project_path():
 def get_pipeline_path():
     return _env('TH_PIPELINE_PATH')
 
+def _config_env() -> Path:
+    """``TH_CONFIG_PATH``, else ``<TH_PROJECT_PATH>/_config`` (docs/configuration.md)."""
+    value = os.environ.get('TH_CONFIG_PATH', '').strip()
+    return Path(value) if value else _env('TH_PROJECT_PATH') / '_config'
+
 def get_config_path():
-    return _env('TH_CONFIG_PATH')
+    return _config_env()
 
 # Module-level singleton instance with thread safety.
 #
@@ -103,7 +108,7 @@ def default_client():
             if _default_client_instance is None:
                 project_path = _env('TH_PROJECT_PATH')
                 pipeline_path = _env('TH_PIPELINE_PATH')
-                config_path = _env('TH_CONFIG_PATH')
+                config_path = _config_env()
                 _default_client_instance = Client(project_path, pipeline_path, config_path)
     return _default_client_instance
 

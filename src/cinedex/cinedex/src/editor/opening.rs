@@ -163,6 +163,26 @@ pub(super) fn runs_without_project(message: &Message) -> bool {
         )
 }
 
+/// Whether `message` still does something while the cut waits beside the
+/// frames to be first shown (#162): starting, drawing, closing and its
+/// dialogs, and the mode switch that opens it. Nothing reads the project
+/// meanwhile: no bins, polls, autosave or refresh; the rest is dropped
+/// without a word, as nothing is opening to wait for.
+pub(super) fn runs_while_idle(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Start
+            | Message::Wake
+            | Message::Tick
+            | Message::Mode(_)
+            | Message::CloseRequested
+            | Message::Dismiss
+            | Message::Answer(..)
+            | Message::BinsPanel(_)
+            | Message::TimelinePanel(_)
+    )
+}
+
 /// Whether `message` waits for the edit while it opens: every edit, key,
 /// button and dialog does. What goes on meanwhile is reading the project
 /// (the bins, the board, the journals, the farm), the panels' sizes, and
@@ -294,6 +314,8 @@ impl Editor {
     /// A message that waits for the edit came while it opens: say so.
     pub(super) fn wait_for_opening(&mut self) {
         match &self.opening {
+            // Beside the frames the cut is not opening yet: nothing to wait for.
+            Some(Opening::Reading(_)) if self.idle_until_cut => {}
             Some(Opening::Reading(what)) => self.status = Some((format!("{WAIT}still opening {what}\u{2026}"), false)),
             Some(Opening::Failed(why) | Opening::NoProject(why)) => self.status = Some((format!("Nothing to open: {why}"), true)),
             None => {}
@@ -303,6 +325,8 @@ impl Editor {
     /// The reads under way, for the status line ([`activity_words`]).
     pub(super) fn activity(&self) -> Option<String> {
         let opening = match &self.opening {
+            // Beside the frames the cut waits to be shown, not read (#162).
+            Some(Opening::Reading(_)) if self.idle_until_cut => None,
             Some(Opening::Reading(what)) => Some(what.as_str()),
             _ => None,
         };

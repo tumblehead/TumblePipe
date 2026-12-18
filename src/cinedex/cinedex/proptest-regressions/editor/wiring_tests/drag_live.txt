@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0e1c1cb787feb3ce138636638ce00c1e6b9e01731dad2dbd8a7d49b1c610bbb5 # shrinks to edit = Edit { fps: 24, resolution: [1920, 1080], start_timecode: "01:00:00:00", video: [Track { name: "V1", clips: [VideoClip { at: 0, duration: 1, source_in: 0, source: Slug { text: "V1.0" }, fade_in: 0, fade_out: 0, opacity: 1.0, transform: Transform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0 }, original: None }], color: None }], audio: [], markers: [] }, stage = ((0, 0), 4), picks = [Index(0), Index(0)], pick = Index(0), dx = 0
+cc fe79e798f619533226b5c6247b96482c7ff1160ce7f68010d21db4ad5b8c6ee0 # shrinks to edit = Edit { fps: 24, resolution: [1920, 1080], start_timecode: "01:00:00:00", video: [Track { name: "V1", clips: [VideoClip { at: 0, duration: 1, source_in: 0, source: Slug { text: "V1.0" }, fade_in: 0, fade_out: 0, opacity: 1.0, transform: Transform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0 }, original: None }], color: None }], audio: [], markers: [] }, stage = ((0, 0), 4), picks = [Index(0), Index(0)], pick = Index(0), take = Grip(RollHead), dx = 0, row = Index(0), other_row = false

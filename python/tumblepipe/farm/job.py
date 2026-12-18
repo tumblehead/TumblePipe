@@ -8,12 +8,14 @@ library and ``tumblepipe.api``.
 
 from pathlib import Path
 from uuid import uuid4
+import datetime as dt
 import logging
 import platform
 import re
 import shutil
 
 from tumblepipe.api import get_user_name, path_str
+from tumblepipe.util.io import load_json, store_json
 
 
 # Farm plugin. 'HPM' runs the task from a package resolved on the worker
@@ -24,7 +26,7 @@ PLUGIN = 'HPM'
 # a render node's $HPM_VERSION and the plugin's default): hpm.toml declares
 # script `app`/`icon` fields, and an hpm before 0.44.0 refuses the manifest.
 # The local runner pins the same (tumblepipe.farm.local.hpm.DEFAULT_VERSION).
-HPM_VERSION = 'v0.44.0'
+HPM_VERSION = 'v0.49.0'
 
 # Matches the .hpm/packages/<name>@<version>/<relative...> segment of a script
 # path.
@@ -52,6 +54,50 @@ def hpm_package_spec(script_path):
             'package version, not a dev/editable checkout.'
         )
     return match.group(1), match.group(2)
+
+# A task's own job index, in its env file (write_job_files): with the job
+# ids file below, how a task finds its own farm job id. Neither farm hands
+# the id to the task, and a publish or export job only knows the version it
+# writes once it runs (farm.job_records.record_own_job).
+JOB_INDEX_ENV = 'TH_FARM_JOB_INDEX'
+
+# The id each job of a batch got, in the batch's shared data dir (the
+# task's TH_FARM_DATA): written by the farm as each job goes in.
+JOB_IDS_FILE = 'farm_job_ids.json'
+
+def job_ids_path(data_dir) -> Path:
+    return Path(data_dir) / JOB_IDS_FILE
+
+def store_job_ids(job_path, batch, submitted = None, job_ids = None):
+    """Write the ids ``batch`` got so far (``job_ids``, by default
+    ``batch.job_ids``) into its job folder's data dir.
+
+    ``{"batch": <name>, "submitted": <iso time>, "jobs": {"<index>": {"id", "name"}}}``.
+    Rewritten whole (atomically) as each job goes in, so a task that starts
+    before the rest of its batch is in already finds its own.
+    """
+    if submitted is None:
+        submitted = dt.datetime.now().isoformat(timespec = 'seconds')
+    if job_ids is None:
+        job_ids = batch.job_ids
+    store_json(job_ids_path(Path(job_path) / 'data'), {
+        'batch': batch.get_name(),
+        'submitted': submitted,
+        'jobs': {
+            str(index): {'id': job_id, 'name': batch.get_job(index).name}
+            for index, job_id in job_ids.items()
+        },
+    })
+    return submitted
+
+def read_job_ids(data_dir) -> dict:
+    """What :func:`store_job_ids` wrote into ``data_dir``; {} when nothing
+    (or nothing readable) is there."""
+    try:
+        data = load_json(job_ids_path(data_dir))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and isinstance(data.get('jobs'), dict) else {}
 
 def _walk_path(path: Path):
     if path.is_file(): yield path; return
@@ -124,6 +170,11 @@ class Batch:
         # ExtraInfoKeyValue; a local job's extra_info): TumblePipe stamps
         # the project and entity here (farm.stamp).
         self.extra_info = dict(extra_info or {})
+        # The id each job got, by job index, as the farm submits them
+        # (Deadline's, or ``local:<batch>/<index>``): what farm.job_records
+        # writes into the versions the jobs write. Also in the job folder's
+        # data dir (store_job_ids), where a task finds its own.
+        self.job_ids = dict()
 
     def get_name(self):
         return self._name
@@ -317,8 +368,10 @@ def write_job_files(job_path, job_index, job):
     What the HPM plugin reads on the worker, the same for a Deadline
     submission and a local one (``farm.local.backend``).
     """
-    # Prepare environment file
+    # Prepare environment file; the task finds its own job id by its index
+    # (JOB_INDEX_ENV, store_job_ids).
     env_file_path = job_path / f'{str(job_index).zfill(2)}.env'
+    job.env[JOB_INDEX_ENV] = str(job_index)
     write_key_value(env_file_path, job.env, encoding='utf-8')
 
     # Prepare plugin info

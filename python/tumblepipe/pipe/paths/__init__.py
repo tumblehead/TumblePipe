@@ -6,7 +6,8 @@ full public surface so callers keep importing from ``tumblepipe.pipe.paths``:
 - ``version``   — version-name/version-path primitives (shared core)
 - ``naming``    — the ``<entity>_<part>_<version>`` file-name convention
 - ``render``    — render frame paths and the Render/Layer/AOV model
-- ``review``    — playblast and daily paths
+- ``review``    — playblast and daily paths, and what a playblast shows
+- ``farm_jobs`` — the farm jobs that wrote a version
 - ``workspace`` — hip workfile paths and workfile context
 - ``export``    — department + shared export paths and layer file names
 - ``staged``    — staged entity paths and scene-staged paths
@@ -43,8 +44,15 @@ from tumblepipe.pipe.paths.review import (
     playblast_version_of,
     release_playblast,
     reserve_playblast,
+    playblast_record_path,
+    read_playblast_record,
+    playblast_source,
     get_layer_daily_path,
     get_daily_path,
+)
+from tumblepipe.pipe.paths.farm_jobs import (
+    read_farm_jobs,
+    deadline_job_ids,
 )
 from tumblepipe.pipe.paths.workspace import (
     HIP_EXTENSIONS,
@@ -123,8 +131,14 @@ __all__ = [
     'playblast_version_of',
     'release_playblast',
     'reserve_playblast',
+    'playblast_record_path',
+    'read_playblast_record',
+    'playblast_source',
     'get_layer_daily_path',
     'get_daily_path',
+    # farm_jobs
+    'read_farm_jobs',
+    'deadline_job_ids',
     # workspace
     'HIP_EXTENSIONS',
     'Context',

@@ -1,6 +1,7 @@
 //! The editor's side of a clip's Details… (#115, `crate::clip_details`):
 //! the facts it has at hand gathered, the dialog opened on them at once,
-//! and when and by whom the media was written read off the UI thread.
+//! and when and by whom the media was written, and its comp looks, read
+//! off the UI thread.
 
 use primer::prelude::*;
 use th_edit::document::{ClipRef, Source};
@@ -82,6 +83,7 @@ impl Editor {
         {
             details.facts.written = read.written;
             details.facts.by = read.by;
+            details.facts.comp_looks = read.comp_looks;
             details.reading = false;
         }
     }
@@ -98,6 +100,7 @@ pub(super) fn element(details: &Details) -> Element<Message> {
         grid = grid.push(row().spacing(8.0).push(label).push(text(value).font_size(look::SMALL).color(look::text())));
     }
     page = page.push(grid);
+    page = page.push(text(clip_details::FRAMES_TIP.to_owned()).font_size(look::SMALL).color(look::quiet()));
     if details.reading {
         page = page.push(text(clip_details::READING.to_owned()).font_size(look::SMALL).color(look::quiet()));
     }

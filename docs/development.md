@@ -97,7 +97,7 @@ on an older one (a Save menu choice was a `MenuItem` with `checked` from
 SDK's type, and the real one in whichever form the installed SDK has:
 `test_save_timer.py` read `entry.checked` alone and failed on 0.64, where
 the entries are plain pairs. Once the floor passes the newer version,
-delete the older form and its stand-in (none is left at the 0.67 floor).
+delete the older form and its stand-in (none is left at the 0.72 floor).
 
 A second class of silent break lives *between* the catalog's own modules:
 they reach each other through the catalog instance
@@ -605,8 +605,10 @@ reported rather than a stack trace.
 
 Route those failures through `report_failure(action, exc)` in
 `python/tumblepipe/pipe/houdini/ui/report.py` — the one path every node,
-dialog and browser action uses. It logs the traceback, then
-shows an error dialog naming the exception and the log file it landed in:
+dialog and browser action uses. It hands the failure to the UI kit's
+Report (`tumbletrove.common.kit.report_failure`), which logs the traceback,
+then shows a card naming the act, the exception and the log file it landed
+in, with the traceback behind Show details:
 
 ```python
 try:
@@ -1491,7 +1493,11 @@ The tests:
   (#160): `Editor::with_frames` holds it, `Message::Frames` carries its
   messages (boxed), and its view, commands and subscription reach the
   editor through primer's `Element::map` / `Command::map` /
-  `Subscription::map`; the project, if any, opens beside it. `reel.rs` lays
+  `Subscription::map`; the project, if any, is beside it but idle
+  (`idle_until_cut`: no read, polls or Live view endpoint, and only
+  `opening::runs_while_idle` messages act) until the first switch to
+  Cut or Board opens it (#162). Its media engine starts no decode
+  threads until a source has media. `reel.rs` lays
   the frames out as slots (`Fill`: a batch's back to back, a folder's
   first-to-last span or the `--expect` list, gaps for the missing) and
   holds the `Transport` (play, loop, step, fps clock, waiting on a frame

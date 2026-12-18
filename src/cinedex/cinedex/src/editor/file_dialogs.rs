@@ -17,7 +17,7 @@ use crate::{editing, look, recent_edits};
 
 use super::document_io::edit_listings;
 use super::footer::Footer;
-use super::{Editor, Message, bin_menu, export_dialog, timeline_dialog, timeline_menu};
+use super::{Editor, Message, bin_menu, export_dialog, strip_dialog, timeline_dialog, timeline_menu};
 
 /// A field of a dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +139,8 @@ pub(super) enum Dialog {
     Export(export_dialog::ExportDialog),
     /// File > Export Timeline… (`editor/timeline_dialog.rs`).
     Timeline(timeline_dialog::TimelineDialog),
+    /// File > Export Colour Strip… (`editor/strip_dialog.rs`).
+    Strip(strip_dialog::StripDialog),
     /// A clip's Details… (#115, `editor/details.rs`).
     Details(Box<super::details::Details>),
 }
@@ -188,6 +190,7 @@ fn dialog_element(dialog: &Dialog, title: &str) -> Element<Message> {
     match dialog {
         Dialog::Export(export) => export_dialog::element(export),
         Dialog::Timeline(timeline) => timeline_dialog::element(timeline),
+        Dialog::Strip(strip) => strip_dialog::element(strip),
         Dialog::Details(details) => super::details::element(details),
         _ => {
             let (page, buttons) = dialog_parts(dialog, title);
@@ -447,7 +450,7 @@ fn dialog_parts(dialog: &Dialog, title: &str) -> (Column<Message>, Footer<Messag
             buttons = buttons.cancel("cancel", "Cancel", Message::Dismiss).primary("ok", "OK", Message::Confirm);
         }
         // Drawn by their own modules (`dialog_element`).
-        Dialog::Export(_) | Dialog::Timeline(_) | Dialog::Details(_) => {}
+        Dialog::Export(_) | Dialog::Timeline(_) | Dialog::Strip(_) | Dialog::Details(_) => {}
     }
     (page, buttons)
 }
@@ -835,6 +838,7 @@ impl Editor {
                 }
                 Some(Dialog::Export(_)) => return self.export_update(export_dialog::ExportMessage::Start),
                 Some(Dialog::Timeline(_)) => return self.timeline_update(timeline_dialog::TimelineMessage::Start),
+                Some(Dialog::Strip(_)) => return self.strip_update(strip_dialog::StripMessage::Start),
                 // Enter closes it, as Close does.
                 Some(Dialog::Details(_)) => self.dialog = None,
                 // Open: each edit has its own buttons; Enter picks none.
@@ -872,6 +876,7 @@ impl Editor {
                 if !matches!(self.dialog, Some(Dialog::Busy(_)))
                     && !export_dialog::holds(&self.dialog)
                     && !timeline_dialog::holds(&self.dialog)
+                    && !strip_dialog::holds(&self.dialog)
                 {
                     self.dialog = None;
                     self.quit_after_save = false;

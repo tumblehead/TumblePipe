@@ -15,7 +15,7 @@ from tumblepipe.pipe.houdini.entity_node import (
     FROM_CONTEXT,
 )
 from tumblepipe.pipe.houdini.frame_range import FrameRangeNode
-from tumblepipe.pipe.houdini.playblast_node import DEFAULT_RES, PlayblastNodeMixin
+from tumblepipe.pipe.houdini.playblast_node import DEFAULT_RES, PlayblastNodeMixin, scene_source
 from tumblepipe.pipe.houdini.time_offset import TimeOffsetNode
 from tumblepipe.apps.app import log_progress
 from tumblepipe.pipe.paths import (
@@ -113,7 +113,9 @@ class Playblast(PlayblastNodeMixin, FrameRangeNode, TimeOffsetNode, EntityNode):
 
         # Work in a temporary directory
         with (
-            reserved_next_playblast(shot_uri, department_name) as output_playblast_path,
+            reserved_next_playblast(
+                shot_uri, department_name, scene_source(),
+            ) as output_playblast_path,
             project_temp_dir() as temp_dir_path,
         ):
 

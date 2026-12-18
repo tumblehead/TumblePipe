@@ -139,8 +139,8 @@ For the **HPM** plugin specifically — **no per-node setup is required**:
 
 - The `hpm` CLI is **self-bootstrapped** under `~/.deadline/hpm` on the first
   job (version from `HpmVersion` → `HPM_VERSION` env → the plugin's pinned
-  default, `v0.44.0`). No manual install needed. TumblePipe's jobs send
-  `HpmVersion` (`farm.job.HPM_VERSION`, `v0.44.0`): its `hpm.toml`
+  default, `v0.49.0`). No manual install needed. TumblePipe's jobs send
+  `HpmVersion` (`farm.job.HPM_VERSION`, `v0.49.0`): its `hpm.toml`
   declares script `app`/`icon` fields, which an hpm before 0.44.0 refuses, so
   a job never runs under an older one. Bump the plugin's `DEFAULT_HPM_VERSION`,
   `farm.job.HPM_VERSION`, `farm/local/hpm.py`'s `DEFAULT_VERSION` and
@@ -225,6 +225,60 @@ Use `Batch.add_dep(first, second)` to mark `second` as a dependency of
 `first`, or `Batch.add_jobs_with_deps(jobs, deps)` to wire a whole graph
 at once. The job builders in `python/tumblepipe/farm/jobs/` and the
 pipelines in `python/tumblepipe/farm/pipelines/` are complete examples.
+
+### Which jobs made a version
+
+Both farms keep the id each job got on the batch (`Batch.job_ids`, by job
+index). The pipelines submit through `farm.job_records.submit`, which then
+writes each job into `farm_jobs.json` in every render, denoise, comp and
+slapcomp version folder it writes (a folder whose `context.json` the
+submission already wrote; no folder is ever made for it):
+
+```json
+{"jobs": [{"id": "6762a3...", "farm": "deadline", "name": "full render beauty v0003",
+           "batch": "<project> render entity:/shots/010/sh020 <user> <time>",
+           "submitted": "2026-12-11T10:22:03"}]}
+```
+
+Every batch that writes the version adds to it (a preview render, then its
+full range, an Into version repair); `farm` is `local` for a job of this
+machine's farm.
+
+A publish or export job picks its export version only when it runs, so it
+records itself: as each job goes in, the farm writes the id it got into
+`farm_job_ids.json` in the batch's data dir (by job index), and each job's
+env file carries its index (`TH_FARM_JOB_INDEX`). When an export node
+(`export_layer` or `layer_split`) finishes a version inside a farm task, it
+adds that task's job to the version's `farm_jobs.json`
+(`farm.job_records.record_own_job`; nothing happens in an artist's
+session). A batch submitted before this has no ids file, and its export
+versions get no record. A farm playblast's jobs go into its playblast
+record instead
+(see [Compositing → Playblast](compositing.md#playblast)). Read them with
+`tumblepipe.pipe.paths.deadline_job_ids(version_folder)` or
+`read_farm_jobs`. Versions submitted before this have no file, and their
+jobs are still found by their output paths, as the Farm Manager does.
+
+Outside Houdini, one command lists a task's versions with their jobs and
+the playblasts that show them (a playblast goes with the export its record
+names; the others are listed apart):
+
+```bash
+python -m tumblepipe.versions entity:/shots/010/sh020 render --json
+python -m tumblepipe.versions entity:/shots/010/sh020 anim --channel default --project P:/myproject
+```
+
+It prints `{entity, department, versions: [{kind, channel, version, path,
+finished, deadline_job_ids, farm_jobs, playblasts}], unlinked_playblasts}`.
+`versions` has the department's exports (`kind` `export`,
+`export:/{entity}/{channel}/{department}/v####`) and its render-tree
+versions (`kind` `render`, `render:/render/{entity}/{department}/{layer}/v####`,
+`channel` being the layer: a channel or `slapcomp`), every one oldest first,
+unfinished ones too. Only render-tree versions (render, denoise, composite,
+slapcomp) get a `farm_jobs.json`; a farm playblast lists the jobs its record
+holds. Without `--json` it prints one line per version. The project is
+`--project` or `$TH_PROJECT_PATH` (relative paths are fine). A bad argument,
+no project or a config it cannot read exits 2 with the reason on stderr.
 
 ### Task time limits
 

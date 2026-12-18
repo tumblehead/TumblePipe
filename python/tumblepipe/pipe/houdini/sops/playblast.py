@@ -8,7 +8,7 @@ from tumblepipe.config.timeline import BlockRange, get_fps, get_frame_range
 from tumblepipe.pipe.houdini import nodes as ns
 from tumblepipe.pipe.houdini import render_camera, tumbleview
 from tumblepipe.pipe.houdini.entity_node import FROM_CONTEXT, EntityNode
-from tumblepipe.pipe.houdini.playblast_node import DEFAULT_RES, PlayblastNodeMixin
+from tumblepipe.pipe.houdini.playblast_node import DEFAULT_RES, PlayblastNodeMixin, scene_source
 from tumblepipe.pipe.houdini.time_offset import TimeOffsetNode
 from tumblepipe.pipe.paths import get_daily_path
 from tumblepipe.pipe.usd.render_settings import live_playblast_keep_paths
@@ -120,7 +120,9 @@ class Playblast(PlayblastNodeMixin, TimeOffsetNode, EntityNode):
         output_daily_path = get_daily_path(entity_uri, department_name)
 
         with (
-            reserved_next_playblast(entity_uri, department_name) as output_playblast_path,
+            reserved_next_playblast(
+                entity_uri, department_name, scene_source(),
+            ) as output_playblast_path,
             project_temp_dir() as temp_dir_path,
         ):
             cache_path = temp_dir_path / 'cache.usd'

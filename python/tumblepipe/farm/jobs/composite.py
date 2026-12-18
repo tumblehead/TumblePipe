@@ -43,4 +43,9 @@ def build(config, paths, staging_path):
         config['step_size'], config['batch_size'], config['frames']
     )
     job.output_paths.append(Path(config['receipt_path']))
+    # The other layers' receipts (each in its own version folder), so every
+    # folder the job writes records it (farm.job_records).
+    for receipt_path in config.get('receipt_paths', ()):
+        if Path(receipt_path) not in job.output_paths:
+            job.output_paths.append(Path(receipt_path))
     return job

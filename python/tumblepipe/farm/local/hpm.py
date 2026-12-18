@@ -29,7 +29,7 @@ RELEASES_REPO = '3db-dk/hpm'
 # the HpmVersion Deadline jobs carry (farm.job.HPM_VERSION), so a local
 # task runs under the hpm a render node would. 0.44.0+: hpm.toml's scripts
 # use `app`/`icon`, which an earlier hpm refuses.
-DEFAULT_VERSION = 'v0.44.0'
+DEFAULT_VERSION = 'v0.49.0'
 # The operating system's own CA bundles: macOS, Debian/Ubuntu, RHEL/Rocky.
 SYSTEM_CA_FILES = (
     '/etc/ssl/cert.pem',

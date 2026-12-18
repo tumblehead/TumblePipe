@@ -214,7 +214,7 @@ greyed.
 
 | Column | What it is |
 |---|---|
-| **Department** | The name. It is a folder in every workfile and export path, so it is not renamed here. A department added but not applied yet is in italics. |
+| **Department** | The name. It is a folder in every workfile and export path, so it is not renamed here; one nothing has used yet can be renamed [from the command line](../entities-cli.md#renaming-a-department). A department added but not applied yet is in italics. |
 | **Short** | Optional abbreviation (e.g. `mdl`) used on cards and decks. Double-click to type it. |
 | **Enabled** | Off retires the department: gone from every menu, deck and job graph; files stay on disk. |
 | **Publishable** | Exports a layer (appears in export/import department menus). |

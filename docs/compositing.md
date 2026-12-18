@@ -622,6 +622,16 @@ each keeping the name it was written with:
   stack the same way a render's does — up to and including the one picked,
   see [Composition → The department cut](composition.md#the-department-cut).
 
+A playblast's version number counts on its own, so `v0004` of a playblast
+need not show `v0004` of anything. Each playblast therefore gets a small
+record beside its movie, `<movie>.mp4.json`, saying what it shows: for a
+farm playblast the department's newest `default` export when its stage was
+snapshotted (`"source": {"kind": "export", "version": "v0007", ...}`) and
+its farm job ids (`farm_jobs`); for an in-session one the workfile it was
+made from (`"kind": "workfile"`, its version and path, and whether it had
+unsaved changes). Playblasts made before the record existed have none.
+Tools read it with `tumblepipe.pipe.paths.playblast_source(movie)`.
+
 TumbleView (the renderer setting `viewport`) is the Hydra render delegate
 `hdThPlayblast` of the TumbleView package, which TumblePipe depends on and
 which installs with it (up to v1.144.0 it shipped inside TumblePipe). It

@@ -46,9 +46,11 @@ def submit_batch(
     deps)``. ``entity`` is the URI of the entity the batch is for, stamped
     on its jobs with the project (:func:`new_batch`). Returns the submitted
     job ids, Deadline's or the local farm's (none when the pipeline found
-    nothing to do); a farm that cannot be reached raises.
+    nothing to do), each also kept with the versions it writes
+    (``farm.job_records``); a farm that cannot be reached raises.
     """
     from tumblepipe.farm.backend import get_farm
+    from tumblepipe.farm import job_records
 
     # Deadline, or this machine's local farm (farm.backend).
     farm = get_farm()
@@ -64,4 +66,6 @@ def submit_batch(
 
         batch = new_batch(title, entity)
         batch.add_jobs_with_deps(jobs, deps)
-        return farm.submit(batch, api.storage.resolve(Uri.parse('export:/other/jobs')))
+        return job_records.submit(
+            farm, batch, api.storage.resolve(Uri.parse('export:/other/jobs'))
+        )

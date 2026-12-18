@@ -25,6 +25,8 @@ def _valid_settings(settings) -> bool:
     if not all(is_int(value) for value in settings['res']): return False
     if not playblast_spec.valid_look(settings.get('look')): return False
     if not check_str(settings, 'channel_name'): return False
+    # Optional (a config from before it has none): what the playblast shows
+    if not isinstance(settings.get('source'), (dict, type(None))): return False
     return True
 
 

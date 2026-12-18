@@ -231,9 +231,16 @@ pub(crate) struct FramesView {
     scanning: bool,
     status: Option<String>,
     wake_slot: Arc<Mutex<Option<Sender<Message>>>>,
+    /// Tells this pane's engine events from those of the one it replaced
+    /// (a clip double-clicked opens a new pane, t-cb51a11b): each pane
+    /// subscribes, and starts, afresh.
+    instance: u64,
     started: bool,
     quit: bool,
 }
+
+/// Counts the panes made, for [`FramesView::instance`].
+static INSTANCES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The engine clips of `reel`'s frames on disk, at `fps`.
 pub(crate) fn clips(reel: &Reel, fps: u32) -> Vec<Clip> {
@@ -410,9 +417,39 @@ impl FramesView {
             scanning: false,
             status: None,
             wake_slot,
+            instance: INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             started: false,
             quit: false,
         }
+    }
+
+    /// The pane on a clip of the cut (t-cb51a11b): its playhead on
+    /// `position`, showing the layer `view` where its files have it, and
+    /// through the cut's display, view and exposure (`shown`) where the
+    /// config has them.
+    pub(crate) fn starting(mut self, position: usize, view: Option<ExrView>, shown: Option<(&str, &str, f32)>) -> Self {
+        self.transport.move_to(position.min(self.reel.len().saturating_sub(1)), Instant::now());
+        self.view = view;
+        if let Some((display, view, exposure)) = shown
+            && self.display.colour.views(display).iter().any(|v| v == view)
+        {
+            self.display.display = display.to_owned();
+            self.display.view = view.to_owned();
+            self.display.exposure = exposure;
+        }
+        self
+    }
+
+    /// The frame number at the playhead, and the folder or file shown.
+    #[cfg(test)]
+    pub(crate) fn at_playhead(&self) -> (Option<i64>, &Path) {
+        (self.reel.number_at(self.transport.position), &self.source.path)
+    }
+
+    /// The layer chosen, if one was.
+    #[cfg(test)]
+    pub(crate) fn chosen_view(&self) -> Option<&ExrView> {
+        self.view.as_ref()
     }
 
     fn rate(&self) -> (i32, i32) {
@@ -899,6 +936,7 @@ impl FramesView {
             on_menu: |_, _| Message::Ignore,
             on_row_height: |_, _| Message::Ignore,
             on_solo: |_| Message::Ignore,
+            on_open: |_, _| Message::Ignore,
             on_context: |_, _| Message::Ignore,
             on_gesture: |_| Message::Ignore,
             first: 0.0,
@@ -1237,12 +1275,13 @@ impl Application for FramesView {
 
     fn subscription(&self) -> Subscription<Message> {
         let slot = Arc::clone(&self.wake_slot);
-        let engine_events = subscription::channel(subscription::hash_id(&"cinedex frames engine"), 4, move |sender| async move {
-            let mut sender = sender;
-            let _ = sender.try_send(Message::Start);
-            *slot.lock().unwrap() = Some(sender);
-            futures::future::pending::<()>().await;
-        });
+        let engine_events =
+            subscription::channel(subscription::hash_id(&("cinedex frames engine", self.instance)), 4, move |sender| async move {
+                let mut sender = sender;
+                let _ = sender.try_send(Message::Start);
+                *slot.lock().unwrap() = Some(sender);
+                futures::future::pending::<()>().await;
+            });
         let rescan = time::every(RESCAN_EVERY, || Message::Rescan);
         if !self.transport.playing {
             return Subscription::batch([engine_events, rescan]);

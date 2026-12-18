@@ -186,19 +186,22 @@ def confirm_save_over_newer(context: Context | None) -> bool:
     latest = newer_than_open(context)
     if latest is None:
         return True
-    choice = hou.ui.displayMessage(
+    return _confirm(
+        "Save as the newest version",
         f"{latest} was saved after {context.version_name}, the version you "
-        f"have open (perhaps from another Houdini).\n\n"
-        f"Saving makes this scene the newest version, so opening the "
-        f"{context.department_name} workfile then loads it instead of "
-        f"{latest}. {latest} stays as it is.",
-        buttons=("Save as newest", "Cancel"),
-        severity=hou.severityType.Warning,
-        default_choice=1,
-        close_choice=1,
-        title="Newer version saved",
+        f"have open (perhaps from another Houdini). Saving makes this scene "
+        f"the newest version, so opening the {context.department_name} "
+        f"workfile then loads it instead of {latest}. {latest} stays as it is.",
+        "Save as Newest",
     )
-    return choice == 0
+
+
+def _confirm(title: str, consequence: str, verb: str) -> bool:
+    """Ask with the UI kit's ``confirm``: ``Cancel`` · *verb*, Cancel the
+    default (the kit makes Cancel the default for a risky verb, which it
+    outlines). True when the artist chose *verb*. A seam the tests replace."""
+    from tumbletrove.common import kit
+    return kit.confirm(title, consequence, verb, destructive=True)
 
 
 @dataclass(frozen=True)

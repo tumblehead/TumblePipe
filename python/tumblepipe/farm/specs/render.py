@@ -21,9 +21,12 @@ config = {
         'depth': 'path/to/depth.####.exr'
     },
     'render_pass': '/Render/Passes/characters',  # optional: husk --pass
-    'slap_comp': 'slapcomp/sq010_sh010_slapcomp_v0002.bgeo.sc',
-                    # optional: husk --slap-comp, relative to the job's data
-                    # dir (pipe.slap_comp); only with tile_count 1
+    'slap_comps': ['slapcomp/warmgrade_v0003.bgeo.sc',
+                   'slapcomp/sq010_sh010_slapcomp_v0002.bgeo.sc'],
+                    # optional: husk --slap-comp each, in order, relative to
+                    # the job's data dir (pipe.slap_comp); only with
+                    # tile_count 1. Jobs made before stacks name one as
+                    # 'slap_comp' (a string), still read.
     'overwrite': True   # optional (#92, farm.specs.repair): render the
                         # task's frames even when their receipts exist
 }
@@ -37,7 +40,7 @@ context = {     # what the worker reads; Deadline appends the frame span
     'input_path': ...,
     'output_paths': {...},
     'render_pass': ...,     # optional
-    'slap_comp': ...,       # optional
+    'slap_comps': [...],    # optional ('slap_comp': ..., jobs before stacks)
     'overwrite': True       # optional
 }
 """
@@ -67,8 +70,12 @@ def is_valid_context(config) -> bool:
     # holding {} and exited 0 having published no image at all.
     if len(config['output_paths']) == 0: return False
     if 'render_pass' in config and not check_str(config, 'render_pass'): return False
-    if 'slap_comp' in config:
-        if not check_str(config, 'slap_comp'): return False
+    if 'slap_comp' in config and not check_str(config, 'slap_comp'): return False
+    if 'slap_comps' in config:
+        programs = config['slap_comps']
+        if not isinstance(programs, list) or not programs: return False
+        if not all(isinstance(p, str) and p for p in programs): return False
+    if 'slap_comp' in config or 'slap_comps' in config:
         # husk runs a slap comp on each tile, not on the stitched frame.
         if config['tile_count'] != 1: return False
     if not valid_step(config): return False
