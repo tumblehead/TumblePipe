@@ -34,7 +34,11 @@ does not output.
   and pal shows on every frame.
 - ``invoked``: Output 0 is invoked geometry (its own Scene Invoke) with a
   Segments row: they do not apply (positions are the reference) and the
-  node says so.
+  node says so;
+- ``many``: 33 characters with Skeleton on give 32 skeletons and a warning
+  on ``apply`` naming the last; with its Skeleton off there is no warning;
+  with ten of them from Output 1 all 33 come out (each invoke has its own
+  limit), and every body does, whichever characters Output 1 supplies.
 
 Needs a Houdini license and TumbleRig (its checks are skipped without it);
 preflight's hython stage runs it. Prints one line per check and exits 1 on
@@ -53,7 +57,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import verify_animate_keyed_scene as keyed  # noqa: E402  (render_shape)
+import verify_animate_keyed_scene as keyed  # noqa: E402  (example_type, render_shape)
 
 FAILED = []
 FIRST, LAST = 1, 10
@@ -104,12 +108,6 @@ def install():
             hou.hda.installFile(str(item), force_use_assets=True)
 
 
-def example_type(kind):
-    prefix = f'th::apex_rigExample_{kind}'
-    names = sorted(n for n in hou.sopNodeTypeCategory().nodeTypes() if n.startswith(prefix))
-    return names[-1] if names else None
-
-
 def body(character):
     return f'/CHAR/{character}/geo/body'
 
@@ -151,7 +149,7 @@ def keys(start):
 def rigs():
     """One pathed figure per character, in /obj."""
     obj = hou.node('/obj').createNode('geo', 'rigs')
-    figure = obj.createNode(example_type('figure'), 'figure')
+    figure = obj.createNode(keyed.example_type('figure'), 'figure')
     pathed = {}
     for character in CHARACTERS:
         node = obj.createNode('python', f'pathed_{character}')
@@ -415,15 +413,64 @@ def run(work):
           warnings)
 
 
+def run_many():
+    """One skeleton more than an invoke has outputs for."""
+    from tumblepipe.pipe.houdini.lops import animate_invoke
+    global CHARACTERS
+    saved = CHARACTERS
+    CHARACTERS = tuple(f'c{i:02}' for i in range(animate_invoke.MAX_SKELETONS + 1))
+    try:
+        hou.setFrame(FIRST)
+        many = build('many', rigs())
+        for character in CHARACTERS:
+            add_character_row(many, character, '', skeleton=True)
+        last = CHARACTERS[-1]
+
+        def look():
+            stage = many.stage()
+            missing = [c for c in CHARACTERS if not stage.GetPrimAtPath(f'/CHAR/{c}/skel/Base')]
+            return missing, '\n'.join(many.node('apply').warnings())
+
+        def folders():
+            geo = many.node('points_sops/segments').geometry()
+            return [animate_invoke.prim_name(prim) for prim in geo.prims()]
+
+        def bodiless():
+            stage = many.stage()
+            return [c for c in CHARACTERS if not stage.GetPrimAtPath(body(c))]
+
+        missing, warnings = look()
+        check('many: 33 skeletons give 32 and a warning naming the last',
+              missing == [last] and '1 skeleton left out (32 at most)' in warnings
+              and last in warnings, (missing, warnings))
+        many.parm(f'skeleton{len(CHARACTERS)}').set(0)
+        missing, warnings = look()
+        check('many: 32 skeletons give no warning',
+              missing == [last] and 'left out' not in warnings, (missing, warnings))
+        many.parm(f'skeleton{len(CHARACTERS)}').set(1)
+        add_segment_row(many, '', '1', 'c0*')
+        missing, warnings = look()
+        check('many: ten of the 33 from Output 1 leave none out',
+              not missing and 'left out' not in warnings, (missing, warnings))
+        scene = [f'{c}.char' for c in CHARACTERS]
+        for picks in ('c0*', 'c1*', 'c3*'):  # first, in the middle, last in the scene
+            many.parm('segment_characters1').set(picks)
+            lost = bodiless()
+            check(f'many: every character once, in scene order, with {picks} from Output 1',
+                  not lost and folders() == scene, (lost, folders()))
+    finally:
+        CHARACTERS = saved
+
+
 def main():
     install()
-    if example_type('figure') is None:
+    if keyed.example_type('figure') is None:
         print('SKIP  TumbleRig is not installed: no TumbleRig rig to stand in')
         return
     global SHAPE
     SHAPE = keyed.render_shape('figure')
     check(f'the figure has a render shape, one of {keyed.RENDER_SHAPES}', SHAPE is not None,
-          example_type('figure'))
+          keyed.example_type('figure'))
     if SHAPE is None:
         return
     hou.playbar.setFrameRange(FIRST, LAST)
@@ -431,6 +478,7 @@ def main():
     hou.setFrame(FIRST)
     with tempfile.TemporaryDirectory() as tmp:
         run(Path(tmp))
+    run_many()
 
 
 if __name__ == '__main__':

@@ -80,10 +80,10 @@ _TIMING = (es.FRAME_START, es.FRAME_END, es.LENGTH, es.ROLL_START, es.ROLL_END, 
 # Status sits beside the name it is about; the last column takes the spare
 # width.
 COLUMNS = {
-    'assets': (es.GROUP, es.NAME, STATUS, *_TIMING, es.ANIMATABLE, es.DEPARTMENTS, es.MULTIS),
+    'assets': (es.GROUP, es.NAME, STATUS, *_TIMING, es.ANIMATABLE, es.DEPARTMENTS, es.FARM_POOL, es.MULTIS),
     'shots': (
         es.GROUP, es.NAME, STATUS, *_TIMING, es.RENDER_PINS, es.ROOT, es.MULTIS, es.LAYERS,
-        es.DEPARTMENTS_OFF, es.ASSETS,
+        es.DEPARTMENTS_OFF, es.FARM_POOL, es.ASSETS,
     ),
 }
 _WIDTHS = {
@@ -91,7 +91,7 @@ _WIDTHS = {
     es.FRAME_END: 64, es.LENGTH: 64, es.ROLL_START: 70, es.ROLL_END: 70,
     es.FPS: 56, es.ANIMATABLE: 90, es.ROOT: 120, es.MULTIS: 150, es.ASSETS: 220,
     es.LAYERS: 200, es.DEPARTMENTS_OFF: 130, es.RENDER_PINS: 90,
-    es.DEPARTMENTS: 160,
+    es.DEPARTMENTS: 160, es.FARM_POOL: 100,
 }
 #: Edited through a dialog, never typed or pasted into.
 _DIALOG_COLUMNS = frozenset({es.ASSETS, es.MULTIS})
@@ -161,9 +161,15 @@ _DEPARTMENTS_TIP = (
     'exports stay on disk and keep rendering. Double-click to tick them; '
     'Paste takes "model, lookdev" or "all".'
 )
+_FARM_POOL_TIP = (
+    'The farm pool its publish, render, playblast and comp jobs go to in '
+    "Farm Submit. Inherited from the project's default pool (Farm Defaults) "
+    "unless set here; a group's pool reaches its entities. Double-click to "
+    "pick one of the project's pools; Delete inherits again."
+)
 _COLUMN_TIPS = {
     es.LAYERS: _LAYERS_TIP, es.DEPARTMENTS_OFF: _DEPARTMENTS_OFF_TIP,
-    es.DEPARTMENTS: _DEPARTMENTS_TIP,
+    es.DEPARTMENTS: _DEPARTMENTS_TIP, es.FARM_POOL: _FARM_POOL_TIP,
 }
 _ITALIC = _font(italic=True)
 

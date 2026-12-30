@@ -1,0 +1,14 @@
+Operator:     th::goz_color_to_aces::1.0
+Label:        TH GoZ Color to ACES
+Path:         oplib:/th::Sop/goz_color_to_aces::1.0?th::Sop/goz_color_to_aces::1.0
+Icon:         SOP_colorcorrect
+Table:        Sop
+License:      
+Extra:        
+User:         
+Inputs:       1 to 1
+Subnet:       true
+Python:       false
+Empty:        false
+Modified:     Tue Sep 15 15:07:58 2026
+

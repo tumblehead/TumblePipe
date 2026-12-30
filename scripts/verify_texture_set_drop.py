@@ -1,4 +1,4 @@
-"""Drop a published texture set card in hython, as the asset browser does.
+"""Drop texture set and recipe cards in hython, as the asset browser does.
 
 Publishes an asset's texture set on a throwaway project, scans it into a
 card (``asset_browser.texture_sets``) and drops it (``TextureSetManager.
@@ -11,6 +11,11 @@ on_drop``) into each place a card can go:
   through ``$TH_EXPORT_PATH`` (never a copy);
 - Copernicus: a File COP on the base colour;
 - SOPs: declined.
+
+Then saves a SOP recipe and drops it (``recipes.materialize``) at object
+level, where it gets a Geometry object, and on a stage, where it gets a SOP
+Create under the shown node; no question asked, one undo each. A recipe with
+no such container (a LOP one at object level) still asks.
 
 Needs tumbletrove (the asset browser) importable: pass its ``python``
 folder as ``TUMBLETROVE_PYTHON`` (default: ``../asset-browser/python``)::
@@ -50,6 +55,7 @@ import hou  # noqa: E402
 atexit.register(shutil.rmtree, TMP, True)
 
 from tumblepipe.api import api  # noqa: E402
+from tumblepipe.asset_browser import recipes as R  # noqa: E402
 from tumblepipe.asset_browser import texture_sets as TS  # noqa: E402
 from tumblepipe.pipe import textures as T  # noqa: E402
 from tumblepipe.util.uri import Uri  # noqa: E402
@@ -144,6 +150,114 @@ check('COP drop reads the base colour',
 
 geo = hou.node('/obj').createNode('geo', 'g')
 check('SOP drop declined', not manager.on_drop(detail, drop(geo, 'sop')))
+
+# ── Recipes ──────────────────────────────────────────────────
+
+ASKED = []
+hou.ui = SimpleNamespace(
+    displayMessage=lambda text, **kw: ASKED.append(text) or 1,   # Cancel
+    setStatusMessage=lambda *a, **kw: None)
+
+
+def save_recipe(context, name, nodes):
+    folder = PROJECT / 'recipes' / context / R.slugify(name)
+    folder.mkdir(parents=True)
+    nodes[0].parent().saveItemsToFile(nodes, str(folder / 'recipe.cpio'))
+    R.write_entry(folder, {'name': name, 'node_count': len(nodes)})
+    return next(e for e in R.scan_project('VerifyProj', PROJECT) if e.entry_dir == folder)
+
+
+def made_by_drop(entry, network, context, selected=()):
+    """The nodes a drop adds to *network*, the browser's wiring included."""
+    ctx = drop(network, context, selected)
+    ctx.position = hou.Vector2(7, -3)
+    before, ids = set(network.children()), child_ids(network)
+    del ASKED[:]
+    hou.undos.clear()
+    check(f'{entry.name}, {network.path()}: handled', R.materialize(entry, ctx))
+    wire_drop(ctx, ids)
+    return [n for n in network.children() if n not in before]
+
+
+source = hou.node('/obj').createNode('geo', 'recipe_source')
+grid = source.createNode('grid', 'floor')
+up = source.createNode('xform', 'up')
+up.setInput(0, grid)
+after = source.createNode('null', 'after')
+after.setInput(0, up)
+up.setDisplayFlag(True)
+# "up" is shown though "after" is the last node: the drop shows "up" too.
+shown = save_recipe('sop', '2D Floor', [grid, up, after])
+# Saved while a node outside the recipe was shown.
+after.setDisplayFlag(True)
+hidden = save_recipe('sop', 'Hidden Floor', [up, grid])
+
+obj = hou.node('/obj')
+subnet = obj.createNode('subnet', 'group')
+lopnet = obj.createNode('lopnet', 'other_stage')
+ground = stage.createNode('sphere', 'ground')
+ground.setDisplayFlag(True)
+inside = lopnet.createNode('sphere', 'ground')
+inside.setDisplayFlag(True)
+for entry in (shown, hidden):
+    for network, context, above in ((obj, 'obj', None), (subnet, 'obj', None),
+                                    (stage, 'lop', ground), (lopnet, 'lop', inside)):
+        where = f'{entry.name}, {network.path()}'
+        # Another node is selected: the browser must not rewire the container.
+        other = [prim] if network == stage else []
+        made = made_by_drop(entry, network, context, other)
+        want = 'geo' if context == 'obj' else 'sopcreate'
+        check(f'{where}: one {want}', [n.type().name() for n in made] == [want], str(made))
+        check(f'{where}: nothing asked', not ASKED, str(ASKED))
+        if len(made) != 1:
+            continue
+        node = made[0]
+        holder = node if context == 'obj' else node.node('sopnet/create')
+        loaded = {n.name() for n in holder.children()}
+        check(f'{where}: the recipe is inside', {'floor', 'up'} <= loaded, str(loaded))
+        check(f'{where}: its shown node is shown', holder.displayNode().name() == 'up',
+              str(holder.displayNode()))
+        check(f'{where}: named after the recipe', R.slugify(entry.name) in node.name(), node.name())
+        check(f'{where}: at the pointer', node.position() == hou.Vector2(6.5, -3), str(node.position()))
+        check(f'{where}: selected and shown', node.isDisplayFlagSet()
+              and list(hou.selectedNodes()) == [node], str(hou.selectedNodes()))
+        if context == 'lop':
+            check(f'{where}: under the shown node', node.inputs() == (above,), str(node.inputs()))
+            kinds = {p.GetTypeName() for p in node.stage().Traverse()}
+            check(f'{where}: the stage has both', {'Mesh', 'Sphere'} <= kinds, str(kinds))
+        check(f'{where}: one undo step', len(hou.undos.undoLabels()) == 1, str(hou.undos.undoLabels()))
+        path = node.path()
+        hou.undos.performUndo()
+        check(f'{where}: undo takes it all back', hou.node(path) is None)
+        if above is not None:
+            check(f'{where}: undo shows the old node again', network.displayNode() == above)
+
+# An empty stage has nothing to go under.
+empty = obj.createNode('lopnet', 'empty_stage')
+made = made_by_drop(shown, empty, 'lop')
+check('empty stage: a SOP Create with no input', len(made) == 1 and not made[0].inputs(), str(made))
+
+# In its own context a recipe loads as it is.
+made = made_by_drop(shown, geo, 'sop')
+check('SOP recipe in SOPs: its nodes, no container',
+      sorted(n.name() for n in made) == ['after', 'floor', 'up'] and not ASKED, str(made))
+
+# A recipe file that does not load leaves no empty container behind.
+broken = save_recipe('sop', 'Broken', [grid])
+broken.cpio_path.write_bytes(b'not a recipe')
+before = set(obj.children())
+try:
+    R.materialize(broken, drop(obj, 'obj'))
+    raised = False
+except hou.Error:
+    raised = True
+check('broken recipe: reported, nothing left', raised and set(obj.children()) == before,
+      f'{raised} {set(obj.children()) - before}')
+
+# Any other mismatch still asks, and Cancel loads nothing.
+sphere_recipe = save_recipe('lop', 'Sphere', [ground])
+made = made_by_drop(sphere_recipe, obj, 'obj')
+check('LOP recipe at object level: asks first', len(ASKED) == 1 and not made, f'{ASKED} {made}')
 
 print(f'\n{len(FAILED)} failed' if FAILED else '\nall passed')
 sys.exit(1 if FAILED else 0)

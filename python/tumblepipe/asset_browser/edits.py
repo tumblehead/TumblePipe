@@ -367,6 +367,14 @@ class EditManager(LibraryKind):
     def card_menu_items(self, asset: Asset) -> list:
         return [] if self._menu_items is None else self._menu_items(asset)
 
+    def double_click(self, asset: Asset) -> bool:
+        """A double-click opens the edit in the editor, as the menu's Open
+        in Editor does (the open itself runs in the background)."""
+        if self._open_edit is None or parse_id(asset.id) is None:
+            return False
+        self._open_edit(asset.id, published=False)
+        return True
+
     def ghost_data(self, asset: Asset):
         from tumbletrove.asset_browser.core.ghost_overlay import GhostData
         return GhostData()  # an edit drops nowhere

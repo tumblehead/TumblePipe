@@ -99,6 +99,11 @@ class LibraryKind:
         """The drag ghost; None for the browser's plain one."""
         return None
 
+    def double_click(self, asset: Asset) -> bool:
+        """A double-click on one of this kind's cards (GUI thread); True
+        when the kind handled it. Default: not handled."""
+        return False
+
     # ── Drops ────────────────────────────────────────────
 
     def on_drop(self, detail, drop) -> bool:

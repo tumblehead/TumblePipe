@@ -1,0 +1,14 @@
+Operator:     th::srgb_to_acescg::1.0
+Label:        TH sRGB to ACEScg
+Path:         oplib:/th::Vop/srgb_to_acescg::1.0?th::Vop/srgb_to_acescg::1.0
+Icon:         VOP_th-srgb_to_acescg-1.0
+Table:        Vop
+License:      
+Extra:        
+User:         
+Inputs:       0 to 1
+Subnet:       true
+Python:       false
+Empty:        false
+Modified:     Mon Sep 14 13:44:49 2026
+

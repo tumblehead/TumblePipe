@@ -105,6 +105,14 @@ gives the others the attribute's default, 0 as a rule: there
 geometry, in the static import's (`rest_gate`) and in the frame
 `full_import` imports (`current_widths`), so every frame agrees.
 
+Rig attributes named `th_primvar_<name>` (a number, or 2 to 4 of them, on
+a shape) come as the animated constant primvar `primvars:<name>` on the
+shape's prim, every frame (`animate_rig_primvars`): a rig channel picks a
+texture or an image sequence's frame, and a material reads it. A texture
+switch's `th_tex_*` attributes come the same way under their own names,
+strings too, its `_path` filled from its template where the rig gave none
+(`tumblepipe.pipe.texture_switch`).
+
 UVs come with the static import, for the geometry that has no others. The
 imports read `uv*` (left out of their Attributes pattern up to 1.112: a
 mesh made in the dive has no asset prim under it to give it UVs, got none,
@@ -171,6 +179,9 @@ from tumblepipe.pipe.houdini.lops.animate_visibility import (
 from tumblepipe.pipe.houdini.lops.animate_primvars import (
     AT_START, asset_primvars, filler_primvars, prim_topology, primvar_names, remove_primvars,
 )
+from tumblepipe.pipe.houdini.lops.animate_rig_primvars import (
+    INTERNAL_PATTERNS as RIG_PRIMVAR_PATTERNS, author_rig_primvars, frame_rig_primvars,
+)
 
 POINTS_SOPS = 'points_sops'
 REST = 'REST'
@@ -230,9 +241,11 @@ DEFAULT_ATTRIBS = 'Cd Alpha width pscale uv*'
 FIXED_ATTRIBS = ('P', 'visibility', 'bounds', 'transform')
 #: Never primvars, whatever the node's pattern matches (a SOP Import's own
 #: default is `* ^__* ^usd*`): Houdini's and th::animate's `__` attributes
-#: (`__topology`, `__th_count`) and the `usd*` ones a SOP Import reads as
-#: instructions (`usdvisibility`), which it does with or without the pattern.
-INTERNAL_ATTRIBS = ('^__*', '^usd*')
+#: (`__topology`, `__th_count`), the `usd*` ones a SOP Import reads as
+#: instructions (`usdvisibility`), which it does with or without the pattern,
+#: and the rig's `th_primvar_*` and `th_tex_*`, which `apply` writes itself
+#: (animate_rig_primvars).
+INTERNAL_ATTRIBS = ('^__*', '^usd*') + RIG_PRIMVAR_PATTERNS
 
 
 def attribute_pattern(attribs=DEFAULT_ATTRIBS, normals=True, stamps=False) -> str:
@@ -815,6 +828,8 @@ def apply(lop_node) -> None:
                      read['vN'],
                      rest_vertex_count(sops) if per_vertex or mode == 'vertex' else None,
                      widths=read['W'], widths_per_vertex=mode == 'vertex')
+        author_rig_primvars(layer, mapping['paths'], frame_rig_primvars(
+            geo, mapping, sops.node(CURRENT), incoming), frame)
         said = read_visibility(geo, mapping, sops.node(CURRENT))
         if said is not None and hide_parts:
             # shapes of one prim that disagree: its hidden part, not all of it
@@ -1165,6 +1180,15 @@ def attrib_value_key(geo, attrib):
     kind = enum_name(attrib.type())
     if kind == 'Global':
         return repr(geo.attribValue(attrib.name()))
+    if getattr(attrib, 'isArrayType', lambda: False)():
+        # hou reads no array attribute in one go (it raises): one by one.
+        if kind == 'Point':
+            elements = geo.points()
+        else:
+            elements = geo.prims()
+            if kind == 'Vertex':
+                elements = (vertex for prim in elements for vertex in prim.vertices())
+        return hash(tuple(repr(element.attribValue(attrib.name())) for element in elements))
     prefix = {'Point': 'point', 'Prim': 'prim', 'Vertex': 'vertex'}[kind]
     data = enum_name(attrib.dataType())
     if data == 'Float':

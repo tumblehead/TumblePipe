@@ -48,7 +48,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import verify_animate_keyed_scene as keyed  # noqa: E402  (render_shape)
+import verify_animate_keyed_scene as keyed  # noqa: E402  (example_type, render_shape)
 
 BODY = '/CHAR/hero/geo/body'
 FRAMES = (1, 12, 24)
@@ -71,12 +71,6 @@ def install():
     for item in sorted((REPO / 'otls').iterdir()):
         if item.is_dir() and (item / 'Sections.list').exists():
             hou.hda.installFile(str(item), force_use_assets=True)
-
-
-def example_type(kind):
-    prefix = f'th::apex_rigExample_{kind}'
-    names = sorted(n for n in hou.sopNodeTypeCategory().nodeTypes() if n.startswith(prefix))
-    return names[-1] if names else None
 
 
 def path_shapes(shape):
@@ -136,7 +130,7 @@ def keys():
 def rig_node(label, tag, shape):
     obj = hou.node('/obj').createNode('geo', f'rig_{label}_{tag}')
     pathed = obj.createNode('python', 'pathed')
-    pathed.setInput(0, obj.createNode(example_type(label)))
+    pathed.setInput(0, obj.createNode(keyed.example_type(label)))
     pathed.parm('python').set(path_shapes(shape))
     return pathed
 
@@ -258,7 +252,7 @@ def run(stage, label, shape, tag, after=None, follows=True):
 
 def main():
     install()
-    if example_type('figure') is None or example_type('noodle') is None:
+    if keyed.example_type('figure') is None or keyed.example_type('noodle') is None:
         print('SKIP  TumbleRig is not installed: no TumbleRig rig to stand in')
         return
     hou.playbar.setFrameRange(1, 24)

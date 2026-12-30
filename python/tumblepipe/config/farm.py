@@ -75,6 +75,16 @@ def get_default_pool_in(store: JsonConfigStore) -> str | None:
     return _get_root_farm(store).get('default_pool') or None
 
 
+def get_entity_pool_in(store: JsonConfigStore, entity_uri: Uri) -> str | None:
+    """The pool ``entity_uri``'s jobs go to unless a node picks one: its
+    own ``farm.default_pool`` (the Entity Editor's Farm pool), else its
+    group's, else the project's default. None when none of them sets one,
+    or the entity is gone."""
+    farm = (store.get_properties(entity_uri) or {}).get('farm')
+    pool = farm.get('default_pool') if isinstance(farm, dict) else None
+    return pool if isinstance(pool, str) and pool else None
+
+
 def set_default_pool_in(store: JsonConfigStore, name: str) -> None:
     """Make ``name`` (one of the project's pools) the default pool.
 
@@ -197,6 +207,10 @@ def list_pools() -> list[Pool]:
 
 def get_default_pool() -> str | None:
     return get_default_pool_in(api.config)
+
+
+def get_entity_pool(entity_uri: Uri) -> str | None:
+    return get_entity_pool_in(api.config, entity_uri)
 
 
 def set_default_pool(name: str) -> None:

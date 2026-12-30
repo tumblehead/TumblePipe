@@ -173,9 +173,10 @@ same words. The marker is `th_project_core::looks_like_project`, shared with
 - **Never refuse a launch.** Every hook path exits 0. A failing hook is logged
   and the launch proceeds anyway, so failing loudly buys nothing.
 - **Never open a window nobody can answer.** `TT_NONINTERACTIVE`, `CI`,
-  `TH_FARM_WORKER`, or Linux with no `DISPLAY`/`WAYLAND_DISPLAY` log and
-  return. The hook contract documents no timeout, so a modal on a headless
-  host would hang the launch indefinitely.
+  `TH_FARM_WORKER`, or Linux with no `DISPLAY`/`WAYLAND_DISPLAY` log instead.
+  The hook contract documents no timeout, so a modal on a headless host would
+  hang the launch indefinitely. Such a launch (an agent's, hython) still
+  migrates; only `CI` and `TH_FARM_WORKER` leave `_config` as it is.
 - **Never migrate a shared project twice at once.** `_config` lives on a studio
   share and every artist's launch runs this, so the migration is taken under a
   lock that goes stale after 15 minutes rather than wedging the studio.

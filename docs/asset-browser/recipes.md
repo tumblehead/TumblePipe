@@ -62,10 +62,15 @@ placed at the cursor, selected, with the display flag on the last one; the
 status bar reports **Loaded recipe: *name* (N nodes)**. While you hover the
 network editor a ghost of the saved layout is drawn under the cursor.
 
+A **SOP** recipe also drops at object level and on a stage. It lands in a new
+node named after the recipe: a **Geometry** object at object level, a **SOP
+Create** on a stage. The SOP Create is wired under the node the stage was
+showing and becomes the shown node. One undo takes it all back.
+
 Cards carry a context chip — **SOP**, **LOP**, **OBJ** — for the network the
 recipe was saved from, and are drawn disabled when the network editor shows a
-different context. Dropping into a different context anyway asks **Load
-Anyway** or **Cancel**. Only a network editor accepts a recipe; the viewport
+context the recipe does not go into. Dropping into such a context anyway asks
+**Load Anyway** or **Cancel**. Only a network editor accepts a recipe; the viewport
 does not.
 
 ## Card menu and detail actions

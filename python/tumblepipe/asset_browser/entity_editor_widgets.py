@@ -408,6 +408,16 @@ class _Delegate(QStyledItemDelegate):
                 self.commitData.emit(c), self.closeEditor.emit(c),
             ))
             return combo
+        if column == es.FARM_POOL and self._pane.sheet.base.pools:
+            # The project's pools; a project listing none takes a typed name.
+            combo = QComboBox(parent)
+            combo.addItem('Inherit', INHERIT)
+            for pool in self._pane.sheet.base.pools:
+                combo.addItem(pool, pool)
+            combo.activated.connect(lambda _i, c=combo: (
+                self.commitData.emit(c), self.closeEditor.emit(c),
+            ))
+            return combo
         return QLineEdit(parent)
 
     def setEditorData(self, editor, index) -> None:

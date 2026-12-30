@@ -184,11 +184,45 @@ def geometry_pattern(table, taken=()) -> str:
     return ' '.join(['*'] + [f'^{name}' for name in off] + [f'^{name}' for name in taken])
 
 
+def _wanted_skeletons(table, characters) -> list[str]:
+    wanted = {name for name, _geometry, skeleton in table if skeleton}
+    return [name for name in characters if name in wanted]
+
+
 def skeleton_characters(table, characters) -> list[str]:
     """The characters of the scene (`characters`, in scene order) whose row
-    turns Skeleton on."""
-    wanted = {name for name, _geometry, skeleton in table if skeleton}
-    return [name for name in characters if name in wanted][:MAX_SKELETONS]
+    turns Skeleton on, the first `MAX_SKELETONS` of them: all one invoke
+    has outputs for. `skeletons_left_out` names the rest."""
+    return _wanted_skeletons(table, characters)[:MAX_SKELETONS]
+
+
+def skeletons_left_out(table, characters) -> list[str]:
+    """The characters whose row turns Skeleton on but that
+    `skeleton_characters` has no output for."""
+    return _wanted_skeletons(table, characters)[MAX_SKELETONS:]
+
+
+def left_out_message(names) -> str:
+    """The warning for `skeletons_left_out`; '' when none is."""
+    if not names:
+        return ''
+    count = f"{len(names)} skeleton{'' if len(names) == 1 else 's'}"
+    return (f'th::animate: {count} left out ({MAX_SKELETONS} at most): '
+            f"{', '.join(names)}. Turn Skeleton off for characters that do not need it.")
+
+
+def skeleton_problems(animate_node) -> list[str]:
+    """The warning for the skeletons a node leaves out on this frame, as a
+    list; empty when every one asked for comes out. The limit is per
+    invoke: the default stream's and each Segments stream's has its own."""
+    table = rows(animate_node)
+    if len({name for name, _geometry, skeleton in table if skeleton}) <= MAX_SKELETONS:
+        return []  # nothing more is read
+    from tumblepipe.pipe.houdini.lops import animate_segments
+    names = []
+    for characters in animate_segments.supplied(animate_node, _scene_characters_of(animate_node)):
+        names += skeletons_left_out(table, characters)
+    return [left_out_message(names)] if names else []
 
 
 def skeleton_output_path(character: str) -> str:

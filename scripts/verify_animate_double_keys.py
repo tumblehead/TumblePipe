@@ -58,7 +58,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import verify_animate_keyed_scene as keyed  # noqa: E402  (render_shape)
+import verify_animate_keyed_scene as keyed  # noqa: E402  (newest_type, render_shape)
 
 # The figure's render shape, read off it as installed in main()
 # (keyed.render_shape: Primitives up to figure 1.3, Base from 1.5).
@@ -82,11 +82,6 @@ def install():
     for item in sorted((REPO / 'otls').iterdir()):
         if item.is_dir() and (item / 'Sections.list').exists():
             hou.hda.installFile(str(item), force_use_assets=True)
-
-
-def newest_type(prefix):
-    names = sorted(n for n in hou.sopNodeTypeCategory().nodeTypes() if n.startswith(prefix))
-    return names[-1] if names else None
 
 
 def body(character):
@@ -164,7 +159,7 @@ class Shot:
         return node
 
     def copy(self, name, target, source, layer):
-        node = self.dive.createNode(newest_type('th::apex_copy_animation'), name)
+        node = self.dive.createNode(keyed.newest_type('th::apex_copy_animation'), name)
         node.setInput(0, target)
         node.setInput(1, source)
         node.parm('from_char').set('hero')
@@ -381,8 +376,8 @@ CASES = {
 
 def main():
     install()
-    figure = newest_type('th::apex_rigExample_figure')
-    if figure is None or newest_type('th::apex_copy_animation') is None:
+    figure = keyed.newest_type('th::apex_rigExample_figure')
+    if figure is None or keyed.newest_type('th::apex_copy_animation') is None:
         print('SKIP  TumbleRig is not installed: no rig or Copy Animation to build with')
         return
     global SHAPE

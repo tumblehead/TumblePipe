@@ -1,0 +1,92 @@
+# Dialog script for th::goz_color_to_aces::1.0 automatically generated
+
+{
+    name	th::goz_color_to_aces::1.0
+    script	th::goz_color_to_aces::1.0
+    label	"TH GoZ Color to ACES"
+
+    help {
+    }
+
+    inputlabel	1	"Sub-Network Input #1"
+    inputlabel	2	"Sub-Network Input #2"
+    inputlabel	3	"Sub-Network Input #3"
+    inputlabel	4	"Sub-Network Input #4"
+
+    parm {
+        name    "goz_gamma"
+        label   "GoZ Gamma"
+        type    float
+        default { "2.2" }
+        help    "Gamma the GoZ importer used to linearize polypaint. The import stores (value/255)^2.2, so 2.2 recovers the colors ZBrush displayed."
+        range   { 1 3 }
+    }
+    parm {
+        name    "display"
+        label   "OCIO Display"
+        type    string
+        default { "sRGB - Display" }
+        help    "OCIO display the viewport or render is viewed through."
+        menureplace {
+            [ "import hou" ]
+            [ "r = []" ]
+            [ "for d in hou.Color.ocio_activeDisplays():" ]
+            [ "    r += [d, d]" ]
+            [ "return r" ]
+            language python
+        }
+    }
+    parm {
+        name    "view"
+        label   "OCIO View"
+        type    string
+        default { "ACES 1.0 - SDR Video" }
+        help    "OCIO view to match. Colors look like ZBrush only through this display and view."
+        menureplace {
+            [ "import hou" ]
+            [ "r = []" ]
+            [ "for v in hou.Color.ocio_views(kwargs['node'].evalParm('display')):" ]
+            [ "    r += [v, v]" ]
+            [ "return r" ]
+            language python
+        }
+    }
+    parm {
+        name    "view_listed"
+        label   "View Is in the Config"
+        type    toggle
+        invisible
+        default { [ "hou.pwd().evalParm('view') in hou.Color.ocio_views(hou.pwd().evalParm('display'))" python ] }
+        help    "Off when the OCIO config has no such display and view; the node then gives an error."
+    }
+    groupcollapsible {
+        name    "advanced"
+        label   "Solver"
+
+        parm {
+            name    "iterations"
+            label   "Iterations"
+            type    integer
+            default { "16" }
+            help    "Newton iterations per point when inverting the view transform."
+            range   { 1 32 }
+        }
+        parm {
+            name    "max_value"
+            label   "Max Value"
+            type    float
+            default { "16" }
+            help    "Upper limit for the ACEScg result. ACES SDR reaches display white near 16; lower values cap bright colors so they render darker than in ZBrush."
+            range   { 1 100 }
+        }
+        parm {
+            name    "start_lift"
+            label   "Start Lift"
+            type    float
+            default { "0.01" }
+            help    "Lifts the initial guess off black so dark, saturated colors converge through the flat ACES toe."
+            range   { 0 0.1 }
+        }
+    }
+
+}

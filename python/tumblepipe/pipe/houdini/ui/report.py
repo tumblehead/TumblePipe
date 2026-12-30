@@ -35,6 +35,56 @@ def run_on_main_thread(func: Callable, *args, **kwargs) -> None:
         gui_dispatch(func)
 
 
+def _inside_loop_callback() -> bool:
+    """True when an event-loop callback is still running below this call.
+
+    Houdini runs no other event-loop callback until that one returns, so a
+    window it opened with ``exec_()`` would wait for a new one forever.
+    """
+    import sys
+    frame = sys._getframe(1)
+    while frame is not None:
+        name = frame.f_code.co_filename.replace("\\", "/")
+        where = (name.rsplit("/", 1)[-1], frame.f_code.co_name)
+        if where in (("hdefereval.py", "_processDeferred"), ("gui.py", "_cb")):
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _under_nested_qt_loop() -> bool:
+    """True while a window opened with ``exec_()`` waits below this call.
+
+    That window runs Qt's event loop, not Houdini's, so no event-loop
+    callback runs until it closes: an export window opened from a node's
+    button stayed at "Executing..." and exported only once closed (seen in
+    Houdini 22.0.508, 2026-12-24). Houdini pumps Qt from a loop of its own,
+    so outside such a window Qt's loop level is 0.
+    """
+    from PySide6.QtCore import QThread
+    return QThread.currentThread().loopLevel() > 0
+
+
+def run_from_houdini_loop(func: Callable[[], object]) -> None:
+    """Hand ``func`` from a Qt timer over to Houdini's own event loop.
+
+    A ``QTimer`` can fire in the middle of a cook, where some ``hou`` calls
+    never return; Houdini's loop runs ``func`` once it is idle. ``func`` runs
+    here and now where that loop cannot: without a graphical Houdini, under
+    a window opened with ``exec_()`` (:func:`_under_nested_qt_loop`), or
+    inside one of its callbacks (:func:`_inside_loop_callback`).
+    """
+    try:
+        import hdefereval
+    except ImportError:  # it refuses to import without a UI
+        func()
+        return
+    if _under_nested_qt_loop() or _inside_loop_callback():
+        func()
+        return
+    hdefereval.executeDeferred(func)
+
+
 #: How long a scene swap waits for Houdini to return to its own event loop
 #: (a viewport pick to unwind, a modal script to finish) before giving up.
 SCENE_SWAP_WAIT_SECONDS = 10.0

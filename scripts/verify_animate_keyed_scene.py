@@ -86,10 +86,18 @@ def install():
             hou.hda.installFile(str(item), force_use_assets=True)
 
 
+def newest_type(name):
+    """The newest version of SOP type *name* (``th::apex_rigExample_noodle``)
+    by its version's numbers, None without one. Sorted as text, 1.9 came
+    after 1.10: the checks ran the old noodle, whose body lands bent when
+    Main jumps exactly 2 in one step (moved 1.58, TumbleRig 1.31)."""
+    names = [n for n in hou.sopNodeTypeCategory().nodeTypes() if n.startswith(f'{name}::')]
+    return max(names, default=None,
+               key=lambda n: [int(part) for part in n.rsplit('::', 1)[1].split('.')])
+
+
 def example_type(kind):
-    prefix = f'th::apex_rigExample_{kind}'
-    names = sorted(n for n in hou.sopNodeTypeCategory().nodeTypes() if n.startswith(prefix))
-    return names[-1] if names else None
+    return newest_type(f'th::apex_rigExample_{kind}')
 
 
 def render_shape(kind):

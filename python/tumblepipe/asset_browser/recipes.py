@@ -78,6 +78,12 @@ ID_PREFIX = "recipe:"
 #: How the creation form's Project dropdown names a library.
 LIBRARY_CHOICE_PREFIX = "Library: "
 TYPE_TAG = "type:recipe"
+#: (recipe context, network context) → the node a drop makes to hold the
+#: recipe, and the network inside that node it loads into ("" = the node).
+_CONTAINERS = {
+    ("sop", "obj"): ("geo", ""),
+    ("sop", "lop"): ("sopcreate", "sopnet/create"),
+}
 CREATE_OPTION = "new_recipe"
 
 _ENTRY_FILE = "entry.json"
@@ -281,6 +287,13 @@ def context_label(context: str) -> str:
     return CONTEXT_LABELS.get(context, context.upper())
 
 
+def fits_context(recipe_ctx: str, network_ctx: str) -> bool:
+    """Whether a drop into a *network_ctx* network places the recipe without
+    asking: its own context, or one that gets a container for it."""
+    return (recipe_ctx == network_ctx
+            or (recipe_ctx, network_ctx) in _CONTAINERS)
+
+
 def card_fields(entry: RecipeEntry, active_ctx: str, catalog_id: str) -> dict:
     """Constructor kwargs shared by the card and the detail."""
     m = entry.meta
@@ -303,7 +316,7 @@ def card_fields(entry: RecipeEntry, active_ctx: str, catalog_id: str) -> dict:
         catalog_id=catalog_id,
         kind=_KIND,
         context=ref.context,
-        disabled=bool(active_ctx and ref.context != active_ctx),
+        disabled=bool(active_ctx and not fits_context(ref.context, active_ctx)),
         icon=str(m.get("icon", "") or ""),
         has_deck_items=False,
         metadata={
@@ -486,8 +499,61 @@ def _place_loaded_nodes(new_nodes: list, drop) -> None:
             setter(True)
 
 
+def _load_nodes(network, cpio_path: Path) -> list:
+    """Load the recipe file into *network*; the nodes it added."""
+    import hou
+
+    existing_paths = {n.path() for n in network.children()}
+    try:
+        network.loadItemsFromFile(str(cpio_path))
+    except hou.LoadWarning:
+        # The nodes are loaded; the warning is about something inside them
+        # (a parameter an asset's definition no longer has).
+        log.warning("Recipe %s loaded with warnings", cpio_path, exc_info=True)
+    return [n for n in network.children() if n.path() not in existing_paths]
+
+
+def _load_in_container(entry: RecipeEntry, drop) -> list:
+    """Make the node that holds the recipe in the dropped-on network and
+    load the recipe inside it; the loaded nodes.
+
+    A SOP Create goes under the stage's shown node, so what the stage
+    already shows stays in it.
+    """
+    import hou
+
+    node_type, inner = _CONTAINERS[(entry.ref.context, drop.context)]
+    network = drop.network
+    above = network.displayNode() if drop.context == "lop" else None
+    container = network.createNode(
+        node_type, slugify(entry.name), force_valid_node_name=True)
+    try:
+        if above is not None:
+            container.setInput(0, above)
+        holder = container.node(inner) if inner else container
+        new_nodes = _load_nodes(holder, entry.cpio_path)
+    except Exception:
+        container.destroy()
+        raise
+    # The recipe shows the node it was saved showing. When that node was not
+    # part of the recipe, show the one at the end of its chain.
+    if new_nodes and not any(n.isDisplayFlagSet() for n in new_nodes):
+        ends = [n for n in new_nodes if not n.outputs()] or new_nodes
+        shown = min(ends, key=lambda n: n.position()[1])
+        shown.setDisplayFlag(True)
+        shown.setRenderFlag(True)
+    if drop.position is not None:
+        container.setPosition(drop.position - hou.Vector2(0.5, 0.0))
+    container.setDisplayFlag(True)
+    container.setSelected(True, clear_all_selected=True)
+    return new_nodes
+
+
 def materialize(entry: RecipeEntry, drop) -> bool:
     """Load the recipe's nodes into the dropped-on network editor.
+
+    A SOP recipe dropped at object level or on a stage gets a node to live
+    in (:data:`_CONTAINERS`); any other context mismatch asks first.
 
     Returns True whenever the drop was ours to handle (including a
     cancelled context-mismatch prompt or a failed load, which is
@@ -509,7 +575,7 @@ def materialize(entry: RecipeEntry, drop) -> bool:
         return True
 
     recipe_ctx = entry.ref.context
-    if recipe_ctx and recipe_ctx != drop.context:
+    if recipe_ctx and not fits_context(recipe_ctx, drop.context):
         choice = hou.ui.displayMessage(
             f"This recipe was created in {context_label(recipe_ctx)} "
             f"but you're dropping into {context_label(drop.context)}.\n"
@@ -520,17 +586,14 @@ def materialize(entry: RecipeEntry, drop) -> bool:
         if choice != 0:
             return True
 
-    network = drop.network
-    existing_paths = {n.path() for n in network.children()}
     # A failure raises into the browser, which reports it and does not
     # retry the drop its own way (TumbleTrove >= 0.48).
     with hou.undos.group(f"Load recipe: {name}"):
-        network.loadItemsFromFile(str(cpio_path))
-        new_nodes = [
-            n for n in network.children()
-            if n.path() not in existing_paths
-        ]
-        _place_loaded_nodes(new_nodes, drop)
+        if (recipe_ctx, drop.context) in _CONTAINERS:
+            new_nodes = _load_in_container(entry, drop)
+        else:
+            new_nodes = _load_nodes(drop.network, cpio_path)
+            _place_loaded_nodes(new_nodes, drop)
 
     hou.ui.setStatusMessage(
         f"Loaded recipe: {name} ({len(new_nodes)} nodes)",
@@ -788,7 +851,7 @@ class RecipeManager(LibraryKind):
         out: list[Asset] = []
         for a in items:
             if a.kind == _KIND:
-                disabled = bool(active and a.context != active)
+                disabled = bool(active and not fits_context(a.context, active))
                 if disabled != a.disabled:
                     a = dataclasses.replace(a, disabled=disabled)
             out.append(a)

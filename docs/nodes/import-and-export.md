@@ -722,6 +722,49 @@ its material broke. What the node does with them:
   imported whole, with its own UVs, and then every frame of the published
   layer has a sample.
 
+A rig can drive a material. An attribute named `th_primvar_<name>` on a
+shape (a number, or 2 to 4 of them; ints or floats; on its primitives,
+points or detail) comes to the stage as `primvars:<name>` on the shape's
+prim, constant, with a sample on every frame. A rig channel that writes
+`th_primvar_texture_index` gives the prim an animated `texture_index`, which
+a USD Primvar Reader in the material reads to pick a texture or an image
+sequence's frame. The shape holding the prim's first point decides, as for
+visibility. The imports never read these attributes themselves (not even
+with Attributes `*`), so no `primvars:th_primvar_*` comes to the stage. A
+frame whose point count changed writes none: the published layer reads the
+frame before it there.
+
+**Texture switches.** TumbleRig's Texture Switch rig node picks a texture per frame: it writes
+`th_tex_<name>` (an int, 0 for the first texture), `th_tex_<name>_template`,
+`th_tex_<name>_labels` and, through its Texture Paths SOP,
+`th_tex_<name>_path` on the character shape. Each comes to the shape's
+prims as a constant primvar of the same name (`primvars:th_tex_eyes`,
+`primvars:th_tex_eyes_path`, ...), with a sample on every frame; the
+template and path are strings, the labels a string array. Like the
+`th_primvar_` attributes, the imports never read them themselves.
+
+When a switch has a template but no path (or an empty one), the node fills
+`primvars:th_tex_<name>_path` itself: with TumbleRig loaded, TumbleRig's
+`texture_switch.resolve` decides; else the template is expanded, where
+`{index}` (or `{index:04}`) is the switch's value, `{label}` its label
+(its number when it has none) and `$F` / `$F4` the value padded, for an
+image sequence. A relative template, or a relative path the rig gave, is
+under the asset's lookdev textures folder:
+
+    <project>/assets/<category>/<asset>/lookdev/textures
+
+Keep a character's switch textures there. The asset is the one whose prim
+the shape lands under; a shape under no asset keeps its relative path.
+
+A lookdev material picks with the primvar. `tumblepipe.pipe.texture_switch.
+material_layer(name, files)` writes an example: a MaterialX standard
+surface whose base colour is a `switch` between one `image` per file, its
+`which` read from `geompropvalue` `th_tex_<name>` (up to 10 textures;
+`example_files(template, labels, folder)` names them from the rig's
+template). Build the same in a lookdev scene with a MaterialX Geometry
+Property Value (integer, Geomprop `th_tex_eyes`) into a MaterialX Switch's
+Which.
+
 No primvar the node authors is indexed. A SOP Import marks that with a
 blocked `:indices`; up to 1.112.2 the node repeated the block as a time
 sample on every frame, which made `displayColor` read as indexed with no
@@ -815,7 +858,9 @@ node invokes it, and the **Characters** folder decides what comes out:
   each character in the dive's scene): **Geometry** outputs its shapes,
   **Skeleton** its posed skeleton, for CFX, and **Frames** the frames it
   shows on (below). A character with no row outputs its geometry and no
-  skeleton, on every frame.
+  skeleton, on every frame. At most 32 skeletons come out (32 from each
+  Output, with **Segments**); past that the first 32 in scene order do, and
+  a warning on `apply` inside the node and on the status bar names the rest.
 - **Add Characters...** picks assets with a rig published and adds them as
   characters: Browse Rigs... on the dive's `th::import_rigs` on Follow
   Stage ([Follow Stage](assets.md#follow-stage)). A pick not on the stage

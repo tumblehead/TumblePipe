@@ -48,9 +48,11 @@ INVALID_PARAMS = -32602
 
 _INSTRUCTIONS = (
     "Lists, adds and renames a TumblePipe project's sequences, shots, "
-    'categories, assets and departments, by the Asset Browser\'s rules. '
-    'URIs look like entity:/shots/SQ010/SH010 or entity:/assets/CHAR/hero. '
-    'An entity or department with files on disk is not renamed. Use '
+    'categories, assets, edits and departments, and lists and adds the '
+    'channels of shots and assets, by the Asset Browser\'s rules. URIs look '
+    'like entity:/shots/SQ010/SH010, entity:/assets/CHAR/hero or '
+    'entity:/edits/Main. An entity, edit or department with files on disk is '
+    'not renamed. Use '
     'dry_run on add_shot / add_shots to see the plan first.'
 )
 
@@ -123,9 +125,13 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         'list_entities', 'List entities',
         'Every sequence with its shots (and their frame ranges), every category with '
-        'its assets, the empty ones too, in the project\'s order; each kind\'s implicit '
-        'bucket when it is flat ("flat"); and both department pools in pool order, '
-        'retired departments included.',
+        'its assets, the empty ones too, in the project\'s order; each shot\'s and '
+        'asset\'s channels besides default ("channels" on it, and all of them by URI '
+        'in the top-level "channels"); the edits, with which is the master edit; each '
+        'kind\'s implicit bucket when it is flat ("flat"); both department pools in '
+        'pool order, retired departments included; the project\'s farm pools and default '
+        'pool ("farm"); and on each shot, asset, sequence and category "farm_pool" (the '
+        'pool its jobs go to) and "farm_pool_own" (what it sets itself, null: inherited).',
         {}, (), lambda a: {'command': 'list'}, read_only=True,
     ),
     Tool(
@@ -170,13 +176,35 @@ TOOLS: tuple[Tool, ...] = (
         read_only=False,
     ),
     Tool(
+        'add_edit', 'Add edit', 'An empty edit, for the editor (Cinedex) to open and save.',
+        {'name': _NAME}, ('name',), _add('edit'), read_only=False,
+    ),
+    Tool(
+        'add_channel', 'Add channel',
+        'A channel on a shot or an asset (uri like entity:/shots/SQ010/SH010), '
+        'besides its default one.',
+        {'uri': {'type': 'string'}, 'name': _NAME}, ('uri', 'name'),
+        lambda a: {'command': 'add', 'kind': 'channel', 'uri': a.get('uri'), 'name': a.get('name')},
+        read_only=False,
+    ),
+    Tool(
         'rename_entity', 'Rename entity',
-        'Renames a sequence, shot, category or asset (uri like entity:/shots/SQ010/SH010). '
-        'Every Multi listing it follows. Refused when it has files on disk, and for a '
-        'flat project\'s implicit bucket.',
+        'Renames a sequence, shot, category, asset or edit (uri like '
+        'entity:/shots/SQ010/SH010 or entity:/edits/Main). Every Multi listing it '
+        'follows; the master edit stays master. Refused when it has files on disk, and '
+        'for a flat project\'s implicit bucket.',
         {'uri': {'type': 'string'}, 'new_name': _NAME}, ('uri', 'new_name'),
         lambda a: {'command': 'rename', 'uri': a.get('uri'), 'new_name': a.get('new_name')},
         read_only=False,
+    ),
+    Tool(
+        'set_farm_pool', 'Set farm pool',
+        'The farm pool a shot, asset, sequence or category sends its jobs to (uri like '
+        'entity:/shots/SQ010/SH010), one of the project\'s pools. Leave pool out (or '
+        'empty) to inherit the group\'s or the project default again.',
+        {'uri': {'type': 'string'}, 'pool': {'type': 'string'}}, ('uri',),
+        lambda a: {'command': 'pool', 'uri': a.get('uri'), 'pool': a.get('pool')},
+        read_only=False, idempotent=True,
     ),
     Tool(
         'list_departments', 'List departments',

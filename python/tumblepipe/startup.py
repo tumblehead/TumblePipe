@@ -101,8 +101,9 @@ def select_desktop() -> None:
 def _register_tumbletrove() -> None:
     from tumblepipe import workfile_context
     from tumblepipe.asset_browser import load_hook
-    from tumblepipe.pipe.houdini import viewer_camera_guard
+    from tumblepipe.pipe.houdini import carried_definitions, viewer_camera_guard
 
+    _guarded("node definitions in scenes", carried_definitions.register)
     # Before the package: its catalog lists only the TAB-visible types.
     _guarded("hidden node types", hide_retired_node_types)
     _guarded("package registration", register_package)

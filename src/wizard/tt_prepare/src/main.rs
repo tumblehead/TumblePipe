@@ -32,6 +32,8 @@
 //! * **Never open a window where nobody can answer it.** The hook runs on every
 //!   launch, including any automated one, and the hook contract documents no
 //!   timeout — a modal on a headless host would hang the launch indefinitely.
+//!   An agent's or hython launch (`TT_NONINTERACTIVE`) still migrates, only
+//!   without windows; CI and farm workers never touch `_config`.
 //! * **Never migrate a shared project twice at once.** `_config` lives on a
 //!   studio share and every artist's launch runs this, so the migration itself
 //!   is taken under a lock.
@@ -180,9 +182,12 @@ fn run(parsed: &Args) -> Result<(), String> {
     let at = current_version(&project)?;
     eprintln!("tt_prepare: {} is at _config v{at}, {} step(s) behind v{}", project.display(), step_count, latest_version());
 
-    if let Some(reason) = non_interactive_reason() {
+    // CI and the farm run against projects they must not rewrite. Any other
+    // launch with nobody watching (an agent, hython) migrates like an artist's,
+    // or it opens a project the package refuses; `show` leaves out the window.
+    if let Some(flag) = automation_flag() {
         eprintln!(
-            "tt_prepare: {reason} — not opening the migration window. \
+            "tt_prepare: {flag} is set — not migrating. \
              Run 'Migrate Project Config' from the launcher's Scripts panel."
         );
         return Ok(());
@@ -374,16 +379,20 @@ fn template_dir_from(parsed: &Args) -> PathBuf {
     th_project_core::bundled_template_dir(parsed.template_dir.as_deref())
 }
 
+/// The variable that says this launch must leave `_config` as it is, if one
+/// is set.
+fn automation_flag() -> Option<&'static str> {
+    ["CI", "TH_FARM_WORKER"].into_iter().find(|flag| std::env::var_os(flag).is_some())
+}
+
 /// Why a window must not be opened here, if it must not.
 ///
 /// A launch nobody is watching has nobody to answer a modal, and the hook
 /// contract sets no timeout — so the safe default on any doubt is to say
 /// nothing and let the launch proceed.
 fn non_interactive_reason() -> Option<&'static str> {
-    for flag in ["TT_NONINTERACTIVE", "CI", "TH_FARM_WORKER"] {
-        if std::env::var_os(flag).is_some() {
-            return Some("running non-interactively");
-        }
+    if std::env::var_os("TT_NONINTERACTIVE").is_some() || automation_flag().is_some() {
+        return Some("running non-interactively");
     }
     // On X11/Wayland there is no window server to talk to without these.
     if cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
@@ -494,9 +503,9 @@ struct App {
     problem: Problem,
 }
 
-/// Show why the project was not migrated, and let the launch carry on. A
-/// failed migration is returned as the hook's error, so the desktop's log
-/// records it beside the launch.
+/// Show what needs a person, and let the launch carry on. A failed migration
+/// is returned as the hook's error, so the desktop's log records it beside the
+/// launch. Where no window may open, the log is all there is.
 fn show(plan: Plan, problem: Problem) -> Result<(), String> {
     let result = match &problem {
         Problem::Blocked(step, why) => {
@@ -506,6 +515,10 @@ fn show(plan: Plan, problem: Problem) -> Result<(), String> {
         Problem::Failed(why) => Err(why.clone()),
         Problem::Attention(_) => Ok(()),
     };
+    if let Some(reason) = non_interactive_reason() {
+        eprintln!("tt_prepare: {reason} — not opening the migration window.");
+        return result;
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([620.0, 360.0]).with_resizable(true),
         ..Default::default()

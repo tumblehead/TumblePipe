@@ -408,7 +408,7 @@ def job_config(submit: ShotSubmit, department: str, input_path: str) -> dict:
             user_name = get_user_name(),
             purpose = 'render',
             priority = node.get_priority(),
-            pool_name = node.get_pool_name(),
+            pool_name = node.get_pool_name(submit.shot_uri),
             input_path = input_path,
             first_frame = first_frame,
             last_frame = last_frame,

@@ -705,6 +705,16 @@ class PipelineCatalog(Catalog):
                 items = self._menus.card_items(asset, selected_assets=selected_assets)
         return reporting_menu(items)
 
+    def on_asset_double_click(self, asset: Asset) -> bool:
+        """A double-click on a card with no drill-down and no deck (GUI
+        thread, TumbleTrove 0.74+): an edit opens in the editor. True when
+        handled; the browser does nothing else then."""
+        match self._card(asset.id):
+            case LibraryCard(kind=kind):
+                return kind.double_click(asset)
+            case _:
+                return False
+
     def get_deck_item_menu_items(self, asset: Asset, deck_item_key: str):
         return reporting_menu(self._menus.deck_item_items(asset, deck_item_key))
 

@@ -20,8 +20,12 @@ dirty) does not restart the count (:func:`event_resets_clock`).
 
 A cook or render holds the GUI thread, so the timer's tick arrives late
 when it ends; a late tick counts as busy (:func:`tick_was_late`) so an
-autosave never lands the instant a long cook finishes. With both off nothing here runs: the clock starts on the
-first ask with either on, and counts from then.
+autosave never lands the instant a long cook finishes. A cook that lets
+timers fire while it runs is held off too: the timer only asks, and
+Houdini's own event loop does the look and the save once it is idle
+(:func:`_on_timer`), as the Save button does. With both off nothing here
+runs: the clock starts on the first ask with either on, and counts from
+then.
 
 :func:`is_due` and the choice labels are pure; the rest needs Houdini.
 """
@@ -106,6 +110,7 @@ _clock: SaveClock | None = None
 _timer = None
 _catalog_ref = None
 _last_tick: float | None = None
+_tick_waiting = False
 
 
 def clock() -> SaveClock:
@@ -167,7 +172,7 @@ def start(catalog) -> None:
     from PySide6.QtCore import QTimer
     _timer = QTimer()
     _timer.setInterval(TICK_MS)
-    _timer.timeout.connect(_tick)
+    _timer.timeout.connect(_on_timer)
     _timer.start()
 
 
@@ -252,8 +257,27 @@ def tick(catalog, late: bool = False) -> bool:
     return True
 
 
+def _on_timer() -> None:
+    """Hand the look over to Houdini's event loop, one at a time: a second
+    one queued behind a long cook would run right after the first, on time
+    by the clock, and save the instant the cook finishes."""
+    global _tick_waiting
+    if _tick_waiting:
+        return
+    import hdefereval
+    _tick_waiting = True
+    try:
+        hdefereval.executeDeferred(_tick)
+    except Exception:
+        _tick_waiting = False
+        raise
+
+
 def _tick() -> None:
-    global _last_tick
+    global _last_tick, _tick_waiting
+    _tick_waiting = False
+    if _timer is None:  # stopped while this look waited
+        return
     now = time.monotonic()
     late = tick_was_late(_last_tick, now)
     _last_tick = now

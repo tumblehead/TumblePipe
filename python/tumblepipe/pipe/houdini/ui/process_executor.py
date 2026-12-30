@@ -19,6 +19,7 @@ from tumblepipe.util.progress import progress_reporter
 
 from .process_task import ProcessTask, TaskStatus
 from . import task_range
+from .report import run_from_houdini_loop
 
 
 class _SilentStream:
@@ -306,7 +307,12 @@ class ProcessExecutor(QObject):
             self._build_carriers, self._build_members = {}, {}
         _validation_session.reset(accepted)  # Reset validation choices for new run
         # Use QTimer to allow UI updates between tasks
-        QTimer.singleShot(0, self._execute_next_task)
+        QTimer.singleShot(0, self._start_next_task)
+
+    def _start_next_task(self):
+        """The timer between two tasks: it can fire in the middle of a cook,
+        so the task itself starts from Houdini's own event loop."""
+        run_from_houdini_loop(self._execute_next_task)
 
     def _execute_next_task(self):
         """Execute the next enabled task in the queue"""
@@ -340,7 +346,7 @@ class ProcessExecutor(QObject):
             if not any(t.enabled for t in self._tasks[self._current_index:]):
                 self._finish()
                 return
-            QTimer.singleShot(0, self._execute_next_task)
+            QTimer.singleShot(0, self._start_next_task)
             return
 
         # Farm submissions write nothing here, so only a session run floats
@@ -401,7 +407,7 @@ class ProcessExecutor(QObject):
             self._finish()
             return
         # Continue with next task after a short delay to allow UI update
-        QTimer.singleShot(100, self._execute_next_task)
+        QTimer.singleShot(100, self._start_next_task)
 
     def _finish(self) -> None:
         """Mark the remaining disabled tasks skipped and report the end."""

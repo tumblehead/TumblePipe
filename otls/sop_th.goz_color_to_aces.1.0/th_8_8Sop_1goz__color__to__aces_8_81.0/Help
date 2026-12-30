@@ -1,0 +1,29 @@
+= TH GoZ Color to ACES =
+
+"""Converts GoZ polypaint (@Cd) to ACEScg so it looks identical to ZBrush through the OCIO view."""
+
+The GoZ importer linearizes polypaint as `(value/255)^2.2`. This node re-applies that gamma to get the colors ZBrush displayed, then solves per point for the ACEScg value that the chosen OCIO display and view map back to those colors.
+
+A plain sRGB to ACEScg conversion is not enough under an ACES view: the view tone-maps scene values, so colors come out darker and more contrasty than in ZBrush. VEX can only apply a view transform forward, so the inverse is found with Newton's method.
+
+@parameters
+
+GoZ Gamma:
+    Gamma the GoZ importer used to linearize polypaint.
+
+OCIO Display:
+    OCIO display the colors are viewed through.
+
+OCIO View:
+    OCIO view to match. Colors match ZBrush only through this display and view. The node gives an error when the OCIO config does not have it.
+
+== Solver ==
+
+Iterations:
+    Newton iterations per point.
+
+Max Value:
+    Upper limit for the ACEScg result. Lower values cap bright colors.
+
+Start Lift:
+    Lifts the initial guess off black so dark, saturated colors converge.

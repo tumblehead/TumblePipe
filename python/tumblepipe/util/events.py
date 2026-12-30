@@ -36,6 +36,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -115,27 +116,105 @@ def project_key(config_path) -> str:
     return os.path.normcase(os.path.abspath(str(config_path)))
 
 
+# How long a writer waits for its turn before it gives up (Windows;
+# elsewhere flock waits).
+LOCK_WAIT = 10.0
+
+
+@lru_cache(maxsize=None)
+def _windows_api():
+    """``(kernel32, OVERLAPPED)`` with the calls :func:`_windows_lock` makes."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [
+            ('Internal', ctypes.c_size_t), ('InternalHigh', ctypes.c_size_t),
+            ('Offset', wintypes.DWORD), ('OffsetHigh', wintypes.DWORD),
+            ('hEvent', wintypes.HANDLE),
+        ]
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    dword, handle_type, pointer = wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(Overlapped)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, dword, dword, ctypes.c_void_p, dword, dword, handle_type]
+    kernel32.CreateFileW.restype = handle_type
+    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateEventW.restype = handle_type
+    kernel32.LockFileEx.argtypes = [handle_type, dword, dword, dword, dword, pointer]
+    kernel32.UnlockFileEx.argtypes = [handle_type, dword, dword, dword, pointer]
+    kernel32.WaitForSingleObject.argtypes = [handle_type, dword]
+    kernel32.WaitForSingleObject.restype = dword
+    kernel32.CancelIoEx.argtypes = [handle_type, pointer]
+    kernel32.GetOverlappedResult.argtypes = [
+        handle_type, pointer, ctypes.POINTER(dword), wintypes.BOOL]
+    kernel32.CloseHandle.argtypes = [handle_type]
+    return kernel32, Overlapped
+
+
+@contextmanager
+def _windows_lock(path: Path):
+    """Hold the first byte of the file at ``path``, waiting in Windows' own
+    queue for it.
+
+    The queue serves writers in the order they came. Trying again and again
+    (``msvcrt.locking``) does not: whoever tries at the right moment gets
+    the lock, so on a busy machine one writer waited seconds while the
+    others took it over and over (the gate's concurrent-writers property,
+    2026-12-30). The handle is an overlapped one, so the wait can end after
+    ``LOCK_WAIT``; a plain one would wait for a stuck writer for ever.
+    """
+    import ctypes
+    from ctypes import wintypes
+    kernel32, Overlapped = _windows_api()
+
+    def failed() -> OSError:
+        return ctypes.WinError(ctypes.get_last_error())
+
+    # Read and write, shared with everyone, made when missing, overlapped.
+    handle = kernel32.CreateFileW(str(path), 0xC0000000, 0x7, None, 4, 0x40000000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise failed()
+    try:
+        event = kernel32.CreateEventW(None, True, False, None)
+        if not event:
+            raise failed()
+        try:
+            wait = Overlapped(hEvent=event)
+            if not kernel32.LockFileEx(handle, 0x2, 0, 1, 0, wait):  # 0x2: exclusive
+                if ctypes.get_last_error() != 997:  # ERROR_IO_PENDING: in the queue
+                    raise failed()
+                if kernel32.WaitForSingleObject(event, int(LOCK_WAIT * 1000)) != 0:
+                    kernel32.CancelIoEx(handle, wait)
+                # Returns once Windows is done with ``wait``: it fails when
+                # the wait was cancelled, not when the turn came just then.
+                if not kernel32.GetOverlappedResult(handle, wait, wintypes.DWORD(), True):
+                    if ctypes.get_last_error() == 995:  # ERROR_OPERATION_ABORTED
+                        raise TimeoutError(f'{path} stayed locked for {LOCK_WAIT:g} s')
+                    raise failed()
+            yield
+        finally:
+            kernel32.CloseHandle(event)
+    finally:
+        # Dropped at once: Windows promises no moment for a closed handle's locks.
+        kernel32.UnlockFileEx(handle, 0, 1, 0, Overlapped())
+        kernel32.CloseHandle(handle)
+
+
 @contextmanager
 def _writer_lock(folder: Path):
     """Exclusive among this machine's journal writers."""
+    if sys.platform == 'win32':
+        with _windows_lock(folder / LOCK_NAME):
+            yield
+        return
+    import fcntl
     with open(folder / LOCK_NAME, 'a+b') as handle:
-        if sys.platform == 'win32':
-            import msvcrt
-            handle.seek(0)
-            # LK_LOCK retries for about ten seconds, then raises.
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _header() -> bytes:

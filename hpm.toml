@@ -4,7 +4,7 @@
 [package]
 path = "tumblehead/tumblepipe"
 name = "TumblePipe"
-version = "1.148.0"
+version = "1.149.0"
 description = "A small studio pipeline for animation and VFX projects in Houdini"
 readme = "README.md"
 documentation = "https://tumblepipe.readthedocs.io"
@@ -804,6 +804,14 @@ source = "otls/sop_th.geo_path_builder.1.0.hda"
 
 [[operators]]
 kind = "hda"
+type_name = "th::goz_color_to_aces::1.0"
+label = "TH GoZ Color to ACES"
+category = "Sop"
+tab_submenu = "_TumblePipe/model"
+source = "otls/sop_th.goz_color_to_aces.1.0.hda"
+
+[[operators]]
+kind = "hda"
 type_name = "th::import_asset::1.0"
 label = "TH Import Asset"
 category = "Sop"
@@ -865,6 +873,14 @@ label = "TH Rename Packed"
 category = "Sop"
 tab_submenu = "_TumblePipe/utils"
 source = "otls/sop_th.rename_packed.1.0.hda"
+
+[[operators]]
+kind = "hda"
+type_name = "th::srgb_to_acescg::1.0"
+label = "TH sRGB to ACEScg"
+category = "Vop"
+tab_submenu = "_TumblePipe/lookdev"
+source = "otls/vop_th.srgb_to_acescg.1.0.hda"
 
 [[operators]]
 kind = "hda"

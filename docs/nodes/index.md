@@ -70,6 +70,7 @@ under **Other**; `tests/test_catalog_nodes.py` fails until it has one.
 | Node | Category | Purpose |
 |---|---|---|
 | `th::create_asset_model` | LOP | Model department body: USD variants, each a SOP network, grafted under the asset |
+| `th::goz_color_to_aces` | SOP | GoZ polypaint to ACEScg, so it looks as it did in ZBrush |
 
 ### `_TumblePipe/lookdev`
 
@@ -92,6 +93,7 @@ under **Other**; `tests/test_catalog_nodes.py` fails until it has one.
 | `th::tileable_texture` | COP | Make a texture tile |
 | `th::maps_baker` | SOP | Bake high-to-low normal and diffuse maps (project-specific, see Building assets) |
 | `th::triplanar_projection` | VOP | MaterialX triplanar projection |
+| `th::srgb_to_acescg` | VOP | MaterialX color from linear sRGB primaries to ACEScg |
 
 ### `_TumblePipe/lighting`
 

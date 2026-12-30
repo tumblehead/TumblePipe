@@ -258,6 +258,13 @@ class ExportLayer(FrameRangeNode, TimeOffsetNode, FarmNode, EntityNode, LayerWri
     BATCH_SIZE_PARM = 'batch_size'
     EXPORTS_ENTITY_RANGE = True
 
+    def farm_entity_uri(self):
+        # The Pool menu's default follows the exported entity's Farm pool.
+        try:
+            return self.get_entity_uri()
+        except Exception:
+            return None
+
     def list_department_names(self) -> list[str]:
         return self.department_choices(include_generated=False, publishable=True)
 
@@ -728,7 +735,7 @@ class ExportLayer(FrameRangeNode, TimeOffsetNode, FarmNode, EntityNode, LayerWri
             else self.get_frame_range().full_range()
         )
         downstream_deps = self.get_downstream_department_names()
-        pool_name = self.get_pool_name()
+        pool_name = self.get_pool_name(entity_uri)
         priority = self.get_priority()
 
         workfile_path, workfile_department = self._own_workfile()

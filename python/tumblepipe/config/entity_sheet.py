@@ -107,6 +107,10 @@ DEPARTMENTS_OFF = DISABLED_DEPARTMENTS
 #: it follows its category again; ``[]`` set on an asset is the whole pool
 #: even where its category scopes it.
 DEPARTMENTS = 'departments'
+#: The farm pool an entity's jobs go to (``farm.default_pool``), set per
+#: shot, asset or group. Unset, it inherits the project's default pool, the
+#: one Farm Defaults sets; Farm Submit already reads it per entity.
+FARM_POOL = 'farm.default_pool'
 #: Shots only: the render settings a shot's root layer applies (#70), each a
 #: key of the ``render`` object addressed as a dotted field
 #: (``config.render_config``). Inherited key by key, as the store merges
@@ -136,7 +140,7 @@ _LABELS = {
     ROLL_START: 'Pre-roll', ROLL_END: 'Post-roll', FPS: 'FPS', ROOT: 'Root',
     ANIMATABLE: 'Animatable', ASSETS: 'Assets', MULTIS: 'Multis',
     LAYERS: 'Layers', DEPARTMENTS_OFF: 'Departments off', RENDER_PINS: 'Render',
-    DEPARTMENTS: 'Departments',
+    DEPARTMENTS: 'Departments', FARM_POOL: 'Farm pool',
     **rc.LABELS,
 }
 
@@ -193,11 +197,11 @@ class Kind:
 _TIMING = (FRAME_START, FRAME_END, ROLL_START, ROLL_END, FPS)
 SHOTS_KIND = Kind(
     'shots', SHOTS_URI, 'sequence', 'shot',
-    (*_TIMING, ROOT, DEPARTMENTS_OFF, *RENDER_FIELDS),
+    (*_TIMING, ROOT, DEPARTMENTS_OFF, FARM_POOL, *RENDER_FIELDS),
     'all shots', ASSETS_URI, 'an asset category', layered=True,
 )
 ASSETS_KIND = Kind(
-    'assets', ASSETS_URI, 'category', 'asset', (*_TIMING, ANIMATABLE, DEPARTMENTS),
+    'assets', ASSETS_URI, 'category', 'asset', (*_TIMING, ANIMATABLE, DEPARTMENTS, FARM_POOL),
     'all assets', SHOTS_URI, 'a sequence',
 )
 KINDS = (ASSETS_KIND, SHOTS_KIND)
@@ -509,6 +513,17 @@ def _departments(value) -> list[str]:
     return _department_names(value, 'Departments', _ALL_WORDS)
 
 
+def _farm_pool(value) -> str:
+    """A Farm pool as typed: a Deadline pool name (lowercase letters,
+    digits, ``_`` and ``-``), else a job would sit in a pool nobody renders."""
+    from tumblepipe.config.farm import pool_name_problem
+    text = str(value).strip()
+    problem = pool_name_problem(text)
+    if problem:
+        raise ValueError(problem)
+    return text
+
+
 def parse_value(name: str, value) -> object:
     """``value`` (typed text or a number) as field ``name`` stores it.
 
@@ -525,6 +540,8 @@ def parse_value(name: str, value) -> object:
         return _departments(value)
     if name in RENDER_FIELDS:
         return rc.parse(name, value)
+    if name == FARM_POOL:
+        return _farm_pool(value)
     if name == ROOT:
         text = str(value).strip()
         if not text:
@@ -713,6 +730,9 @@ class Base:
     #: The pool departments that publish: only their workfiles hold
     #: exports, so only they fall out of step with their Multi.
     publishing: tuple[str, ...] = ()
+    #: The project's farm pools (``farm.pools``), what a Farm pool may name;
+    #: empty when the project lists none, and then any pool name goes.
+    pools: tuple[str, ...] = ()
     #: Each stored group's own values of the kind's fields.
     group_own: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     #: The kind root's (all shots') own values of :data:`EVERYONE_FIELDS`,
@@ -863,6 +883,7 @@ def load(config, kind: Kind = SHOTS_KIND) -> Base:
                 list_departments_in(config, kind.key, include_generated=False)
                 if d.publishable
             ),
+            pools=_load_pools(config),
             group_own={
                 g: _own_fields(config, kind, kind.root / g, for_new_group) for g in groups
             },
@@ -873,6 +894,15 @@ def load(config, kind: Kind = SHOTS_KIND) -> Base:
             },
             for_everyone=_inherited(config, kind, None, everyone=False),
         )
+
+
+def _load_pools(config) -> tuple[str, ...]:
+    """The project's farm pools, as ``config.farm.list_pools_in`` reads them."""
+    farm = (config.get_properties(_PROJECT) or {}).get('farm')
+    pools = farm.get('pools') if isinstance(farm, Mapping) else None
+    if not isinstance(pools, (list, tuple)):
+        return ()
+    return tuple(p for p in pools if isinstance(p, str) and p)
 
 
 def _own_fields(config, kind: Kind, uri: Uri, inherited: Inherited) -> dict[str, object]:
@@ -1611,7 +1641,8 @@ class Sheet:
         return {
             group: reason for group in self._live_group_edits()
             if (reason := (self.group_problem(group, group) if group not in known else '')
-                or self._values_problem(lambda n, g=group: self._value(GroupKey(g), n)))
+                or self._values_problem(lambda n, g=group: self._value(GroupKey(g), n))
+                or self._pool_problem(self._group_edits.get(group, {})))
         }
 
     # ── New groups ───────────────────────────────────────
@@ -2742,7 +2773,18 @@ class Sheet:
 
     def _value_problem(self, row: Row) -> str:
         return self._values_problem(lambda name: self.value(row, name)) \
+            or self._pool_problem(row.edits) \
             or self._layers_problem(row)
+
+    def _pool_problem(self, edits: Mapping[str, object]) -> str:
+        """A Farm pool typed that the project does not list: jobs sent
+        there would wait for workers that never come. A pool stored before
+        is not checked, and a project listing no pools takes any."""
+        pool = edits.get(FARM_POOL)
+        pools = self.base.pools
+        if not isinstance(pool, str) or not pools or pool in pools:
+            return ''
+        return f"No farm pool '{pool}' in the project (its pools: {', '.join(pools)})"
 
     def exported_channels(self, uri: Uri) -> frozenset[str]:
         """The channels stored entity ``uri`` has department exports under

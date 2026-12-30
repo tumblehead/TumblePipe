@@ -1,7 +1,8 @@
 # Entities from the command line
 
 `python -m tumblepipe.tools.entities` lists, adds and renames a project's
-sequences, shots, categories, assets and departments, and prints JSON. It is
+sequences, shots, categories, assets, edits and departments, and the
+channels of shots and assets, and prints JSON. It is
 for tools that drive a project from outside Houdini, such as TumbleDesk.
 
 Every write goes through the same functions the Asset Browser and the
@@ -12,7 +13,10 @@ same:
 - a category and a sequence never share a name;
 - a flat project's shots and assets go into its implicit sequence or category;
 - a new shot joins every Multi that lists its sequence;
-- an entity or a department with files on disk is not renamed.
+- an entity, an edit or a department with files on disk is not renamed;
+- the master edit stays the master edit when it is renamed;
+- a channel name is letters and digits, and never `default`, which every
+  shot and asset already has.
 
 ## Running it
 
@@ -27,13 +31,15 @@ newer with TumblePipe's `python/` folder on `PYTHONPATH` runs it.
 
 | Command | What it does |
 |---|---|
-| `list` | Every sequence with its shots (and their frame ranges), every category with its assets, the empty ones too, in the project's order. Also each kind's implicit bucket when it is flat, and both department pools in pool order, retired departments included. |
+| `list` | Every sequence with its shots (and their frame ranges), every category with its assets, the empty ones too, in the project's order. Each shot and asset has its `channels` besides `default`; the top-level `channels` has them all by URI. `edits` lists the edits as `{"name", "master"}`. Also each kind's implicit bucket when it is flat, and both department pools in pool order, retired departments included. |
 | `add sequence NAME` | An empty sequence. |
 | `add category NAME` | An empty category. |
 | `add asset NAME --category C` | An asset. `--category` is not needed when assets are flat. |
 | `add shot NAME --sequence S [--start N] [--end N] [--dry-run]` | A shot, its sequence too when that is new. Without a range it gets New Shot's 1001-1100. `--sequence` is not needed when shots are flat. |
 | `add shots --rows FILE [--dry-run]` | Many shots from a JSON list of `{"sequence", "shot", "frame_start", "frame_end"}` (`-` reads standard input). Rows that exist or repeat are skipped and rows the rules refuse are reported, as **Import Shots from CSV...** does. |
-| `rename URI NEW_NAME` | Renames a sequence, shot, category or asset (`entity:/shots/SQ010/SH010`). Every Multi listing it follows. A flat project's implicit bucket is not renamed. |
+| `add edit NAME` | An empty edit, for the editor to open and save. |
+| `add channel URI NAME` | A channel on a shot or an asset (`entity:/assets/CHAR/hero`). Prints `{"channel": {"uri", "name"}}`. |
+| `rename URI NEW_NAME` | Renames a sequence, shot, category, asset or edit (`entity:/shots/SQ010/SH010`, `entity:/edits/Main`). Every Multi listing it follows. A flat project's implicit bucket is not renamed. |
 | `departments list [--context shots\|assets]` | The department pools. |
 | `departments rename CONTEXT OLD NEW` | Renames a department in its place in the pool. Every entity and Multi of that context that lists it follows. |
 
@@ -80,6 +86,8 @@ needs nothing the command line does not.
 | `add_asset` | `add asset` (`name`, `category`) |
 | `add_shot` | `add shot` (`name`, `sequence`, `frame_start`, `frame_end`, `dry_run`) |
 | `add_shots` | `add shots` (`rows`: the list itself, `dry_run`) |
+| `add_edit` | `add edit` (`name`) |
+| `add_channel` | `add channel` (`uri`, `name`) |
 | `rename_entity` | `rename` (`uri`, `new_name`) |
 | `list_departments` | `departments list` (`context`) |
 | `rename_department` | `departments rename` (`context`, `old`, `new`) |

@@ -1,5 +1,6 @@
 """``python -m tumblepipe.tools.entities``: list, add and rename a project's
-sequences, shots, categories, assets and departments, as JSON.
+sequences, shots, categories, assets, edits, channels and departments, as
+JSON.
 
     python -m tumblepipe.tools.entities [--project P] [--config C] list
     python -m tumblepipe.tools.entities add sequence NAME
@@ -8,7 +9,10 @@ sequences, shots, categories, assets and departments, as JSON.
     python -m tumblepipe.tools.entities add shot NAME [--sequence S]
                                         [--start N] [--end N] [--dry-run]
     python -m tumblepipe.tools.entities add shots --rows FILE|- [--dry-run]
+    python -m tumblepipe.tools.entities add edit NAME
+    python -m tumblepipe.tools.entities add channel URI NAME
     python -m tumblepipe.tools.entities rename URI NEW_NAME
+    python -m tumblepipe.tools.entities pool URI [POOL]
     python -m tumblepipe.tools.entities departments list [--context shots|assets]
     python -m tumblepipe.tools.entities departments rename CONTEXT OLD NEW
 
@@ -17,7 +21,9 @@ write goes through the functions the Asset Browser and the Entity Editor
 use, so the rules cannot drift (names are letters and digits, no case-only
 twins, a category and a sequence never share a name, an entity with files is
 not renamed, a flat project's shots go into its implicit sequence, a new shot
-joins the Multis listing its sequence).
+joins the Multis listing its sequence, an edit with files is not renamed and
+the master edit stays master under its new name, a channel is letters and
+digits and never ``default``, a farm pool is one the project lists).
 
 ``project`` defaults to ``$TH_PROJECT_PATH``; its config to
 ``$TH_CONFIG_PATH`` when the project came from the environment, else
@@ -175,15 +181,25 @@ def list_entities(config) -> dict:
         def buckets(context: str, leaf_key: str, leaf) -> list[dict]:
             out = []
             for bucket, node in (contexts.get(context, {}).get('children') or {}).items():
+                uri = f'entity:/{context}/{bucket}'
                 out.append({
                     'name': bucket,
-                    'uri': f'entity:/{context}/{bucket}',
+                    'uri': uri,
+                    **_pool_json(config, uri),
                     leaf_key: [
                         leaf(context, bucket, name)
                         for name in (node.get('children') or {})
                     ],
                 })
             return out
+
+        channels: dict[str, list[str]] = {}
+
+        def own_channels(uri: str, props) -> list[str]:
+            names = _channel_names(props)
+            if names:
+                channels[uri] = names
+            return names
 
         def shot(context, sequence, name) -> dict:
             uri = f'entity:/{context}/{sequence}/{name}'
@@ -192,17 +208,75 @@ def list_entities(config) -> dict:
                 'name': name, 'uri': uri,
                 'frame_start': props.get('frame_start'),
                 'frame_end': props.get('frame_end'),
+                'channels': own_channels(uri, props),
+                **_pool_json(config, uri, props),
             }
 
         def asset(context, category, name) -> dict:
-            return {'name': name, 'uri': f'entity:/{context}/{category}/{name}'}
+            uri = f'entity:/{context}/{category}/{name}'
+            props = config.get_properties(_uri(uri)) or {}
+            return {
+                'name': name, 'uri': uri, 'channels': own_channels(uri, props),
+                **_pool_json(config, uri, props),
+            }
 
         return {
             'sequences': buckets('shots', 'shots', shot),
             'categories': buckets('assets', 'assets', asset),
             'flat': {kind: flat_entities.flat_bucket_in(config, kind) for kind in CONTEXTS},
+            'edits': list_edits(),
+            'channels': channels,
             'departments': list_departments(config),
+            'farm': _farm_json(config),
         }
+
+
+def _pool_json(config, uri: str, props=None) -> dict:
+    """An entity's farm pool: ``farm_pool`` what its jobs go to (its own,
+    else its group's, else the project default; None when nothing sets
+    one), ``farm_pool_own`` what it sets itself (None: it inherits)."""
+    from tumblepipe.config import render_config as rc
+    from tumblepipe.config.entity_sheet import FARM_POOL
+    if props is None:
+        props = config.get_properties(_uri(uri)) or {}
+    own = config.get_own_properties(_uri(uri)) or {}
+    pool, own_pool = rc.read_field(props, FARM_POOL, None), rc.read_field(own, FARM_POOL, None)
+    return {
+        'farm_pool': pool if isinstance(pool, str) and pool else None,
+        'farm_pool_own': own_pool if isinstance(own_pool, str) and own_pool else None,
+    }
+
+
+def _farm_json(config) -> dict:
+    """The project's farm pools and its default pool."""
+    from tumblepipe.config import farm
+    return {
+        'pools': [pool.name for pool in farm.list_pools_in(config)],
+        'default_pool': farm.get_default_pool_in(config),
+    }
+
+
+def _channel_names(props) -> list[str]:
+    """An entity's own channels besides the implicit ``default`` (the old
+    "variants"), as the config stores them."""
+    from tumblepipe.config.channels import DEFAULT_CHANNEL, read_channel_names
+    return [
+        name for name in read_channel_names(props)
+        if isinstance(name, str) and name and name != DEFAULT_CHANNEL
+    ]
+
+
+def list_edits() -> list[dict]:
+    """The project's edits by name, each with whether it is the master edit
+    (a ``master_edit`` naming no edit counts as none)."""
+    from tumblepipe.pipe import edits
+    from tumblepipe.api import default_client
+    client = default_client()
+    try:
+        master = edits.master_edit(client)
+    except ValueError:
+        master = None
+    return [{'name': name, 'master': name == master} for name in edits.list_edits(client)]
 
 
 # --------------------------------------------------------------------------- #
@@ -330,6 +404,79 @@ def add_shot(config, name: str, sequence: str | None, start, end, dry_run: bool)
     return add_shots(config, [row], dry_run)
 
 
+def add_edit(name: str) -> dict:
+    """A new, empty edit, as the browser's New Edit makes it
+    (``pipe.edits.create_edit``): refused for a name the entity rule refuses
+    or an edit of that name, or a case variant of it."""
+    from tumblepipe.pipe import edits
+    from tumblepipe.api import default_client
+    name = (name or '').strip()
+    if name:
+        _join('edits', name)  # refuses a name a URI cannot hold
+    uri = edits.create_edit(name, default_client())
+    return {'created': [str(uri)]}
+
+
+def add_channel(config, uri_text: str, name: str) -> dict:
+    """A new channel on a shot or an asset (``config.channels``): refused
+    for a name the entity rule refuses, ``default`` (every entity has it),
+    or one the entity has already."""
+    from tumblepipe.config import channels
+    from tumblepipe.config.entities import is_terminal_entity
+    uri = _uri(uri_text)
+    segments = uri.segments
+    if (
+        uri.purpose != 'entity' or len(segments) < 3 or segments[0] not in CONTEXTS
+        or not _exists(config, segments) or not is_terminal_entity(config, uri)
+    ):
+        raise Refused(
+            f'{uri_text}: not a shot or asset of the project '
+            '(entity:/shots/SEQ/SHOT or entity:/assets/CATEGORY/ASSET)'
+        )
+    name = (name or '').strip()
+    problem = channels.channel_name_problem(name)
+    if problem:
+        raise Refused(problem)
+    channels.add_channel_in(config, uri, name)
+    return {'channel': {'uri': str(uri), 'name': name}}
+
+
+def set_pool(config, uri_text: str, pool: str | None) -> dict:
+    """Set the farm pool of a shot, asset, sequence or category, as the
+    Entity Editor's Farm pool column does: its jobs go there unless a node
+    picks another. No ``pool`` (or '') drops its own, so it inherits its
+    group's or the project's default again. Refused for a name Deadline
+    would not keep, and for a pool the project does not list (when it lists
+    any)."""
+    from tumblepipe.config import farm
+    from tumblepipe.config import render_config as rc
+    from tumblepipe.config.entity_sheet import FARM_POOL
+    uri = _uri(uri_text)
+    segments = uri.segments
+    if (
+        uri.purpose != 'entity' or len(segments) not in (2, 3)
+        or segments[0] not in CONTEXTS or not _exists(config, segments)
+    ):
+        raise Refused(
+            f'{uri_text}: not a sequence, shot, category or asset of the project'
+        )
+    pool = (pool or '').strip()
+    if pool:
+        problem = farm.pool_name_problem(pool)
+        if problem:
+            raise Refused(problem)
+        pools = [p.name for p in farm.list_pools_in(config)]
+        if pools and pool not in pools:
+            raise Refused(f"No farm pool '{pool}' in the project (its pools: {', '.join(pools)})")
+    own = dict(config.get_own_properties(uri) or {})
+    if pool:
+        rc.write_field(own, FARM_POOL, pool)
+    else:
+        rc.clear_field(own, FARM_POOL)
+    config.set_own_properties(uri, own)
+    return {'pool': {'uri': str(uri), **_pool_json(config, str(uri))}}
+
+
 # --------------------------------------------------------------------------- #
 # rename
 # --------------------------------------------------------------------------- #
@@ -338,7 +485,9 @@ def add_shot(config, name: str, sequence: str | None, start, end, dry_run: bool)
 def rename(config, uri_text: str, new_name: str) -> dict:
     """Rename a sequence, shot, category or asset, as the Entity Editor
     does (``pipe.entity_files.rename_entity``: refused when it has files,
-    and every Multi listing it follows). A sequence or category may not take
+    and every Multi listing it follows), or an edit as the browser does
+    (``pipe.edits.rename_edit``: refused when it has files; the master edit
+    stays master). A sequence or category may not take
     a name the other kind has, nor may a flat project's implicit bucket be
     renamed (the project names it); in a flat list a name is taken in every
     bucket."""
@@ -346,12 +495,15 @@ def rename(config, uri_text: str, new_name: str) -> dict:
     from tumblepipe.config import flat_entities
     from tumblepipe.config.shot_batch import name_problem
     from tumblepipe.pipe import entity_files
+    from tumblepipe.pipe import edits
     uri = _uri(uri_text)
     segments = uri.segments
+    if edits.is_edit_uri(uri):
+        return rename_edit(uri, new_name)
     if uri.purpose != 'entity' or len(segments) not in (2, 3) or segments[0] not in CONTEXTS:
         raise Refused(
-            f'{uri_text}: not a sequence, shot, category or asset '
-            '(entity:/shots/SEQ[/SHOT] or entity:/assets/CATEGORY[/ASSET])'
+            f'{uri_text}: not a sequence, shot, category, asset or edit '
+            '(entity:/shots/SEQ[/SHOT], entity:/assets/CATEGORY[/ASSET] or entity:/edits/EDIT)'
         )
     if not _exists(config, segments):
         raise Refused(f'{uri_text} does not exist')
@@ -377,6 +529,17 @@ def rename(config, uri_text: str, new_name: str) -> dict:
         raise Refused(problem)
     _join(*segments[:-1], new_name)  # refuses a name a URI cannot hold
     new_uri = entity_files.rename_entity(uri, new_name)
+    return {'renamed': {'from': str(uri), 'to': str(new_uri)}}
+
+
+def rename_edit(uri, new_name: str) -> dict:
+    """``pipe.edits.rename_edit`` of edit ``uri``."""
+    from tumblepipe.pipe import edits
+    from tumblepipe.api import default_client
+    new_name = (new_name or '').strip()
+    if new_name:
+        _join('edits', new_name)  # refuses a name a URI cannot hold
+    new_uri = edits.rename_edit(edits.edit_name(uri), new_name, default_client())
     return {'renamed': {'from': str(uri), 'to': str(new_uri)}}
 
 
@@ -417,7 +580,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest='command', required=True, parser_class=_Parser)
 
     commands.add_parser('list', parents=[common],
-                        help='sequences, shots, categories, assets, departments')
+                        help='sequences, shots, categories, assets, edits, channels, departments')
 
     add = commands.add_parser('add', parents=[common], help='add an entity')
     kinds = add.add_subparsers(dest='kind', required=True, parser_class=_Parser)
@@ -438,10 +601,22 @@ def _parser() -> argparse.ArgumentParser:
                      help='a JSON file (or - for stdin): [{"sequence", "shot", '
                           '"frame_start", "frame_end"}, ...]')
     sub.add_argument('--dry-run', action='store_true', help='plan only, write nothing')
+    sub = kinds.add_parser('edit', parents=[common], help='an empty edit')
+    sub.add_argument('name')
+    sub = kinds.add_parser('channel', parents=[common], help="a channel on a shot or an asset")
+    sub.add_argument('uri', help='entity:/shots/SEQ/SHOT or entity:/assets/CATEGORY/ASSET')
+    sub.add_argument('name')
 
     sub = commands.add_parser('rename', parents=[common], help='rename an entity')
-    sub.add_argument('uri', help='entity:/shots/SEQ[/SHOT] or entity:/assets/CATEGORY[/ASSET]')
+    sub.add_argument('uri', help='entity:/shots/SEQ[/SHOT], entity:/assets/CATEGORY[/ASSET] '
+                                 'or entity:/edits/EDIT')
     sub.add_argument('new_name')
+
+    sub = commands.add_parser('pool', parents=[common],
+                              help="set a shot's, asset's or group's farm pool")
+    sub.add_argument('uri', help='entity:/shots/SEQ[/SHOT] or entity:/assets/CATEGORY[/ASSET]')
+    sub.add_argument('pool', nargs='?', default=None,
+                     help='one of the project pools; left out, it inherits again')
 
     departments = commands.add_parser('departments', parents=[common], help='department pools')
     actions = departments.add_subparsers(dest='action', required=True, parser_class=_Parser)
@@ -486,12 +661,23 @@ def run(args, on_write=None) -> dict:
             result = add_asset(config, args.name, args.category)
         elif args.kind == 'shot':
             result = add_shot(config, args.name, args.sequence, args.start, args.end, args.dry_run)
+        elif args.kind == 'edit':
+            result = add_edit(args.name)
+        elif args.kind == 'channel':
+            result = add_channel(config, args.uri, args.name)
+            log.info("Added channel '%s' to %s", result['channel']['name'], result['channel']['uri'])
+            return result
         else:
             # The MCP server hands the rows themselves; the command line a file.
             rows = args.rows if isinstance(args.rows, list) else _read_rows(args.rows)
             result = add_shots(config, _shot_rows(rows), args.dry_run)
         if result.get('created'):
             log.info('Added %s', ', '.join(result['created']))
+        return result
+    if args.command == 'pool':
+        result = set_pool(config, args.uri, args.pool)
+        log.info('Farm pool of %s: %s', result['pool']['uri'],
+                 result['pool']['farm_pool_own'] or 'inherited')
         return result
     if args.command == 'rename':
         result = rename(config, args.uri, args.new_name)

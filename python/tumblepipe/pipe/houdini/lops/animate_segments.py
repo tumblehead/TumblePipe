@@ -256,6 +256,17 @@ def _owned(sop_node, index) -> list:
     return [] if owner_of is None else [name for name, owner in owner_of.items() if owner == index]
 
 
+def supplied(animate_node, characters) -> list:
+    """`characters` (the default stream's) split by the stream supplying
+    them on this frame, a list per invoke, the default stream's first; all
+    in one when Segments do not apply."""
+    owner_of = _owners(animate_node)
+    if owner_of is None:
+        return [list(characters)]
+    return [[name for name in characters if owner_of.get(name, 0) == index]
+            for index in sorted({0, *owner_of.values()})]
+
+
 # Expressions in points_sops.
 
 def segments_on(sop_node) -> int:
@@ -377,7 +388,10 @@ def join(sop_node) -> None:
     dive = sop_node.node('../dive')
     scene = dive.geometry() if dive is not None else None
     characters = animate_invoke.scene_characters(scene)
-    main = geo.freeze()
+    # A copy: `freeze()` of the geometry this SOP is writing stays tied to it,
+    # so its prims went with the deletePrims below and wrong ones came back.
+    main = hou.Geometry()
+    main.merge(geo)
     extra = streams.freeze() if streams is not None and len(streams.prims()) else None
     if extra is not None:
         animate_invoke.name_skeletons(extra, scene)

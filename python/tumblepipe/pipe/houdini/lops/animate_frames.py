@@ -238,10 +238,11 @@ def hide(layer, prims, character_limits, incoming, frame) -> list:
 def apply(lop_node, layer, frame) -> None:
     """From th::animate's `apply` LOP, once it has written `frame` into
     `layer`: hide the characters outside their Frames, and say what is
-    wrong with the Frames and the Segments (a warning on `apply`, once per
-    change on the status bar). Nothing for a node with no Frames set and no
-    Segments rows."""
-    from tumblepipe.pipe.houdini.lops import animate_points, animate_segments
+    wrong with the Frames and the Segments, and which skeletons are past
+    the limit (a warning on `apply`, once per change on the status bar).
+    Nothing for a node with no Frames set, no Segments rows and no more
+    skeletons than fit."""
+    from tumblepipe.pipe.houdini.lops import animate_invoke, animate_points, animate_segments
     animate = animate_points.parent_animate(lop_node)
     if animate is None:
         return
@@ -254,6 +255,7 @@ def apply(lop_node, layer, frame) -> None:
         if missing:
             messages.append(missing_message(missing))
     messages += animate_segments.problems(animate)
+    messages += animate_invoke.skeleton_problems(animate)
     _report(lop_node, animate, '\n'.join(messages))
 
 

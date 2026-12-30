@@ -26,6 +26,13 @@ class LookdevStudio(FrameRangeNode, FarmNode, ns.Node):
     PRIORITY_PARM = 'farm_priority'
     BATCH_SIZE_PARM = 'farm_batchsize'
 
+    def farm_entity_uri(self):
+        # The Pool menu's default follows the asset's Farm pool.
+        try:
+            return entity_in_contexts(scene_context(), contexts=('assets',))
+        except Exception:
+            return None
+
     def get_step_size(self):
         return self.parm('farm_stepsize').eval()
 
@@ -68,7 +75,7 @@ class LookdevStudio(FrameRangeNode, FarmNode, ns.Node):
         frame_range = self.get_frame_range()
         render_range = frame_range.full_range()
         priority = self.get_priority()
-        pool_name = self.get_pool_name()
+        pool_name = self.get_pool_name(entity_uri)
         step_size = self.get_step_size()
         batch_size = self.get_batch_size()
         aov_names = self.get_aov_names()

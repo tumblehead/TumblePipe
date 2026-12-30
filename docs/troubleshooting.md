@@ -294,6 +294,19 @@ TumblePipe's Recover leaves the crash file where it is and saves a proper
 version. Labs' **Open Crash Directory** still works for browsing; the crash
 files are in `houdini_temp` inside the folder it opens.
 
+### A model scene opens empty in a Houdini without TumblePipe
+
+**Don't save it.** The model sits inside a TumblePipe node. A Houdini that
+doesn't know the node leaves its contents out, and a save then writes the
+scene without them. Close the scene and open it with TumblePipe: the file on
+disk is still whole.
+
+Scenes saved with this version of TumblePipe or newer bring the nodes they
+need along, so they keep their contents in a plain Houdini too. Scenes last
+saved before that are not covered until you save them again. When you save such
+a scene in a plain Houdini, it may say that some definitions come from the
+Embedded OTL: that is right, press OK.
+
 ### Caches, renders or rigs load from the old drive after moving a project
 
 Before TumblePipe 1.146 some nodes saved the file they read as a full drive
